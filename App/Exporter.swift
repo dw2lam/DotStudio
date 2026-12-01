@@ -21,8 +21,9 @@ enum Exporter {
     /// Render one frame of `preset` at `width`×`height` pixels, offscreen.
     /// Video sources capture a frame ~1s in (same as sidebar thumbnails).
     static func renderImage(preset: Preset, library: Library, store: SharedStore,
-                            width: Int, height: Int, time: Float) -> CGImage? {
+                            width: Int, height: Int, time: Float, span: SpanSlice? = nil) -> CGImage? {
         guard let renderer = MetalRenderer(pixelFormat: .bgra8Unorm, store: store) else { return nil }
+        renderer.span = span   // a spanned display's still: its part of the span (#5)
         if let la = library.locationLat, let lo = library.locationLon {
             renderer.location = (la, lo)
         }

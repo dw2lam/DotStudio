@@ -133,3 +133,35 @@ per-display pause all keep working. Spanning only changes what each host's rende
   `SceneEntries.metal`'s.
 - `Saver/DotSaverView.swift` — `resolveSpan`: the saver's span.
 - `tools/span-selftest/run.sh` — geometry, stitched-vs-whole renders, wall-clock sync, GPU cost.
+
+## Integration pass (done)
+
+- **Hosting**: `Shared/SpanHosting.swift` is the pure decision (`SpanHosting.plan`: the setup of
+  exactly the connected displays → each group re-keyed (`reconcile`) and solved → display key →
+  `SpanHostPlan`). `WallpaperController.resolveSpans` runs it on every host rebuild (screens
+  changed: arrangement, resolution, "looks like"), library change and editor preview, re-solving
+  only when the displays or the groups changed, and hands the slices to
+  `WallpaperRenderLoop.setSpans`, which sets `renderer.span` on the render thread and forces that
+  renderer onto the wall clock (other displays keep the wallpaper's own time base). A spanned
+  display plays `group.style`, else the shared pick (never its pin); music goes through
+  `SpanHosting.presentation`; the lock-screen still renders with the member's slice
+  (`Exporter.renderImage(span:)`).
+- **Hot-plug**: setups are keyed by the exact set of displays, so a span survives an unplug
+  through `DisplaySetups.sync` — a setup made from the one it grew out of keeps each span trimmed
+  to the displays still connected (two or more; one left plays normally). The full group stays in
+  the bigger set's setup and comes back with it.
+- **Editor**: `App/SpanArrangeEditor.swift` (see its header). Dragging writes origins only
+  (`SpanArrange.moved`) so EDID sizes stay EDID and estimates stay flagged; the size fields write
+  `sizeMM`. Alignment lines: `SpanAlignment.lines` (desk mm, clipped per member).
+- **Screensaver music**: the saver now applies a display's own music override
+  (`Library.musicSpec(display:connected:)`); a spanned display has none (one music display).
+- **Pipeline archive**: the span copies stay OUT of the archive. Harvesting them would roughly
+  double it for a feature most people never use, and the archive is built per saver install,
+  not per library (making it depend on which styles are in a span group would rebuild it on
+  every span edit). Instead `MetalRenderer.prewarmSpan` starts compiling a style's span copies in
+  the background the moment a renderer starts spanning or a spanned renderer changes style, so
+  the first spanned frame finds them built (or waits only for the remainder of an in-flight
+  build). Pipelines are shared per GPU (FXPipelines.shared), so one member warms all of them.
+- Tests: `tools/span-selftest` (a2) hosting — plans, hot-plug through sync, re-keying,
+  rearrangement vs hand tuning, "looks like", the editor override, music, alignment lines,
+  snapping; UIShots `displays-arrange-*`.

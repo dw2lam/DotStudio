@@ -5,8 +5,9 @@
 //    • Customise: a section per connected display — each setting "Same as default" until it's
 //      changed; a changed one shows a dot and Reset. Only what changes that display's output:
 //      the wallpaper's rows only while the live wallpaper is on.
-//    • SPAN SLOT: a display linked into a span group (#5) shows in its group's section (members,
-//      Unlink). The arrangement editor plugs in here in the span pass.
+//    • Spans (#5): "Span Across…" links displays into one picture; each group has a section of its
+//      own (style, music display, fill, bezel, screensaver, the arrangement editor, Unlink) —
+//      App/SpanArrangeEditor.swift.
 //    • Not connected: displays remembered from other setups, dimmed.
 //    • Setups: every saved set of displays (named from its displays; renamable; Delete).
 //
@@ -46,6 +47,9 @@ struct DisplaysSettingsSection: View {
                     Button(scaled: "Identify Displays") { center.identify() }
                         .help("Shows each display's number on it for a few seconds")
                 }
+                LabeledContent("One picture") {
+                    SpanAcrossMenu()
+                }
             }
         } header: {
             SettingsHeader("Displays")
@@ -71,7 +75,7 @@ struct DisplaysSettingsSection: View {
                     }
                 }
             }
-            // SPAN SLOT (#5): one section per span group. The span pass adds the arrangement editor.
+            // Span groups (#5): one section each, with the arrangement editor (SpanArrangeEditor.swift).
             ForEach(setup.spans) { g in SpanGroupSection(group: g, setup: setup) }
         }
 
@@ -297,38 +301,6 @@ enum DisplayRefresh {
     static func rate(_ key: String) -> Double {
         let s = NSScreen.screens.first { DisplayIdentity.key($0) == key }
         return Double(s?.maximumFramesPerSecond ?? 60)
-    }
-}
-
-/// SPAN SLOT (#5): a span group — its displays and Unlink. The span pass adds the arrangement
-/// editor (sizes, bezels, fill) here.
-private struct SpanGroupSection: View {
-    @EnvironmentObject var model: AppModel
-    @ObservedObject private var center = DisplaySetupCenter.shared
-    let group: SpanGroup
-    let setup: DisplaySetup
-
-    var body: some View {
-        Section {
-            LabeledContent("Displays") {
-                Text(group.members.map { setup.names[$0.key] ?? $0.name ?? "Display" }.joined(separator: " + "))
-                    .settingsText(.body).foregroundStyle(.secondary).lineLimit(2)
-            }
-            LabeledContent("Style") {
-                Text(group.style.flatMap(model.preset)?.name ?? "Same as Default")
-                    .settingsText(.body).foregroundStyle(.secondary).lineLimit(1)
-            }
-            LabeledContent("Linked") {
-                Button(scaled: "Unlink") {
-                    Motion.run { center.edit { s in for m in group.members { s.removeFromSpan(m.key) } } }
-                }
-                .help("Each display goes back to the same as the others")
-            }
-        } header: {
-            SettingsHeader("Span")
-        } footer: {
-            SettingsNote("One picture across these displays. Unlinked, each goes back to the same as the others.")
-        }
     }
 }
 

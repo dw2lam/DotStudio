@@ -56,10 +56,72 @@ final class WallpaperController: ObservableObject {
         return WallpaperPick.shared(settings, lib, live: SignalService.shared.live)
     }
 
-    /// The style one display shows (its own, or the shared one).
+    /// The style one display shows (its own, or the shared one). A display drawing part of a span
+    /// plays the group's style (else the shared pick) — never a pin of its own.
     private func preset(for h: WallpaperHost, now: Date = Date()) -> Preset? {
+        preset(forKey: h.key, now: now)
+    }
+
+    private func preset(forKey key: String?, now: Date = Date()) -> Preset? {
         guard let lib = model?.library else { return nil }
-        return WallpaperPick.preset(display: h.key, settings, lib, now: now, live: SignalService.shared.live)
+        if let key, let plan = spanPlans[key] {
+            guard let shared = WallpaperPick.shared(settings, lib, now: now, live: SignalService.shared.live) else { return nil }
+            return SpanHosting.style(plan, in: lib, fallback: shared)
+        }
+        return WallpaperPick.preset(display: key, settings, lib, now: now, live: SignalService.shared.live)
+    }
+
+    // MARK: Spanning (#5)
+
+    /// Each spanned display's part (display key → plan), for the displays connected now
+    /// (SpanHosting.plan: re-keyed, solved; a missing member spans what's left).
+    private(set) var spanPlans: [String: SpanHostPlan] = [:]
+    /// The arrangement editor's unsaved group: drawn on the real displays in place of the saved one.
+    private var editingSpan: SpanGroup?
+    /// What the plans were solved from (re-solved only when it changes).
+    private var spanInput: (displays: [SpanDisplay], spans: [SpanGroup], editing: SpanGroup?)?
+
+    /// The arrangement editor's live preview: the real displays follow `group` (nil: the saved one).
+    func previewSpan(_ group: SpanGroup?) {
+        guard group != editingSpan else { return }
+        editingSpan = group
+        guard running else { return }
+        if resolveSpans() { spansChanged() }
+    }
+
+    /// Re-solve the spans when the displays or the groups changed; hand each host its part.
+    /// Returns whether any display's part changed.
+    @discardableResult
+    private func resolveSpans() -> Bool {
+        guard let lib = model?.library else { return false }
+        let displays = SpanDisplay.current()
+        let spans = lib.displaySetup(for: displays.map(\.key))?.spans ?? []
+        if let i = spanInput, i.displays == displays, i.spans == spans, i.editing == editingSpan { return false }
+        spanInput = (displays, spans, editingSpan)
+        let next = SpanHosting.plan(lib, displays: displays, editing: editingSpan)
+        pushSpans(next)
+        guard next != spanPlans else { return false }
+        let groups = Set(next.values.map(\.groupID)).count
+        log("span: \(next.count) display(s) in \(groups) group(s)"
+            + next.keys.sorted().map { " \($0.prefix(8))=\(next[$0]!.slice.rect)" }.joined())
+        spanPlans = next
+        return true
+    }
+
+    /// Hand the render thread each host's part (by display ID).
+    private func pushSpans(_ plans: [String: SpanHostPlan]) {
+        var slices: [CGDirectDisplayID: SpanSlice] = [:]
+        for h in hosts.values { if let k = h.key, let p = plans[k] { slices[h.displayID] = p.slice } }
+        renderLoop?.setSpans(slices)
+    }
+
+    /// The spans changed: styles, music and a fresh frame on every display.
+    private func spansChanged() {
+        applied = nil
+        applyStyle()
+        updateMusicOverlays(animated: true)
+        reevaluate(forceDraw: true)
+        syncLockPicture("span", after: 1)
     }
 
     /// One display's own settings in the current setup (Settings › Displays): empty in "Same on
@@ -470,6 +532,8 @@ final class WallpaperController: ObservableObject {
         for h in hosts.values { h.close() }
         hosts.removeAll(); hiddenSince.removeAll()
         applied = nil
+        spanPlans = [:]
+        spanInput = nil
         profiles.removeAll()
         renderScales.removeAll()
         musicToken = nil
@@ -572,6 +636,9 @@ final class WallpaperController: ObservableObject {
             hosts.removeValue(forKey: id)
             forgetDisplay(id)
         }
+        // Spans: re-solved for the arrangement, resolutions and "looks like" sizes now; new hosts
+        // get their part before their first frame (the render thread runs posts in order).
+        if !resolveSpans() { pushSpans(spanPlans) }
         applied = nil   // new hosts need the style
     }
 
@@ -629,6 +696,12 @@ final class WallpaperController: ObservableObject {
             }
             reevaluate(forceDraw: true)
             syncLockPicture("displays", after: 1)
+        }
+        // A span made, changed (style, fill, bezel, music display, tuning) or unlinked.
+        if resolveSpans() {
+            applied = nil
+            reevaluate(forceDraw: true)
+            syncLockPicture("span", after: 1)
         }
         // Music settings (Show music, corner, backdrop, linger) and the rotation live in the library too.
         renderLoop?.setMusic(musicSnapshot, lingerMinutes: model?.library.musicSettings.linger ?? MusicSpec().linger)
@@ -779,7 +852,11 @@ final class WallpaperController: ObservableObject {
         for h in hosts.values {
             let spec = musicSpec(ms, display: h.key)
             specs[h.displayID] = spec
-            next[h.displayID] = resolve(applied?.styles[h.displayID] ?? preset(for: h, now: now), spec)
+            // On a span the backdrop spans (the renderer fades it out from the music display) and
+            // the foreground sits on one member: Full Screen's on the music display, Compact's
+            // where its position falls across the span (SpanGeometry.presentation).
+            next[h.displayID] = SpanHosting.presentation(
+                resolve(applied?.styles[h.displayID] ?? preset(for: h, now: now), spec), key: h.key, plans: spanPlans)
         }
         let fallback = resolve(applied?.fallback ?? currentPreset, ms).backdrop
         let backdrops = next.mapValues(\.backdrop)
@@ -977,7 +1054,12 @@ final class WallpaperController: ObservableObject {
         // Each screen's still is of its own display's style.
         let library = model.library, store = model.store, settingsNow = settings
         let live = SignalService.shared.live
-        let styleOf: (String) -> Preset = { key in WallpaperPick.preset(display: key, settingsNow, library, live: live) ?? preset }
+        // A spanned display's still is its part of the span (the same cut as its wallpaper).
+        let plans = spanPlans
+        let styleOf: (String) -> Preset = { key in
+            if let p = plans[key] { return SpanHosting.style(p, in: library, fallback: preset) }
+            return WallpaperPick.preset(display: key, settingsNow, library, live: live) ?? preset
+        }
         scheduleLockTimer(pic.desktop.screens().map { styleOf($0.key) } + [preset])
         let s = power.state
         if running, s.displayAsleep || s.systemAsleep { log("lock picture: skipped (\(reason)) — display asleep"); return }
@@ -1006,9 +1088,10 @@ final class WallpaperController: ObservableObject {
         let names = Set(styles.values.map(\.name)).sorted().joined(separator: ", ")
         lockQueue.async { [weak self] in
             let prepared = autoreleasepool {
-                pic.prepare(screens: screens, style: { styles[$0.key]?.id.uuidString ?? "" }) { screen in
+                pic.prepare(screens: screens, style: { (styles[$0.key]?.id.uuidString ?? "") + (plans[$0.key].map { "/span \($0.slice.rect)" } ?? "") }) { screen in
                     Exporter.renderImage(preset: styles[screen.key] ?? preset, library: library, store: store,
-                                         width: screen.pixelWidth, height: screen.pixelHeight, time: time)
+                                         width: screen.pixelWidth, height: screen.pixelHeight, time: time,
+                                         span: plans[screen.key]?.slice)
                 }
             }
             DispatchQueue.main.async {

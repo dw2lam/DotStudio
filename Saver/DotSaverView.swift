@@ -301,11 +301,14 @@ final class DotSaverView: ScreenSaverView {
             return
         }
         renderScale = CGFloat(lib.renderScale ?? 1)   // picked up next frame by syncDrawableSize
-        musicSettings = lib.musicSettings
-        renderer?.musicLingerMinutes = musicSettings.linger
         // Match Screensaver: the same wall-clock time base as a wallpaper that follows us.
         renderer?.timeBase = lib.rendererTimeBase
         let moved = resolveDisplay()
+        // Music on this display: its own Off / Compact / Full Screen (Settings › Displays ›
+        // Customise each display), else the shared setting. A spanned display has no overrides
+        // (DisplaySetup.effective): the span's own rule — the foreground on one display — applies.
+        musicSettings = lib.musicSpec(display: isPreview ? nil : displayKey, connected: DisplayIdentity.connectedKeys())
+        renderer?.musicLingerMinutes = musicSettings.linger
         signalFeed.poll()
         let now = Date()
         let live = signalFeed.state

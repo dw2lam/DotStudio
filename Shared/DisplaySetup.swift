@@ -444,7 +444,15 @@ enum DisplaySetups {
                 if let from = setups.first(where: { $0.displays == last }) ?? mostRecent(setups) {
                     s.mode = from.mode
                     for k in keys { if let o = from.custom[k] { s.custom[k] = o } }
-                    s.spans = from.spans.filter { g in g.members.allSatisfy { keys.contains($0.key) } }
+                    // A span keeps going across the displays of it still here (#5: two or more —
+                    // one left plays normally); the full group stays in the setup it came from, so
+                    // it comes back whole when the display returns.
+                    s.spans = from.spans.compactMap { g in
+                        var g = g
+                        g.members.removeAll { !keys.contains($0.key) }
+                        if let m = g.musicDisplay, !keys.contains(m) { g.musicDisplay = nil }
+                        return g.members.count >= 2 ? g : nil
+                    }
                 }
                 report.newDisplays = keys.filter { !known.contains($0) }
             }
@@ -536,6 +544,18 @@ extension Library {
         guard let s = displaySetup(for: connected), s.displays.contains(display) else { return nil }
         if let g = s.span(containing: display) { return .some(g.screensaver ? g.style : nil) }
         return .some(s.effective(display).screensaverStyle)
+    }
+
+    /// The music settings on `display` (#7): its own Off / Compact / Full Screen while the setup of
+    /// the connected set customises it, else the shared ones. A spanned display has no overrides
+    /// (`effective`): a span shows music's foreground on one display (SpanGeometry.presentation).
+    /// The screensaver's; the live wallpaper's adds "on the wallpaper" (WallpaperController).
+    func musicSpec(display: String?, connected: [String]) -> MusicSpec {
+        var ms = musicSettings
+        guard let display, displaySetups?.isEmpty == false, let s = displaySetup(for: connected),
+              s.displays.contains(display), let m = s.effective(display).music else { return ms }
+        ms.setDisplay(m)
+        return ms
     }
 
     /// Drop overrides naming styles that are gone (a style this build can't draw still counts).

@@ -135,7 +135,23 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     /// only (no full-picture render). nil = the drawable is the whole picture, as always. Set it
     /// on the thread that draws. Custom Scenes and films draw per display (they don't know about
     /// spans); see `spanSupport`.
-    var span: SpanSlice?
+    var span: SpanSlice? {
+        didSet { if span != nil, oldValue == nil, let preset { prewarmSpan(preset) } }
+    }
+
+    /// Spanning: start compiling, off this thread, the span copies (SpanEntries.metal) of
+    /// `preset`'s scenes, so its first spanned frame finds them built (or nearly) instead of
+    /// compiling one on the spot. The pipeline archive deliberately doesn't hold the span copies
+    /// (they would double it for a feature most people never turn on, and the archive is built per
+    /// saver install, not per library): this background warm-up at the moment a span starts — or
+    /// a spanned display changes style — is what avoids the cold-compile hitch instead. The
+    /// pipelines are shared per GPU and format (FXPipelines.shared): every member warms the same.
+    func prewarmSpan(_ preset: Preset) {
+        guard span != nil else { return }
+        for id in ScenePipelines.ids(for: preset) {
+            if let name = ScenePipelines.functionName(id) { _ = pipelines.spanCopy(of: name, wait: false) }
+        }
+    }
     /// Tools only: puts the instance time base's t at `t` now.
     func setInstanceTime(_ t: Double) { startTime = CACurrentMediaTime() - t }
 
@@ -341,6 +357,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         if preset != self.preset {
             WeatherLink.prewarm(for: preset, device: device, format: pixelFormat)
             pipelines.prewarmScenes(ScenePipelines.ids(for: preset))
+            prewarmSpan(preset)                     // a spanned display: the span copies too
             _ = customLink.pipelinesReady(for: preset, device: device, format: pixelFormat)   // starts their compiles
             stepClock.reset()
         }
@@ -867,6 +884,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             pendingTransition = (preset, source, duration)
             pipelineConfig &+= 1
             pipelines.prewarmScenes(ScenePipelines.ids(for: preset))   // built by the time it starts
+            prewarmSpan(preset)
             return
         }
         beginFade(now: now, duration: duration, wallSlides: timeBase == .wallClock)

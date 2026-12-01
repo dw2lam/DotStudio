@@ -470,6 +470,33 @@ enum UIShots {
             s.append(Screen(name: "displays-settings-small-\(tag)", frame: .fit(width: 760, minHeight: 540), prepare: prep,
                             view: { _ in AnyView(SettingsView().frame(width: 760, height: 540)) }))
         }
+        // Spans (#5; SpanArrangeEditor.swift): the arrangement editor open on a span of two (the LG
+        // and the DELL, whose size is estimated) and of all three, with the alignment windows built
+        // (never ordered in). The whole sheet at the normal size; the pane's Form alone at the
+        // smallest sheet's content width (760 − the 200-pt sidebar) so the editor is in view.
+        let arrange: ([String]) -> (Stage) -> Void = { keys in { st in
+            displaysSame(st)
+            let c = DisplaySetupCenter.shared
+            let all = keys.isEmpty ? DisplayRoster.shared.displays.map(\.key) : keys
+            if let id = c.createSpan(all) {
+                c.updateSpan(id) { $0.bezelMM = 8; $0.style = st.scene }
+                c.openArrangement(id)
+            }
+            FileHandle.standardOutput.write(Data("span alignment windows: \(c.alignmentWindowCount) \(c.alignmentSummary)\n".utf8))
+        } }
+        let spanForm: (Stage) -> AnyView = { _ in
+            AnyView(Form {
+                DisplaysSettingsSection()
+            }.settingsForm().frame(width: 560))
+        }
+        for (tag, keys) in [("two", [lgD.key, dell.key]), ("three", [])] {
+            s.append(Screen(name: "displays-arrange-\(tag)", frame: .fit(width: 860, minHeight: 640), prepare: arrange(keys),
+                            view: { _ in AnyView(SettingsView().frame(width: 860, height: 1500)) }))
+            s.append(Screen(name: "displays-arrange-small-\(tag)", frame: .fit(width: 560, minHeight: 540),
+                            prepare: arrange(keys), view: spanForm))
+            s.append(Screen(name: "displays-settings-small-arrange-\(tag)", frame: .fit(width: 760, minHeight: 540),
+                            prepare: arrange(keys), view: { _ in AnyView(SettingsView().frame(width: 760, height: 540)) }))
+        }
         let newDisplay: (Stage) -> Void = { st in
             DisplayRoster.shared.setDemoThree()
             DisplaySetupCenter.shared.sync(reason: "shots")

@@ -126,6 +126,7 @@ final class WallpaperRenderLoop {
             music = nil            // drop the cover; the controller re-sends it on restart
             musicBackdrop = .none
             musicBackdrops = [:]
+            spans = [:]
         }
     }
 
@@ -162,11 +163,23 @@ final class WallpaperRenderLoop {
         setMusicBackdrops([:], fallback: backdrop, animated: animated)
     }
 
-    /// The animation time base (wall clock while the wallpaper matches the screensaver).
+    /// The animation time base (wall clock while the wallpaper matches the screensaver). A
+    /// display drawing part of a span is always on the wall clock (`setSpans`).
     func setTimeBase(_ base: MetalRenderer.TimeBase) {
         thread.async { [self] in
             timeBase = base
-            for s in surfaces.values { s.renderer.timeBase = base }
+            for s in surfaces.values { s.renderer.timeBase = s.span != nil ? .wallClock : base }
+        }
+    }
+
+    /// Spanning (#5): the part of a bigger picture each listed display draws
+    /// (`MetalRenderer.span`, set here on the thread that draws); every other display draws its
+    /// own. A spanned display's renderer runs on the wall clock, so every member (with a
+    /// different refresh rate, or resuming after a pause) draws the same instant.
+    func setSpans(_ slices: [CGDirectDisplayID: SpanSlice]) {
+        thread.async { [self] in
+            spans = slices
+            for s in surfaces.values { applySpan(s) }
         }
     }
 
@@ -244,6 +257,8 @@ final class WallpaperRenderLoop {
         var due: Date = .distantFuture
         /// Whether its media decoders are held (a video source keeps decoding on its own clock).
         var mediaPaused = false
+        /// Its part of a span (nil: its own picture).
+        var span: SpanSlice?
 
         init(id: CGDirectDisplayID, token: UInt64, layer: CAMetalLayer, link: CADisplayLink,
              renderer: MetalRenderer, config: WallpaperSurfaceConfig) {
@@ -262,6 +277,8 @@ final class WallpaperRenderLoop {
     private var musicBackdrop: MusicBackdrop = .none
     private var musicBackdrops: [CGDirectDisplayID: MusicBackdrop] = [:]
     private var timeBase: MetalRenderer.TimeBase = .instance
+    /// Each spanned display's part (setSpans).
+    private var spans: [CGDirectDisplayID: SpanSlice] = [:]
     private var clockTimer: Timer?
     private var activity: NSObjectProtocol?
     private var framesDrawn = 0
@@ -322,7 +339,20 @@ final class WallpaperRenderLoop {
             s.location = location
         }
         surfaces[id] = s
+        applySpan(s)
         setDrawableSize(s, config.drawableSize)
+    }
+
+    /// A surface's span part and the time base that goes with it.
+    private func applySpan(_ s: Surface) {
+        let next = spans[s.id]
+        if s.span != next {
+            s.span = next
+            s.renderer.span = next
+            if debug { log("display \(s.id) span " + (next.map { "\($0.rect)" } ?? "off")) }
+        }
+        let base: MetalRenderer.TimeBase = next != nil ? .wallClock : timeBase
+        if s.renderer.timeBase != base { s.renderer.timeBase = base }
     }
 
     /// One-time setup — making a renderer, loading a style's media, and the first frame

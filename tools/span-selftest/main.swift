@@ -280,7 +280,152 @@ func geometryChecks() {
     check(ap == MetalRenderer.SpanFrame.Rect(x: 592, y: 0, w: 688, h: 360), "the apron grows inward only (stays inside the picture): \(ap)")
 }
 
+// MARK: - (a2) Hosting: what the live wallpaper and the editor do with a span (SpanHosting.swift)
+
+func hostingChecks() {
+    print("— hosting (the live wallpaper's per-display plan, hot-plug, music, the editor)")
+    let mm27 = CGSize(width: 597, height: 336)
+    let A = disp("A", 0, 0, 2560, 1440, scale: 2, mm: mm27, main: true, name: "LG HDR 4K")
+    let B = disp("B", 2560, 0, 2560, 1440, scale: 1.5, mm: mm27, name: "DELL U2720Q")
+    let C = disp("C", 5120, 0, 1920, 1080, scale: 1, mm: .zero, name: "Projector")
+    var lib = DefaultPresets.makeLibrary()
+    let style = lib.presets[1].id
+    var setup3 = DisplaySetup(displays: ["A", "B", "C"].sorted(), names: ["A": "LG HDR 4K", "B": "DELL U2720Q", "C": "Projector"])
+    let gid = setup3.span(["A", "B", "C"], style: style)!
+    lib.displaySetups = [setup3]
+
+    // Every member draws its part; the three parts tile the picture.
+    let plan = SpanHosting.plan(lib, displays: [A, B, C])
+    check(Set(plan.keys) == ["A", "B", "C"] && plan.values.allSatisfy { $0.groupID == gid },
+          "all three displays of a span get a part")
+    let rects = plan.values.map(\.slice.rect)
+    let inside = rects.allSatisfy { CGRect(x: 0, y: 0, width: 1, height: 1).insetBy(dx: -1e-6, dy: -1e-6).contains($0) }
+    let apart = rects.indices.allSatisfy { i in rects.indices.allSatisfy { j in
+        i == j || rects[i].intersection(rects[j]).width * rects[i].intersection(rects[j]).height < 1e-9 } }
+    check(inside && apart, "the parts lie in the picture and don't overlap")
+    check(SpanHosting.style(plan["B"]!, in: lib, fallback: lib.presets[0]).id == style, "a member plays the group's style")
+    var noStyle = lib
+    noStyle.displaySetups![0].spans[0].style = nil
+    check(SpanHosting.style(SpanHosting.plan(noStyle, displays: [A, B, C])["A"]!, in: noStyle, fallback: lib.presets[0]).id
+          == lib.presets[0].id, "…and the default pick when the group has none (never a pin)")
+
+    // A display not in the set's setup: no plan (it plays normally).
+    check(SpanHosting.plan(lib, displays: [A, B]).isEmpty, "no setup for exactly these displays: nobody spans (sync makes it first)")
+
+    // Hot-plug through the setups (DisplaySetups.sync): C unplugged → A + B keep spanning.
+    var wall: [String: DisplayPin] = [:]
+    var hot = lib
+    let conn3 = [DisplaySetups.Connected("A", "LG HDR 4K"), DisplaySetups.Connected("B", "DELL U2720Q"),
+                 DisplaySetups.Connected("C", "Projector")]
+    DisplaySetups.sync(&hot, wallpaperPins: &wall, connected: conn3)
+    DisplaySetups.sync(&hot, wallpaperPins: &wall, connected: Array(conn3.prefix(2)))
+    let two = SpanHosting.plan(hot, displays: [A, B])
+    check(Set(two.keys) == ["A", "B"] && two["A"]!.layout.members.count == 2, "one display unplugged: the span goes on across the other two")
+    DisplaySetups.sync(&hot, wallpaperPins: &wall, connected: [conn3[0]])
+    check(SpanHosting.plan(hot, displays: [A]).isEmpty, "one display left: it plays normally")
+    DisplaySetups.sync(&hot, wallpaperPins: &wall, connected: conn3)
+    check(SpanHosting.plan(hot, displays: [A, B, C]).count == 3, "all three back: the whole span comes back")
+
+    // A member back under a new UUID: re-keyed by name before solving.
+    var renamed = lib
+    renamed.displaySetups![0].displays = ["A", "B", "NEW"].sorted()
+    let C2 = disp("NEW", 5120, 0, 1920, 1080, mm: .zero, name: "Projector")
+    let rk = SpanHosting.plan(renamed, displays: [A, B, C2])
+    check(rk["NEW"] != nil && rk.count == 3, "a member back under a new UUID still draws its part")
+
+    // Rearranged in System Settings (B moved below A): re-solved; a hand-tuned group keeps its layout.
+    let Bbelow = disp("B", 0, -1440, 2560, 1440, scale: 1.5, mm: mm27, name: "DELL U2720Q")
+    let moved = SpanHosting.plan(lib, displays: [A, Bbelow, C])
+    check(moved["B"]!.slice != plan["B"]!.slice, "an arrangement change re-solves the parts")
+    var tunedLib = lib
+    let l0 = plan["A"]!.layout
+    tunedLib.displaySetups![0].spans[0] = SpanArrange.moved(tunedLib.displaySetups![0].spans[0], layout: l0, key: "A",
+                                                            to: l0.member("A")!.rectMM.origin)
+    let kept = SpanHosting.plan(tunedLib, displays: [A, Bbelow, C])
+    check(near(kept["B"]!.slice.rect, plan["B"]!.slice.rect, 0.0001), "…but a hand-tuned arrangement stays where it was put")
+    // A resolution / "looks like" change: same mm, so the same parts (the renderer gets new pixels).
+    let Bscaled = disp("B", 2560, 0, 1920, 1080, scale: 2, mm: mm27, name: "DELL U2720Q")
+    check(near(SpanHosting.plan(lib, displays: [A, Bscaled, C])["A"]!.slice.rect, plan["A"]!.slice.rect, 0.01),
+          "a \"looks like\" change on one member leaves the picture where it is (physical sizes)")
+
+    // The editor's unsaved group replaces the saved one.
+    var edited = lib.displaySetups![0].spans[0]
+    edited.fill = .fit
+    check(SpanHosting.plan(lib, displays: [A, B, C], editing: edited)["A"]!.layout.fill == .fit,
+          "the arrangement editor's unsaved group is what the displays draw")
+
+    // Music: Full Screen's foreground only on the music display; Compact by position.
+    let full = MusicPresentation(overlay: .full(MusicSceneOptions()), backdrop: .albumArt(.album))
+    let shown = ["A", "B", "C"].filter { if case .full = SpanHosting.presentation(full, key: $0, plans: plan).overlay { return true }; return false }
+    check(shown == ["A"], "Full Screen: the foreground on the music display only (main = A): \(shown)")
+    check(["B", "C"].allSatisfy { SpanHosting.presentation(full, key: $0, plans: plan).backdrop == .albumArt(.album) },
+          "…the Album Art backdrop on every member")
+    var musicOnC = lib
+    musicOnC.displaySetups![0].spans[0].musicDisplay = "C"
+    let pc = SpanHosting.plan(musicOnC, displays: [A, B, C])
+    check({ if case .full = SpanHosting.presentation(full, key: "C", plans: pc).overlay { return true }; return false }(),
+          "Music On picks the display that carries it")
+    func cardOn(_ corner: MusicSpec.Corner) -> [String] {
+        let p = MusicPresentation(overlay: .card(corner), backdrop: .none)
+        return ["A", "B", "C"].filter { SpanHosting.presentation(p, key: $0, plans: plan).overlay != .hidden }
+    }
+    check(cardOn(.bottomLeft) == ["A"] && cardOn(.topRight) == ["C"], "Compact corners belong to the span's corner displays")
+    check(cardOn(.center) == ["A"], "Compact Center sits on the music display")
+    check(SpanHosting.presentation(full, key: "Z", plans: plan) == full, "a display outside the span keeps its own music")
+
+    // Alignment lines: cut per display, continuous across the seams (in desk mm).
+    let lay = plan["A"]!.layout
+    var continuous = true
+    var count = 0
+    for (a, b, major) in SpanAlignment.canvasLines(lay) where major {
+        for m in lay.members {
+            for l in SpanAlignment.lines(lay, key: m.key) where l.major {
+                let r = m.rectMM
+                func mm(_ p: CGPoint) -> CGPoint { CGPoint(x: r.minX + p.x * r.width, y: r.minY + p.y * r.height) }
+                // On this canvas line? (distance of both ends from the line through a, b)
+                let d = { (p: CGPoint) -> CGFloat in
+                    abs((b.x - a.x) * (a.y - p.y) - (a.x - p.x) * (b.y - a.y)) / max(hypot(b.x - a.x, b.y - a.y), 1e-9) }
+                if d(mm(l.a)) < 0.01 && d(mm(l.b)) < 0.01 { count += 1 }
+            }
+        }
+    }
+    continuous = count >= 4
+    check(continuous, "alignment: every display's major lines lie exactly on the canvas's lines (\(count) segments)")
+    let diag = lay.members.map { m in SpanAlignment.lines(lay, key: m.key).filter(\.major).count }
+    check(diag.allSatisfy { $0 >= 1 }, "every member shows at least one diagonal / centre line: \(diag)")
+    check(SpanAlignment.clip(CGPoint(x: -10, y: 5), CGPoint(x: 10, y: 5), to: CGRect(x: 0, y: 0, width: 4, height: 10))
+          .map { near($0.0.x, 0) && near($0.1.x, 4) } == true, "clip: a line through a rect is cut at its edges")
+
+    // Snapping: touching edges with the bezel, tops aligned.
+    let other = CGRect(x: 0, y: 0, width: 600, height: 340)
+    let s = SpanArrange.snap(CGPoint(x: 611, y: 4), size: CGSize(width: 500, height: 280), others: [other], bezelMM: 8, toleranceMM: 6)
+    check(s.origin == CGPoint(x: 608, y: 0) && s.x == 608 && s.y == 0, "snap: beside, touching across the bezel, tops aligned: \(s.origin)")
+    let s2 = SpanArrange.snap(CGPoint(x: 611, y: 58), size: CGSize(width: 500, height: 280), others: [other], bezelMM: 8, toleranceMM: 6)
+    check(s2.origin.y == 60 && s2.y == 340, "snap: bottoms aligned")
+    let s3 = SpanArrange.snap(CGPoint(x: 700, y: 140), size: CGSize(width: 500, height: 280), others: [other], bezelMM: 8, toleranceMM: 6)
+    check(s3.x == nil && s3.y == nil && s3.origin == CGPoint(x: 700, y: 140), "snap: nothing near, nothing moves")
+    let reset = SpanArrange.reset(SpanArrange.moved(lib.displaySetups![0].spans[0], layout: lay, key: "B", to: CGPoint(x: 700, y: 50)))
+    check(reset.members.allSatisfy { $0.originMM == nil && $0.sizeMM == nil }, "reset to the macOS arrangement drops hand origins (sizes untouched)")
+    let mv = SpanArrange.moved(lib.displaySetups![0].spans[0], layout: lay, key: "B", to: CGPoint(x: 700, y: 50))
+    check(mv.members.allSatisfy { $0.sizeMM == nil } && SpanGeometry.solve(mv, displays: [A, B, C])!.member("C")!.estimatedSize,
+          "dragging writes origins only: an estimated size stays flagged")
+
+    // The saver's per-display music (#7): its own Off / Compact / Full Screen; a spanned display none.
+    var m7 = DefaultPresets.makeLibrary()
+    var s7 = DisplaySetup(displays: ["A", "B"], mode: .custom)
+    s7.setOverride("A") { $0.music = .fullScreen }
+    m7.displaySetups = [s7]
+    check(m7.musicSpec(display: "A", connected: ["A", "B"]).displayMode == .fullScreen
+          && m7.musicSpec(display: "B", connected: ["A", "B"]).displayMode == m7.musicSettings.displayMode,
+          "the saver: a display's own music, else the shared setting")
+    s7.span(["A", "B"])
+    m7.displaySetups = [s7]
+    check(m7.musicSpec(display: "A", connected: ["A", "B"]).displayMode == m7.musicSettings.displayMode,
+          "…a spanned display follows the span's rule (shared settings; one music display)")
+}
+
 geometryChecks()
+hostingChecks()
 if onlyGeometry {
     print("\(passed) passed, \(failed) failed")
     exit(failed == 0 ? 0 : 1)

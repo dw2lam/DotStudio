@@ -166,6 +166,111 @@ final class DisplaySetupCenter: ObservableObject {
     /// Take a display out of its span group: back to the default.
     func removeFromSpan(_ key: String) { edit { $0.removeFromSpan(key) } }
 
+    // MARK: Spans (#5)
+
+    /// "Span Across…": one picture across these connected displays (each leaves its custom
+    /// state and any other span). Returns the new group's id.
+    @discardableResult
+    func createSpan(_ keys: [String]) -> UUID? {
+        var id: UUID?
+        Breadcrumbs.note("displays: span \(keys.count) displays")
+        edit { id = $0.span(keys) }
+        return id
+    }
+
+    /// Change one span group of the current setup.
+    func updateSpan(_ id: UUID, _ change: (inout SpanGroup) -> Void) {
+        edit { s in
+            guard let i = s.spans.firstIndex(where: { $0.id == id }) else { return }
+            change(&s.spans[i])
+        }
+    }
+
+    /// Unlink: every member goes back to the default.
+    func unlinkSpan(_ id: UUID) {
+        if arranging == id { closeArrangement() }
+        edit { s in
+            guard let g = s.spans.first(where: { $0.id == id }) else { return }
+            for m in g.members { s.removeFromSpan(m.key) }
+        }
+    }
+
+    /// Groups of two or more connected displays that could be spanned ("Span Across…"): every
+    /// combination with up to four displays, else all of them and each neighbouring pair.
+    /// Mirrored displays count as one (the roster lists one screen for a mirror set).
+    var spanCandidates: [[DisplayInfo]] {
+        let ds = DisplayRoster.shared.displays
+        guard ds.count >= 2 else { return [] }
+        if ds.count > 4 { return [ds] + zip(ds, ds.dropFirst()).map { [$0, $1] } }
+        var out: [[DisplayInfo]] = []
+        for mask in 1..<(1 << ds.count) where mask.nonzeroBitCount >= 2 {
+            out.append(ds.indices.filter { mask & (1 << $0) != 0 }.map { ds[$0] })
+        }
+        return out.sorted { a, b in a.count != b.count ? a.count > b.count : a.map(\.key).lexicographicallyPrecedes(b.map(\.key)) }
+    }
+
+    /// The connected displays as the span solver sees them, in the roster's order. Shots' made-up
+    /// displays get made-up geometry beside the real ones (the LG a 27" 4K; the DELL with no EDID
+    /// size, so its size is estimated).
+    var spanDisplays: [SpanDisplay] {
+        let roster = DisplayRoster.shared.displays
+        let real = SpanDisplay.current()
+        var out: [SpanDisplay] = []
+        var right = real.map(\.frame.maxX).max() ?? 0
+        let top = real.first(where: \.isMain)?.frame.maxY ?? real.first?.frame.maxY ?? 900
+        for d in roster {
+            if let r = real.first(where: { $0.key == d.key }) { out.append(r); continue }
+            let lg = d.key == DisplayRoster.demoDisplay.key
+            let pts = lg ? CGSize(width: 2560, height: 1440) : CGSize(width: 1920, height: 1080)
+            out.append(SpanDisplay(key: d.key, frame: CGRect(x: right, y: top - pts.height, width: pts.width, height: pts.height),
+                                   pixels: CGSize(width: pts.width * 2, height: pts.height * 2), scale: 2,
+                                   physicalMM: lg ? CGSize(width: 597, height: 336) : .zero, name: d.name))
+            right += pts.width
+        }
+        return out
+    }
+
+    // MARK: The arrangement editor (#5)
+
+    /// The span group whose arrangement editor is open (one at a time).
+    @Published private(set) var arranging: UUID?
+    private var alignment: SpanAlignmentWindows?
+
+    /// Open the editor: alignment lines on the real displays until it closes.
+    func openArrangement(_ id: UUID) {
+        guard arranging != id else { return }
+        closeArrangement()
+        arranging = id
+        Breadcrumbs.note("displays: arranging a span")
+        if let g = current?.spans.first(where: { $0.id == id }) { previewArrangement(g) }
+    }
+
+    /// The editor's group changed (a drag, a size, the bezel): the real displays follow it — the
+    /// wallpaper's slices and the alignment lines — before anything is saved.
+    func previewArrangement(_ group: SpanGroup) {
+        guard arranging == group.id else { return }
+        WallpaperController.shared.previewSpan(group)
+        let displays = spanDisplays
+        guard let layout = SpanGeometry.solve(group, displays: displays) else { alignment?.close(); alignment = nil; return }
+        let numbers = Dictionary(DisplayRoster.shared.displays.enumerated().map { ($1.key, $0 + 1) }, uniquingKeysWith: { a, _ in a })
+        if alignment == nil { alignment = SpanAlignmentWindows() }
+        alignment?.show(layout, numbers: numbers, names: Dictionary(displays.map { ($0.key, $0.name ?? "Display") },
+                                                                     uniquingKeysWith: { a, _ in a }))
+    }
+
+    func closeArrangement() {
+        guard arranging != nil || alignment != nil else { return }
+        arranging = nil
+        alignment?.close()
+        alignment = nil
+        WallpaperController.shared.previewSpan(nil)
+    }
+
+    /// Alignment windows up now (self-tests and shots read it).
+    var alignmentWindowCount: Int { alignment?.count ?? 0 }
+    /// The alignment lines drawn on each display now (key → line count), for checks.
+    var alignmentSummary: [String: Int] { alignment?.summary ?? [:] }
+
     func rename(_ id: UUID, to name: String) {
         guard let model, var setups = model.library.displaySetups, let i = setups.firstIndex(where: { $0.id == id }) else { return }
         let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -350,6 +455,7 @@ final class DisplaySetupCenter: ObservableObject {
 
     /// Shots: forget the last set, so the next sync starts fresh.
     func resetForDemo() {
+        closeArrangement()
         lastKeys = nil
         switchNote = nil
         demoChosen = nil
