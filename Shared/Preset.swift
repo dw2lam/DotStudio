@@ -225,6 +225,10 @@ struct Library: Codable, Equatable {
     /// nil/missing = every display plays the lineup (activeID / rotation / schedule). Additive:
     /// a build without it ignores the field.
     var displayStyles: [String: DisplayPin]?
+    /// How DotStudio drives each set of displays it has seen (Shared/DisplaySetup.swift, issues
+    /// #7 and #5): same on every display or each its own, per-display overrides, span groups.
+    /// nil/missing = none yet (every display the default). Additive.
+    var displaySetups: [DisplaySetup]?
     /// Live values DotStudio watches (Shared/Signals/Signal.swift): definitions only — their
     /// values live in signal-values.json, never here. nil/missing = none. Additive.
     var signals: [Signal]?
@@ -307,7 +311,7 @@ extension Preset {
 extension Library {
     private enum CodingKeys: String, CodingKey {
         case presets, source, activeID, version, locationLat, locationLon, renderScale, frameRate, rotation,
-             schedule, music, seenBuiltIns, syncTimeBase, displayStyles, signals, rules,
+             schedule, music, seenBuiltIns, syncTimeBase, displayStyles, displaySetups, signals, rules,
              locationMode, manualPlace, autoPlace
     }
 
@@ -340,6 +344,7 @@ extension Library {
         syncTimeBase = try c.decodeIfPresent(Bool.self, forKey: .syncTimeBase)
         // Tolerant: a malformed map never costs the user the whole library.
         displayStyles = (try? c.decodeIfPresent([String: DisplayPin].self, forKey: .displayStyles)) ?? nil
+        displaySetups = (try? c.decodeIfPresent([DisplaySetup].self, forKey: .displaySetups)) ?? nil
         // Signals and rules: tolerant like the pins — and one this build can't read (a newer
         // build's op or kind) keeps the whole list verbatim for that build instead of dropping it.
         if c.contains(.signals) {
@@ -373,6 +378,7 @@ extension Library {
         try c.encodeIfPresent(seenBuiltIns, forKey: .seenBuiltIns)
         try c.encodeIfPresent(syncTimeBase, forKey: .syncTimeBase)
         if let pins = displayStyles, !pins.isEmpty { try c.encode(pins, forKey: .displayStyles) }
+        if let setups = displaySetups, !setups.isEmpty { try c.encode(setups, forKey: .displaySetups) }
         if let s = signals, !s.isEmpty { try c.encode(s, forKey: .signals) }
         if let r = rules, !r.isEmpty { try c.encode(r, forKey: .rules) }
         if !unknownFields.isEmpty {
