@@ -436,67 +436,71 @@ enum UIShots {
             })
         }))
 
-        // Settings › Displays (issue #7; DisplaysSettings*.swift): three displays — the first real
-        // one plus a made-up LG and DELL — in Same and in Customise (the LG with its own styles,
-        // music and quality; the DELL with the wallpaper off; a remembered projector unplugged;
-        // a second saved setup), with a span group; at the normal and the smallest sheet size.
+        // Settings › Displays (issues #7 and #5; DisplaysSettingsView.swift, DisplayMap.swift,
+        // SpanArrangeEditor.swift): the map and the one question, in each of its three answers,
+        // with two displays (the first real one + a made-up LG: setDemo) and three (+ a made-up
+        // DELL whose size is estimated: setDemoThree). A remembered projector (not connected)
+        // with settings of its own and a second saved setup. Each its own: the LG selected (its
+        // own styles, music, quality). One picture: every display in it, a bezel, a style; the
+        // DELL selected in the three (its estimated size); the alignment windows built, never
+        // ordered in. Plus the remembered projector selected, and One picture with the built-in
+        // left out. Normal sheet (900×700, and tall to see everything) and the smallest (760×540).
         // Then the new-display card, "Switched to …", "Not set on …" and the menu-bar items.
         let lgD = DisplayRoster.demoDisplay, dell = DisplayRoster.demoDisplay2
-        let displaysSame: (Stage) -> Void = { st in
-            DisplayRoster.shared.setDemoThree()
+        let displaysBase: (Int) -> (Stage) -> Void = { n in { st in
+            if n == 3 { DisplayRoster.shared.setDemoThree() } else { DisplayRoster.shared.setDemo(true) }
             DisplaySetupCenter.shared.sync(reason: "shots")
             WallpaperController.shared.update { $0.enabled = true; $0.presetID = st.wallpaper }
+            st.model.library.updateOwnSettings("DEMO-PROJECTOR", name: "Epson Projector") {
+                $0.frameRateLimit = 30; $0.lockPicture = false
+            }
+            if var list = st.model.library.knownDisplays, let i = list.firstIndex(where: { $0.key == "DEMO-PROJECTOR" }) {
+                list[i].seen = Date().timeIntervalSince1970 - 86400
+                st.model.library.knownDisplays = list
+            }
+            if !(st.model.library.displaySetups ?? []).contains(where: { $0.displays == ["DEMO-PROJECTOR"] }) {
+                var office = DisplaySetup(name: "Meeting room", displays: ["DEMO-PROJECTOR"],
+                                          names: ["DEMO-PROJECTOR": "Epson Projector"], mode: .custom)
+                office.seen = Date().timeIntervalSince1970 - 86400
+                st.model.library.displaySetups = (st.model.library.displaySetups ?? []) + [office]
+            }
             st.model.settingsPane = .displays
-        }
-        let displaysCustom: (Stage) -> Void = { st in
-            displaysSame(st)
+        } }
+        let displaysPrep: (Int, String) -> (Stage) -> Void = { n, tag in { st in
+            displaysBase(n)(st)
             let c = DisplaySetupCenter.shared
-            c.setOverride(lgD.key) { $0.screensaverStyle = st.night; $0.wallpaperStyle = st.scene; $0.music = .off; $0.quality = "efficient" }
-            c.setOverride(dell.key) { $0.wallpaperOn = false }
-            var office = DisplaySetup(displays: ["DEMO-PROJECTOR"], names: ["DEMO-PROJECTOR": "Epson Projector"], mode: .custom)
-            office.custom["DEMO-PROJECTOR"] = DisplayOverrides(frameRateLimit: 30, lockPicture: false)
-            office.name = "Meeting room"
-            office.seen = Date().timeIntervalSince1970 - 86400
-            st.model.library.displaySetups = (st.model.library.displaySetups ?? []) + [office]
-        }
-        let displaysSpan: (Stage) -> Void = { st in
-            displaysSame(st)
-            DisplaySetupCenter.shared.edit { $0.span([lgD.key, dell.key], style: st.scene) }
-            DisplaySetupCenter.shared.setOverride(DisplayRoster.shared.displays[0].key) { $0.music = .fullScreen }
-        }
-        for (tag, prep) in [("same", displaysSame), ("custom", displaysCustom), ("span", displaysSpan)] {
-            s.append(Screen(name: "displays-settings-\(tag)", frame: .fit(width: 860, minHeight: 640), prepare: prep,
-                            view: { _ in AnyView(SettingsView().frame(width: 860, height: tag == "same" ? 640 : 1300)) }))
-            s.append(Screen(name: "displays-settings-small-\(tag)", frame: .fit(width: 760, minHeight: 540), prepare: prep,
+            switch tag {
+            case "each", "remembered":
+                c.setOverride(lgD.key) { $0.screensaverStyle = st.night; $0.wallpaperStyle = st.scene; $0.music = .off; $0.quality = "efficient" }
+                if n == 3 { c.setOverride(dell.key) { $0.wallpaperOn = false } }
+                c.setPlay(.each)
+                c.select(tag == "remembered" ? "DEMO-PROJECTOR" : lgD.key)
+            case "picture", "picture-out":
+                c.setPlay(.picture)
+                if let id = c.current?.spans.first?.id {
+                    c.updateSpan(id) { $0.bezelMM = 8; $0.style = st.scene }
+                    if tag == "picture-out", let first = DisplayRoster.shared.displays.first { c.setInPicture(first.key, false) }
+                    c.openArrangement(id)   // as the map does when it appears (windows built, never ordered in)
+                }
+                c.select(tag == "picture-out" ? DisplayRoster.shared.displays.first?.key : n == 3 ? dell.key : lgD.key)
+            default:
+                c.setPlay(.same)
+                c.select(lgD.key)
+            }
+            FileHandle.standardOutput.write(Data(("displays-\(n)-\(tag): \(c.current?.play.rawValue ?? "-"), "
+                + "alignment windows \(c.alignmentWindowCount) \(c.alignmentSummary)\n").utf8))
+        } }
+        let displayShots: [(Int, String)] = [(2, "same"), (2, "each"), (2, "picture"), (3, "same"), (3, "each"), (3, "picture"),
+                                             (3, "picture-out"), (3, "remembered")]
+        for (n, tag) in displayShots {
+            s.append(Screen(name: "displays-\(n)-\(tag)", frame: .fit(width: 900, minHeight: 700), prepare: displaysPrep(n, tag),
+                            view: { _ in AnyView(SettingsView().frame(width: 900, height: 700)) }))
+            s.append(Screen(name: "displays-\(n)-\(tag)-tall", frame: .fit(width: 900, minHeight: 700), prepare: displaysPrep(n, tag),
+                            view: { _ in AnyView(SettingsView().frame(width: 900, height: 1250)) }))
+            s.append(Screen(name: "displays-\(n)-\(tag)-small", frame: .fit(width: 760, minHeight: 540), prepare: displaysPrep(n, tag),
                             view: { _ in AnyView(SettingsView().frame(width: 760, height: 540)) }))
         }
-        // Spans (#5; SpanArrangeEditor.swift): the arrangement editor open on a span of two (the LG
-        // and the DELL, whose size is estimated) and of all three, with the alignment windows built
-        // (never ordered in). The whole sheet at the normal size; the pane's Form alone at the
-        // smallest sheet's content width (760 − the 200-pt sidebar) so the editor is in view.
-        let arrange: ([String]) -> (Stage) -> Void = { keys in { st in
-            displaysSame(st)
-            let c = DisplaySetupCenter.shared
-            let all = keys.isEmpty ? DisplayRoster.shared.displays.map(\.key) : keys
-            if let id = c.createSpan(all) {
-                c.updateSpan(id) { $0.bezelMM = 8; $0.style = st.scene }
-                c.openArrangement(id)
-            }
-            FileHandle.standardOutput.write(Data("span alignment windows: \(c.alignmentWindowCount) \(c.alignmentSummary)\n".utf8))
-        } }
-        let spanForm: (Stage) -> AnyView = { _ in
-            AnyView(Form {
-                DisplaysSettingsSection()
-            }.settingsForm().frame(width: 560))
-        }
-        for (tag, keys) in [("two", [lgD.key, dell.key]), ("three", [])] {
-            s.append(Screen(name: "displays-arrange-\(tag)", frame: .fit(width: 860, minHeight: 640), prepare: arrange(keys),
-                            view: { _ in AnyView(SettingsView().frame(width: 860, height: 1500)) }))
-            s.append(Screen(name: "displays-arrange-small-\(tag)", frame: .fit(width: 560, minHeight: 540),
-                            prepare: arrange(keys), view: spanForm))
-            s.append(Screen(name: "displays-settings-small-arrange-\(tag)", frame: .fit(width: 760, minHeight: 540),
-                            prepare: arrange(keys), view: { _ in AnyView(SettingsView().frame(width: 760, height: 540)) }))
-        }
+
         let newDisplay: (Stage) -> Void = { st in
             DisplayRoster.shared.setDemoThree()
             DisplaySetupCenter.shared.sync(reason: "shots")

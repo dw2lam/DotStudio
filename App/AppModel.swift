@@ -422,18 +422,33 @@ final class AppModel: ObservableObject {
         }
         // Display setups (issue #7): the first run turns today's per-display pins into the first
         // setup's overrides, for the displays connected now (the pins stay, for older builds).
+        // (An older library's per-setup overrides were already moved to the displays when it was
+        // read — Library.adoptSetupOverrides; say how many the file had.)
+        if let raw = try? Data(contentsOf: store.baseDir.appendingPathComponent("library.json")),
+           let obj = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
+           let setups = obj["displaySetups"] as? [[String: Any]] {
+            let legacy = setups.reduce(0) { $0 + (($1["custom"] as? [String: Any])?.count ?? 0) }
+            let spans = setups.reduce(0) { $0 + (($1["spans"] as? [Any])?.count ?? 0) }
+            out += "file: \(setups.count) setup(s), \(spans) span group(s), \(legacy) per-setup override(s) moved to their displays"
+                + (obj["knownDisplays"] == nil ? " (no per-display store yet)" : "") + "\n"
+        }
         let wallURL = store.baseDir.appendingPathComponent("wallpaper.json")
         var wall = WallpaperSettings.load(from: wallURL)
         let pinsBefore = (result.displayStyles ?? [:]).count, wallPinsBefore = wall.displayStyles.count
-        let conn = DisplayRoster.read(NSScreen.screens).map { DisplaySetups.Connected($0.key, $0.name) }
+        let conn = DisplayRoster.read(NSScreen.screens).map { DisplaySetups.Connected($0.key, $0.name, builtIn: $0.isBuiltIn) }
         let wallBefore = wall.displayStyles
         let r = DisplaySetups.sync(&result, wallpaperPins: &wall.displayStyles, connected: conn)
         if wall.displayStyles != wallBefore, FileManager.default.fileExists(atPath: wallURL.path) { wall.save(to: wallURL) }
         out += "displays: \(conn.count) connected; setups \(result.displaySetups?.count ?? 0)"
             + (r.migrated ? " (migrated)" : r.created ? " (new)" : "") + "\n"
         for s in result.displaySetups ?? [] {
-            out += "  setup “\(s.title)”: \(s.mode.rawValue), \(s.displays.count) display(s), \(s.custom.count) customised"
-                + s.custom.map { k, o in " [\(s.names[k] ?? k): \(o.count) override(s)]" }.joined() + "\n"
+            out += "  setup “\(s.title)”: \(s.play.rawValue), \(s.displays.count) display(s), \(s.spans.count) span(s)"
+                + s.spans.map { g in " [" + g.members.map { s.names[$0.key] ?? $0.name ?? $0.key }.joined(separator: " + ") + "]" }.joined()
+                + "\n"
+        }
+        out += "known displays: \((result.knownDisplays ?? []).count)\n"
+        for d in result.knownDisplays ?? [] {
+            out += "  “\(d.name ?? d.key)”\(d.isBuiltIn ? " (built-in)" : ""): \(d.own.count) setting(s) of its own\n"
         }
         out += "pins kept: screensaver \(pinsBefore) → \((result.displayStyles ?? [:]).count), wallpaper \(wallPinsBefore) → \(wall.displayStyles.count)\n"
         out += "styles (\(result.presets.count)): \(result.presets.map { ($0.isScene ? "S:" : "L:") + $0.name }.joined(separator: " | "))\n"

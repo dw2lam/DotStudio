@@ -118,6 +118,7 @@ extension AIBridgeHost {
                     WallpaperController.shared.update { $0.displayStyles = pins }
                 }
                 model.library.displaySetups = state.library.displaySetups
+                model.library.knownDisplays = state.library.knownDisplays
                 model.library.displayStyles = state.library.displayStyles
                 model.library.displayPrefs = state.library.displayPrefs
             }

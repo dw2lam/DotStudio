@@ -1,18 +1,25 @@
-//  DisplaysSettingsView.swift — Settings › Displays (issue #7), in both looks.
+//  DisplaysSettingsView.swift — Settings › Displays (issues #7 and #5), in both looks.
 //
-//    • Displays: "Same on every display" / "Customise each display", Identify Displays (a big
-//      number on each display — the same numbers as here), and when a new display connects.
-//    • Customise: a section per connected display — each setting "Same as default" until it's
-//      changed; a changed one shows a dot and Reset. Only what changes that display's output:
-//      the wallpaper's rows only while the live wallpaper is on.
-//    • Spans (#5): "Span Across…" links displays into one picture; each group has a section of its
-//      own (style, music display, fill, bezel, screensaver, the arrangement editor, Unlink) —
-//      App/SpanArrangeEditor.swift.
-//    • Not connected: displays remembered from other setups, dimmed.
-//    • Setups: every saved set of displays (named from its displays; renamable; Delete).
+//    1. The display map (DisplayMap.swift): every connected display to scale, numbered as
+//       Identify shows them; remembered displays that aren't connected under it, dimmed. A click
+//       selects a display.
+//    2. One question: how the displays play — Same on all · Each its own · One picture — and
+//       only that choice's rows under it:
+//         • Same on all: nothing more;
+//         • Each its own: the selected display's own settings, each "Uses the default" until
+//           it's changed (a dot and Reset when it is). They belong to the display: stored once
+//           per display (Library.knownDisplays) and back on any desk it's plugged into;
+//         • One picture: the map edits the arrangement; the picture's rows and the selected
+//           display's (Part of the picture, its size) — SpanArrangeEditor.swift.
+//       A remembered display that isn't connected shows its own settings (and Forget) whatever
+//       the desk plays.
+//    3. Setups: when a new display connects, and every saved combination (renamable, Delete).
 //
-//  The pane shows while more than one display is connected, or any display has settings of its
-//  own (SettingsPane.Group.panes).
+//  No prose under the sections (owner, 2026-12): a short inline flag only where something
+//  needs action (Size estimated, a style that can't span).
+//
+//  The pane shows whenever a display other than the built-in has ever been seen
+//  (SettingsPane.showsDisplays).
 
 import AppKit
 import SwiftUI
@@ -23,120 +30,61 @@ struct DisplaysSettingsSection: View {
     @ObservedObject private var center = DisplaySetupCenter.shared
     @ObservedObject private var wallpaper = WallpaperController.shared
     @ScaledLength(relativeTo: .body) private var segmentWidth: CGFloat = SettingsMetrics.segmentWidth
-    @Environment(\.consoleSettings) private var console
+
+    /// The display whose rows show: the one picked on the map (connected or remembered), else
+    /// the first connected one.
+    private var selectedKey: String? {
+        if let s = center.selected, roster.display(s) != nil || model.library.knownDisplay(s) != nil { return s }
+        return roster.displays.first?.key
+    }
+
+    private func number(_ key: String) -> Int? { roster.displays.firstIndex { $0.key == key }.map { $0 + 1 } }
 
     var body: some View {
         let setup = center.current
-        let mode = setup?.mode ?? .same
+        let play = setup?.play ?? .same
+        let sel = selectedKey
+        let group = play == .picture ? (sel.flatMap { setup?.span(containing: $0) } ?? setup?.spans.first) : nil
         Section {
-            SettingsValueRow("Displays", valueWidth: segmentWidth) {
-                ScaledSegmentedPicker(title: "Displays",
-                                      selection: Binding(get: { mode }, set: { center.setMode($0) }),
-                                      options: [("Same on Every Display", DisplaySetup.Mode.same),
-                                                ("Customise Each", .custom)],
-                                      fills: true)
-            }
-            LabeledContent("When a new display connects") {
-                SettingsPopUp(title: "When a new display connects",
-                              selection: Binding(get: { center.newDisplayPolicy }, set: { center.setNewDisplayPolicy($0) }),
-                              options: [("Ask", DisplayPrefs.NewDisplay.ask), ("Use Same as Others", .same),
-                                        ("Do Nothing", .nothing)])
-            }
-            if roster.isMulti {
-                LabeledContent("Which is which") {
-                    Button(scaled: "Identify Displays") { center.identify() }
-                        .help("Shows each display's number on it for a few seconds")
-                }
-                LabeledContent("One picture") {
-                    SpanAcrossMenu()
+            DisplayMap(setup: setup, selected: sel, group: group)
+            if setup != nil {
+                SettingsValueRow("How they play", valueWidth: segmentWidth) {
+                    ScaledSegmentedPicker(title: "How they play",
+                                          selection: Binding(get: { play }, set: { p in Motion.run { center.setPlay(p) } }),
+                                          options: playOptions, fills: true)
                 }
             }
         } header: {
             SettingsHeader("Displays")
-        } footer: {
-            SettingsNote(mode == .same
-                         ? "Every display plays the same screensaver and wallpaper. A display you plug in later just follows."
-                         : "Each display starts the same as the others; change only what should differ. Ask shows a card when DotStudio isn't a new display's screensaver yet.")
         }
+        .consoleModuleSection()
 
-        if let setup {
-            if mode == .same {
-                Section {
-                    ForEach(Array(roster.displays.enumerated()), id: \.element.key) { i, d in
-                        DisplayNameRow(number: i + 1, display: d, detail: setup.span(containing: d.key) != nil ? "In a span" : "Same as others")
-                    }
-                } header: {
-                    SettingsHeader(setup.title)
-                }
-            } else {
-                ForEach(Array(roster.displays.enumerated()), id: \.element.key) { i, d in
-                    if setup.span(containing: d.key) == nil {
-                        DisplayOverridesSection(number: i + 1, display: d, overrides: setup.custom[d.key] ?? DisplayOverrides())
-                    }
+        if let sel, roster.display(sel) == nil, let known = model.library.knownDisplay(sel) {
+            DisplayOwnSettingsSection(key: sel, number: nil, name: known.name ?? "Display", connected: false,
+                                      overrides: known.own)
+        } else if let setup, let sel, let d = roster.display(sel) {
+            switch play {
+            case .same:
+                EmptyView()
+            case .each:
+                DisplayOwnSettingsSection(key: d.key, number: number(d.key), name: d.name, connected: true,
+                                          overrides: model.library.ownSettings(d.key))
+            case .picture:
+                if let group {
+                    PictureSection(group: group, setup: setup)
+                    PictureDisplaySection(display: d, number: number(d.key) ?? 0, group: group, setup: setup)
                 }
             }
-            // Span groups (#5): one section each, with the arrangement editor (SpanArrangeEditor.swift).
-            ForEach(setup.spans) { g in SpanGroupSection(group: g, setup: setup) }
         }
 
-        let away = unplugged(setup)
-        if !away.isEmpty {
-            Section {
-                ForEach(away, id: \.key) { a in
-                    LabeledContent {
-                        Text(a.detail).settingsText(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    } label: {
-                        Text(a.name).lineLimit(1)
-                    }
-                    .opacity(0.55)
-                }
-            } header: {
-                SettingsHeader("Not Connected")
-            } footer: {
-                SettingsNote("Their settings come back when you plug them in again.")
-            }
-        }
-
-        Section {
-            ForEach(center.setups) { s in SetupRow(setup: s, isCurrent: s.id == setup?.id) }
-        } header: {
-            SettingsHeader("Setups")
-        } footer: {
-            SettingsNote("DotStudio remembers each set of displays you use. Plugging into one again brings its settings back.")
-        }
+        SetupsSection(current: setup)
     }
 
-    /// Displays remembered in other setups that aren't connected now: their own settings, if any.
-    private func unplugged(_ current: DisplaySetup?) -> [(key: String, name: String, detail: String)] {
-        let connected = Set(roster.displays.map(\.key))
-        var out: [String: (name: String, detail: String, seen: Double)] = [:]
-        for s in model.library.displaySetups ?? [] {
-            for k in s.displays where !connected.contains(k) {
-                let n = s.custom[k]?.count ?? 0
-                let detail = n > 0 && s.mode == .custom
-                    ? "\(n) setting\(n == 1 ? "" : "s") of its own in \(s.title)" : "In \(s.title)"
-                if (out[k]?.seen ?? -1) < (s.seen ?? 0) { out[k] = (s.names[k] ?? "Display", detail, s.seen ?? 0) }
-            }
-        }
-        return out.sorted { $0.value.seen > $1.value.seen }.prefix(8).map { ($0.key, $0.value.name, $0.value.detail) }
-    }
-}
-
-/// A display's number (as Identify Displays shows it on the display) and name.
-private struct DisplayNameRow: View {
-    let number: Int
-    let display: DisplayInfo
-    let detail: String
-
-    var body: some View {
-        LabeledContent {
-            Text(detail).settingsText(.body).foregroundStyle(.secondary).lineLimit(1)
-        } label: {
-            HStack(spacing: Space.xs) {
-                DisplayNumberBadge(number: number)
-                Text(display.name).lineLimit(1)
-            }
-        }
+    /// One picture only with two or more displays connected.
+    private var playOptions: [(title: String, value: DisplaySetup.Play)] {
+        var out: [(String, DisplaySetup.Play)] = [("Same on all", .same), ("Each its own", .each)]
+        if roster.displays.count > 1 { out.append(("One picture", .picture)) }
+        return out
     }
 }
 
@@ -157,7 +105,7 @@ struct DisplayNumberBadge: View {
     }
 }
 
-/// A row's title with the dot and Reset while it's overridden.
+/// A row's title with the dot and Reset while it's changed.
 private struct OverrideLabel: View {
     let title: String
     let overridden: Bool
@@ -168,40 +116,39 @@ private struct OverrideLabel: View {
         HStack(spacing: Space.xs) {
             Text(title).lineLimit(1)
             if overridden {
-                Circle()
-                    .fill(console ? ConsoleInk.signal : Color.accentColor)
-                    .frame(width: 6, height: 6)
-                    .accessibilityLabel("Changed for this display")
+                OwnSettingsDot()
                 Button(action: reset) {
                     Text("Reset").settingsText(.caption)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(console ? ConsoleInk.signalInk : Color.accentColor)
-                .help("Back to the same as the other displays")
+                .help("Back to the default")
             }
         }
     }
 }
 
-/// One connected display's own settings (Customise each display).
-private struct DisplayOverridesSection: View {
+/// One display's own settings (Each its own, or a remembered display): each "Uses the default"
+/// until it's changed.
+private struct DisplayOwnSettingsSection: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject private var wallpaper = WallpaperController.shared
     @ObservedObject private var center = DisplaySetupCenter.shared
     @Environment(\.consoleSettings) private var console
-    let number: Int
-    let display: DisplayInfo
+    let key: String
+    let number: Int?
+    let name: String
+    let connected: Bool
     let overrides: DisplayOverrides
 
-    private var key: String { display.key }
     private func set(_ change: @escaping (inout DisplayOverrides) -> Void) {
-        Motion.run { center.setOverride(key, change) }
+        let k = key
+        Motion.run { center.setOverride(k, change) }
     }
 
     var body: some View {
         let o = overrides
         let w = wallpaper.settings
-        let wallpaperUp = w.enabled
         Section {
             LabeledContent {
                 SettingsPopUp(title: "Screensaver", selection: Binding(get: { o.screensaverStyle },
@@ -210,73 +157,79 @@ private struct DisplayOverridesSection: View {
             } label: {
                 OverrideLabel(title: "Screensaver", overridden: o.screensaverStyle != nil) { set { $0.screensaverStyle = nil } }
             }
-            if wallpaperUp {
+            if w.enabled {
                 Toggle(isOn: Binding(get: { o.wallpaperOn ?? true },
                                      set: { v in set { $0.wallpaperOn = v ? nil : false } })) {
                     OverrideLabel(title: "Live wallpaper", overridden: o.wallpaperOn != nil) { set { $0.wallpaperOn = nil } }
                 }
                 .formSwitchSize()
                 if o.wallpaperOn ?? true {
-                    if !w.followsScreensaver {
-                        LabeledContent {
-                            SettingsPopUp(title: "Wallpaper", selection: Binding(get: { o.wallpaperStyle },
-                                                                                 set: { v in set { $0.wallpaperStyle = v } }),
-                                          options: styleOptions(defaultName: wallpaper.currentPreset?.name))
-                        } label: {
-                            OverrideLabel(title: "Wallpaper", overridden: o.wallpaperStyle != nil) { set { $0.wallpaperStyle = nil } }
-                        }
-                    }
-                    LabeledContent {
-                        SettingsPopUp(title: "Frame rate", selection: Binding(get: { o.frameRateLimit },
-                                                                              set: { v in set { $0.frameRateLimit = v } }),
-                                      options: frameRateOptions)
-                    } label: {
-                        OverrideLabel(title: "Frame rate", overridden: o.frameRateLimit != nil) { set { $0.frameRateLimit = nil } }
-                    }
-                    LabeledContent {
-                        SettingsPopUp(title: "Quality", selection: Binding(get: { o.quality }, set: { v in set { $0.quality = v } }),
-                                      options: [("Same as Default (\(w.quality.title))", String?.none)]
-                                        + WallpaperSettings.Quality.allCases.map { ($0.title, String?.some($0.rawValue)) })
-                    } label: {
-                        OverrideLabel(title: "Quality", overridden: o.quality != nil) { set { $0.quality = nil } }
-                    }
-                    LabeledContent {
-                        SettingsPopUp(title: "Music", selection: Binding(get: { o.music }, set: { v in set { $0.music = v } }),
-                                      options: [("Same as Default (\(defaultMusic))", MusicSpec.Display?.none)]
-                                        + MusicSpec.Display.allCases.map { ($0.label, MusicSpec.Display?.some($0)) })
-                    } label: {
-                        OverrideLabel(title: "Music", overridden: o.music != nil) { set { $0.music = nil } }
-                    }
-                    Toggle(isOn: Binding(get: { o.lockPicture ?? w.lockScreen },
-                                         set: { v in set { $0.lockPicture = v == w.lockScreen ? nil : v } })) {
-                        OverrideLabel(title: "Lock screen picture", overridden: o.lockPicture != nil) { set { $0.lockPicture = nil } }
-                    }
-                    .formSwitchSize()
+                    wallpaperRows(o, w)
                 }
             }
         } header: {
-            HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
-                DisplayNumberBadge(number: number)
-                SettingsHeader(display.name)
-                    .lineLimit(1)
-                Spacer(minLength: Space.s)
-                if !o.isEmpty {
-                    Button { Motion.run { center.reset(key) } } label: { Text("Reset All").settingsText(.caption) }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(console ? ConsoleInk.signalInk : Color.accentColor)
-                        .fixedSize()
+            DisplayHeader(number: number, name: name, detail: connected ? nil : "Not connected") {
+                HStack(spacing: Space.s) {
+                    if !o.isEmpty {
+                        Button { Motion.run { center.reset(key) } } label: { Text("Reset All").settingsText(.caption) }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(console ? ConsoleInk.signalInk : Color.accentColor)
+                            .fixedSize()
+                    }
+                    if !connected {
+                        Button { Motion.run { center.forget(key) } } label: { Text("Forget").settingsText(.caption) }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
+                            .help("Forget this display and its settings")
+                    }
                 }
-            }
-        } footer: {
-            if !wallpaperUp {
-                SettingsNote("Turn on the live wallpaper to set its frame rate, quality, music and lock screen picture for this display.")
             }
         }
     }
 
-    /// "Same as Default", then every style.
+    @ViewBuilder
+    private func wallpaperRows(_ o: DisplayOverrides, _ w: WallpaperSettings) -> some View {
+        if !w.followsScreensaver {
+            LabeledContent {
+                SettingsPopUp(title: "Wallpaper", selection: Binding(get: { o.wallpaperStyle },
+                                                                     set: { v in set { $0.wallpaperStyle = v } }),
+                              options: styleOptions(defaultName: wallpaper.currentPreset?.name))
+            } label: {
+                OverrideLabel(title: "Wallpaper", overridden: o.wallpaperStyle != nil) { set { $0.wallpaperStyle = nil } }
+            }
+        }
+        LabeledContent {
+            SettingsPopUp(title: "Frame rate", selection: Binding(get: { o.frameRateLimit },
+                                                                  set: { v in set { $0.frameRateLimit = v } }),
+                          options: frameRateOptions)
+        } label: {
+            OverrideLabel(title: "Frame rate", overridden: o.frameRateLimit != nil) { set { $0.frameRateLimit = nil } }
+        }
+        LabeledContent {
+            SettingsPopUp(title: "Quality", selection: Binding(get: { o.quality }, set: { v in set { $0.quality = v } }),
+                          options: [("Uses the default (\(w.quality.title))", String?.none)]
+                            + WallpaperSettings.Quality.allCases.map { ($0.title, String?.some($0.rawValue)) })
+        } label: {
+            OverrideLabel(title: "Quality", overridden: o.quality != nil) { set { $0.quality = nil } }
+        }
+        LabeledContent {
+            SettingsPopUp(title: "Music", selection: Binding(get: { o.music }, set: { v in set { $0.music = v } }),
+                          options: [("Uses the default (\(defaultMusic))", MusicSpec.Display?.none)]
+                            + MusicSpec.Display.allCases.map { ($0.label, MusicSpec.Display?.some($0)) })
+        } label: {
+            OverrideLabel(title: "Music", overridden: o.music != nil) { set { $0.music = nil } }
+        }
+        Toggle(isOn: Binding(get: { o.lockPicture ?? w.lockScreen },
+                             set: { v in set { $0.lockPicture = v == w.lockScreen ? nil : v } })) {
+            OverrideLabel(title: "Lock screen picture", overridden: o.lockPicture != nil) { set { $0.lockPicture = nil } }
+        }
+        .formSwitchSize()
+    }
+
+    /// "Uses the default", then every style.
     private func styleOptions(defaultName: String?) -> [(title: String, value: UUID?)] {
-        [(defaultName.map { "Same as Default (\(menuName($0, limit: 24)))" } ?? "Same as Default", nil)]
+        [(defaultName.map { "Uses the default (\(menuName($0, limit: 24)))" } ?? "Uses the default", nil)]
             + model.library.presets.map { (menuName($0.name), UUID?.some($0.id)) }
     }
 
@@ -285,11 +238,11 @@ private struct DisplayOverridesSection: View {
         return ms.drawsOnWallpaper ? ms.displayMode.label : "Off"
     }
 
-    /// Same as Default, the display's own rate, then every exact divisor under it.
+    /// Uses the default, the display's own rate, then every exact divisor under it.
     private var frameRateOptions: [(title: String, value: Double?)] {
         let refresh = DisplayRefresh.rate(key)
         let limit = model.library.frameRate ?? 120
-        var out: [(String, Double?)] = [("Same as Default (\(min(limit, Int(refresh))) fps)", nil),
+        var out: [(String, Double?)] = [("Uses the default (\(min(limit, Int(refresh))) fps)", nil),
                                         ("Display Rate (\(Int(refresh)) fps)", 0)]
         for f in WallpaperBudget.ladder where f < refresh - 0.5 { out.append(("\(Int(f)) fps", f)) }
         return out
@@ -297,10 +250,31 @@ private struct DisplayOverridesSection: View {
 }
 
 enum DisplayRefresh {
-    /// A connected display's refresh rate (60 for one that isn't a real screen: shots, demos).
+    /// A connected display's refresh rate (60 for one that isn't a real screen: shots, demos,
+    /// a remembered display).
     static func rate(_ key: String) -> Double {
         let s = NSScreen.screens.first { DisplayIdentity.key($0) == key }
         return Double(s?.maximumFramesPerSecond ?? 60)
+    }
+}
+
+/// When a new display connects, and every saved combination of displays.
+private struct SetupsSection: View {
+    @ObservedObject private var center = DisplaySetupCenter.shared
+    let current: DisplaySetup?
+
+    var body: some View {
+        Section {
+            LabeledContent("When a new display connects") {
+                SettingsPopUp(title: "When a new display connects",
+                              selection: Binding(get: { center.newDisplayPolicy }, set: { center.setNewDisplayPolicy($0) }),
+                              options: [("Ask", DisplayPrefs.NewDisplay.ask), ("Use Same as Others", .same),
+                                        ("Do Nothing", .nothing)])
+            }
+            ForEach(center.setups) { s in SetupRow(setup: s, isCurrent: s.id == current?.id) }
+        } header: {
+            SettingsHeader("Setups")
+        }
     }
 }
 
@@ -329,7 +303,7 @@ private struct SetupRow: View {
                 Button { Motion.run { center.delete(setup.id) } } label: { Text("Delete").settingsText(.caption) }
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
-                    .help("Forget this setup and its settings")
+                    .help("Forget this setup")
             }
         }
         .onAppear { text = setup.name ?? "" }
@@ -338,7 +312,13 @@ private struct SetupRow: View {
 
     private var detail: String {
         let n = setup.displays.count
-        let what = "\(n) display\(n == 1 ? "" : "s") · \(setup.mode == .same ? "same on every display" : "customised")"
+        let how: String
+        switch setup.play {
+        case .same: how = "Same on all"
+        case .each: how = "Each its own"
+        case .picture: how = "One picture"
+        }
+        let what = "\(n) display\(n == 1 ? "" : "s") · \(how)"
         return isCurrent ? "In use · " + what : what
     }
 

@@ -715,7 +715,12 @@ s = cur_setup()
 check(len(s["spans"]) == 1 and [m["key"] for m in s["spans"][0]["members"]] == ["DISPLAY-B", "DISPLAY-C"]
       and s["spans"][0]["style"] == GH and s["spans"][0]["musicDisplay"] == "DISPLAY-C",
       "  → B left A's group (which dissolved), the new group is styled, music on C")
-check("DISPLAY-C" not in s.get("custom", {}), "  → C's own settings were dropped (a display is in one state)")
+check("DISPLAY-C" not in s.get("custom", {}), "  → nothing per setup (the older per-setup override moved to the display)")
+kd = {d["key"]: d for d in library(SP).get("knownDisplays", [])}
+check(kd.get("DISPLAY-C", {}).get("own", {}).get("screensaverStyle") == AU and "custom" not in cur_setup(),
+      "  → C's own settings stay with the display (not in effect while it's in the picture)")
+check(spans_read()["displays.perDisplay"]["value"]["DISPLAY-C"].get("note", "").startswith("its own settings"),
+      "  → get_settings notes they're not in effect")
 st = spans_read()["displays.perDisplay"]["value"]
 check(st["DISPLAY-A"]["state"] == "default" and st["DISPLAY-B"]["state"] == "spanned" and st["DISPLAY-C"]["state"] == "spanned",
       "  → A default, B and C spanned")
@@ -732,11 +737,40 @@ ok(spupd({"displays.span.DISPLAY-B.remove": True}), "remove (unlink) the group b
 s = cur_setup()
 check(s["spans"] == [] and spans_read()["displays.spans"]["value"] == [], "  → no groups left")
 st = spans_read()["displays.perDisplay"]["value"]
-check(all(st[k]["state"] == "default" for k in ("DISPLAY-A", "DISPLAY-B", "DISPLAY-C")), "  → every member back to the default")
+check(st["DISPLAY-A"]["state"] == "default" and st["DISPLAY-B"]["state"] == "default" and st["DISPLAY-C"]["state"] == "custom",
+      "  → each member plays on its own again: A and B the default, C its own settings (the desk plays custom)")
 ok(spupd({"displays.span.create": ["DISPLAY-A", "DISPLAY-C"], "displays.span.DISPLAY-A.remove": True}), "create and remove in one patch: removal applies last")
 check(cur_setup()["spans"] == [], "  → nothing left linked")
 other = next(s for s in library(SP)["displaySetups"] if s["id"] != SETUP_ID)
 check(other["spans"] == [] and other["displays"] == ["DISPLAY-A"], "the other saved setup was left alone")
+
+# displays.mode: same / custom / picture (the one question of Settings › Displays)
+ok(spupd({"displays.mode": "picture"}), "displays.mode picture")
+s = cur_setup()
+check(len(s["spans"]) == 1 and [m["key"] for m in s["spans"][0]["members"]] == ["DISPLAY-A", "DISPLAY-B", "DISPLAY-C"]
+      and spans_read()["displays.mode"]["value"] == "picture", "  → one picture across every connected display, read back as picture")
+ok(spupd({"displays.span.1.bezelMM": 7}), "  the picture's bezel")
+ok(spupd({"displays.mode": "custom"}), "displays.mode custom")
+s = cur_setup()
+check(s["spans"] == [] and len(s.get("spansOff", [])) == 1 and s["mode"] == "custom", "  → the picture is kept for later (spansOff)")
+ok(spupd({"displays.mode": "picture"}), "displays.mode picture again")
+check(cur_setup()["spans"][0]["bezelMM"] == 7 and "spansOff" not in cur_setup(), "  → the same picture comes back (bezel 7)")
+ok(spupd({"displays.mode": "same"}), "displays.mode same")
+err(spupd({"displays.mode": "mirror"}), "an unknown mode is refused", "isn't one of")
+
+# a display's own settings belong to the display: set on a remembered one, read back
+lib_ = library(SP)
+lib_["knownDisplays"] = lib_.get("knownDisplays", []) + [{"key": "DISPLAY-P", "name": "Epson Projector", "seen": time.time() - 86400}]
+with open(os.path.join(SP, "library.json"), "w") as f:
+    json.dump(lib_, f)
+st = spans_read()
+check("DISPLAY-P" in st["displays.remembered"]["value"] and "DISPLAY-A" not in st["displays.remembered"]["value"],
+      "displays.remembered lists a display that isn't connected")
+ok(spupd({"display.DISPLAY-P.music": "off"}), "display.<key>.<field> on a remembered display")
+kd = {d["key"]: d for d in library(SP).get("knownDisplays", [])}
+check(kd["DISPLAY-P"].get("own", {}).get("music") == "off" and cur_setup()["mode"] == "same",
+      "  → stored on it; this desk's mode untouched")
+err(spupd({"display.NOPE.music": "off"}), "a display never seen is refused", "isn't connected or remembered")
 sc_.close()
 shutil.rmtree(SP, ignore_errors=True)
 

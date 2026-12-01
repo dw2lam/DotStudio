@@ -165,3 +165,27 @@ per-display pause all keep working. Spanning only changes what each host's rende
 - Tests: `tools/span-selftest` (a2) hosting — plans, hot-plug through sync, re-keying,
   rearrangement vs hand tuning, "looks like", the editor override, music, alignment lines,
   snapping; UIShots `displays-arrange-*`.
+
+## Settings › Displays rework (owner feedback on build 513)
+
+- **Per-display settings belong to the display** (`Library.knownDisplays`: key, last-seen name,
+  built-in, `own: DisplayOverrides`, seen). They come back on any desk the display is plugged
+  into; in effect where that desk plays Each its own and the display isn't in the picture
+  (`Library.effectiveOverrides`). Matched again by name when a display comes back under a new
+  UUID (`DisplaySetups.knownRekey`, one-to-one); identical monitors keep their `#2` keys.
+  48 remembered (connected ones always). Older libraries' per-setup `DisplaySetup.custom` moves
+  here when the library is read (`Library.adoptSetupOverrides`; the most recently used setup
+  that played Each its own wins).
+- **A setup keeps only the combination**: how it plays (`DisplaySetup.play`: `.same` /
+  `.each` (mode .custom) / `.picture` (spans not empty)) and the span groups with each member's
+  placement. Switching away from One picture parks the groups in `spansOff`; switching back
+  restores them (`setPlay`). A new desk plays Each its own when one of its displays has
+  settings of its own.
+- **The pane**: the display map (`App/DisplayMap.swift`) at the top — tiles to scale, Identify
+  on it, remembered displays under it; one question (Same on all · Each its own · One
+  picture); only that answer's rows. In One picture the map is the arrangement editor (drag
+  with snapping, Reset to macOS Arrangement, alignment lines on the real displays while it's
+  up; `DisplaySetupCenter.previewArrangement` while dragging, `showArrangement` for the saved
+  group). No prose under sections.
+- MCP: `displays.mode` same / custom / picture; `displays.remembered`; `display.<key>.<field>`
+  works for remembered displays too.

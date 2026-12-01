@@ -77,14 +77,16 @@ enum SettingsPane: String, CaseIterable, Identifiable {
 }
 
 extension SettingsPane {
-    /// Settings › Displays is in the sidebar: more than one display connected, or a display with
-    /// settings of its own in some setup (unplugged, clamshell, mirrored) — so it can be undone.
+    /// Settings › Displays is in the sidebar whenever a display other than the built-in has ever
+    /// been seen (or more than one is connected): a remembered display's own settings stay
+    /// reachable while it's unplugged.
     static var showsDisplays: Bool {
         if DisplayRoster.shared.isMulti { return true }
+        if DisplayRoster.shared.displays.contains(where: { !$0.isBuiltIn }) { return true }
         return MainActor.assumeIsolated {
-            (DisplaySetupCenter.shared.libraryForPane?.displaySetups ?? []).contains { s in
-                (s.mode == .custom && !s.custom.isEmpty) || !s.spans.isEmpty
-            }
+            guard let lib = DisplaySetupCenter.shared.libraryForPane else { return false }
+            return (lib.knownDisplays ?? []).contains { !$0.isBuiltIn }
+                || (lib.displaySetups ?? []).contains { !$0.spans.isEmpty }
         }
     }
 }

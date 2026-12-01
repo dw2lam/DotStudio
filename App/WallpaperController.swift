@@ -124,11 +124,12 @@ final class WallpaperController: ObservableObject {
         syncLockPicture("span", after: 1)
     }
 
-    /// One display's own settings in the current setup (Settings › Displays): empty in "Same on
-    /// every display", for a display without overrides, and before a setup exists.
+    /// One display's own settings as the current setup plays them (Settings › Displays): empty
+    /// in Same on all, for a display in the picture or without settings of its own, and before a
+    /// setup exists.
     func displayOverrides(_ key: String?) -> DisplayOverrides {
         guard let key, let lib = model?.library, lib.displaySetups?.isEmpty == false else { return DisplayOverrides() }
-        return lib.displaySetup(for: DisplayIdentity.connectedKeys())?.effective(key) ?? DisplayOverrides()
+        return lib.effectiveOverrides(display: key, connected: DisplayIdentity.connectedKeys())
     }
 
     /// The wallpaper plays on this display (Settings › Displays can turn it off on one).

@@ -1,10 +1,12 @@
 #!/bin/zsh
-# Headless checks of display setups (Shared/DisplaySetup.swift, issue #7): matching a set of
-# displays, making a new setup from the one it grew out of, the one-time migration of the old
-# per-display pins, displays back under a new UUID (matched by name) and identical monitors'
-# "#2" keys, state changes (default / custom / spanned), the pin mirror both ways, the saver's
-# style resolution, the cap, and the MCP keys (display.<key>.<field>). Pure: no displays, no
-# files outside a temp dir.
+# Headless checks of display setups (Shared/DisplaySetup.swift, issues #7 and #5): matching a set
+# of displays, making a new setup from the one it grew out of, the one-time migration of the old
+# per-display pins, an older library's per-setup overrides moving to the per-display store, a
+# display carrying its own settings to another desk, displays back under a new UUID (matched by
+# name) and identical monitors' "#2" keys, how a setup plays (same / each / picture, the picture
+# kept while away from it), state changes, the pin mirror both ways, the saver's style
+# resolution, the caps, and the MCP keys (display.<key>.<field>, displays.mode,
+# displays.remembered). Pure: no displays, no files outside a temp dir.
 # usage: tools/displays-selftest/run.sh      (exit status 0 = all checks passed)
 set -e
 ROOT="${0:A:h:h:h}"

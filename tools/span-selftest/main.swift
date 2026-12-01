@@ -413,7 +413,7 @@ func hostingChecks() {
     // The saver's per-display music (#7): its own Off / Compact / Full Screen; a spanned display none.
     var m7 = DefaultPresets.makeLibrary()
     var s7 = DisplaySetup(displays: ["A", "B"], mode: .custom)
-    s7.setOverride("A") { $0.music = .fullScreen }
+    m7.updateOwnSettings("A") { $0.music = .fullScreen }
     m7.displaySetups = [s7]
     check(m7.musicSpec(display: "A", connected: ["A", "B"]).displayMode == .fullScreen
           && m7.musicSpec(display: "B", connected: ["A", "B"]).displayMode == m7.musicSettings.displayMode,

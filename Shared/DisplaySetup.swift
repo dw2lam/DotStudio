@@ -1,21 +1,30 @@
 //  DisplaySetup.swift — how DotStudio uses the displays it knows (issues #7 and #5).
 //
-//  The shared contract between per-display settings (#7) and spanning one picture across
-//  several displays (#5). Every display DotStudio has seen is remembered by its stable key
-//  (DisplayIdentity.key — CGDisplayCreateUUIDFromDisplayID, "#2"/"#3" for identical monitors),
-//  and in a setup each connected display is in exactly ONE state:
-//    • default — it plays what every display plays ("Same on every display");
-//    • custom  — it has overrides of its own (each setting nil = same as the default);
-//    • spanned — it's a member of a span group: one picture across the group's displays.
+//  Two stores, both in library.json (the sandboxed screensaver reads them too):
 //
-//  A *setup* (a desk) is one set of displays: plugging into a set seen before brings its whole
-//  arrangement back — mode, overrides, span groups and their hand tuning. Stored in library.json
-//  (Library.displaySetups) because the sandboxed screensaver reads it too (its own display's
-//  screensaver style, and its slice of a span).
+//    • Library.knownDisplays — every display DotStudio has seen, remembered by its stable key
+//      (DisplayIdentity.key — CGDisplayCreateUUIDFromDisplayID, "#2"/"#3" for identical
+//      monitors) and its last-seen name, with ITS OWN settings (DisplayOverrides: screensaver
+//      style, wallpaper on / style, frame rate, quality, music, lock picture). The settings
+//      belong to the display, not to a desk: they come back on any desk it's plugged into. A
+//      display back under a new UUID is matched again by name (one-to-one, unambiguous).
+//
+//    • Library.displaySetups — each COMBINATION of displays used together (a desk). A setup
+//      keeps only what's about the combination: how its displays play —
+//        Same on all   (mode .same, no span)  every display plays the default;
+//        Each its own  (mode .custom)         each display plays its own settings;
+//        One picture   (spans not empty)      one picture across the span group's displays,
+//                                             each member placed where it sits on the desk —
+//      and the span groups with each member's placement (keyed by display key + name).
+//      Plugging into a set seen before brings that back.
+//
+//  Older libraries kept the overrides per setup (DisplaySetup.custom): they're moved into the
+//  per-display store when the library is read (Library.adoptSetupOverrides), the most recently
+//  used customised setup's winning for a display in several.
 //
 //  This file holds the data model only (pure, Codable, no AppKit beyond CGGeometry). The span
 //  geometry lives in SpanGeometry.swift; the UI in App/DisplaysSettings*.swift; applying it in
-//  WallpaperController / the saver. Older builds ignore the field (Library is decoded leniently).
+//  WallpaperController / the saver. Older builds ignore the new fields (Library is decoded leniently).
 
 import CoreGraphics
 import Foundation
@@ -30,20 +39,80 @@ struct DisplaySetup: Codable, Equatable, Identifiable {
     var displays: [String]
     /// The displays' names when last seen (key → name), for menus while unplugged.
     var names: [String: String] = [:]
-    /// One setup for every display, or each display its own.
+    /// Same on all, or each display its own settings (while no span plays; see `play`).
     var mode: Mode = .same
-    /// Per-display overrides (custom mode only; ignored in .same). Keyed by display key.
+    /// LEGACY: per-display overrides as older builds kept them, per setup. Read only to move them
+    /// into the per-display store (Library.adoptSetupOverrides); empty after that.
     var custom: [String: DisplayOverrides] = [:]
-    /// Span groups (#5). A display in a group is neither default nor custom while spanned.
+    /// Span groups (#5) playing now: the setup plays One picture while there's one.
     var spans: [SpanGroup] = []
+    /// The span groups kept while the setup plays Same on all / Each its own, so switching back
+    /// to One picture brings their arrangement back. nil = none.
+    var spansOff: [SpanGroup]?
     /// Last time this exact set was connected (seconds since 1970), for capping old setups.
     var seen: Double?
 
     enum Mode: String, Codable, CaseIterable {
         /// Same on every display (the default).
         case same
-        /// Customise each display.
+        /// Each display its own settings.
         case custom
+
+        init(from decoder: Decoder) throws {
+            self = Mode(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .same
+        }
+    }
+
+    /// How the setup's displays play — the one question Settings › Displays asks.
+    enum Play: String, CaseIterable {
+        /// Every display plays the same (the default).
+        case same
+        /// Each display plays its own settings.
+        case each
+        /// One picture across two or more displays.
+        case picture
+    }
+
+    var play: Play { !spans.isEmpty ? .picture : mode == .custom ? .each : .same }
+
+    init(id: UUID = UUID(), name: String? = nil, displays: [String], names: [String: String] = [:], mode: Mode = .same,
+         spans: [SpanGroup] = [], seen: Double? = nil) {
+        self.id = id
+        self.name = name
+        self.displays = displays
+        self.names = names
+        self.mode = mode
+        self.spans = spans
+        self.seen = seen
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, name, displays, names, mode, custom, spans, spansOff, seen }
+
+    // Lenient: a missing field is its default; a group that won't decode never costs the setup.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(UUID.self, forKey: .id)) ?? UUID()
+        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? nil
+        displays = try c.decode([String].self, forKey: .displays)
+        names = (try? c.decodeIfPresent([String: String].self, forKey: .names)) ?? [:]
+        mode = (try? c.decodeIfPresent(Mode.self, forKey: .mode)) ?? .same
+        custom = (try? c.decodeIfPresent([String: DisplayOverrides].self, forKey: .custom)) ?? [:]
+        spans = (try? c.decodeIfPresent([SpanGroup].self, forKey: .spans)) ?? []
+        spansOff = (try? c.decodeIfPresent([SpanGroup].self, forKey: .spansOff)) ?? nil
+        seen = (try? c.decodeIfPresent(Double.self, forKey: .seen)) ?? nil
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encodeIfPresent(name, forKey: .name)
+        try c.encode(displays, forKey: .displays)
+        try c.encode(names, forKey: .names)
+        try c.encode(mode, forKey: .mode)
+        if !custom.isEmpty { try c.encode(custom, forKey: .custom) }
+        try c.encode(spans, forKey: .spans)
+        if let off = spansOff, !off.isEmpty { try c.encode(off, forKey: .spansOff) }
+        try c.encodeIfPresent(seen, forKey: .seen)
     }
 
     /// The span group a display belongs to, if any.
@@ -51,10 +120,10 @@ struct DisplaySetup: Codable, Equatable, Identifiable {
         spans.first { $0.members.contains { $0.key == key } }
     }
 
-    /// A display's state in this setup.
-    func state(of key: String) -> DisplayState {
+    /// A display's state in this setup, given its own settings (Library.ownSettings).
+    func state(of key: String, own: DisplayOverrides) -> DisplayState {
         if let g = span(containing: key) { return .spanned(g.id) }
-        if mode == .custom, let o = custom[key], !o.isEmpty { return .custom }
+        if mode == .custom, !own.isEmpty { return .custom }
         return .default
     }
 }
@@ -65,7 +134,7 @@ enum DisplayState: Equatable {
     case spanned(UUID)
 }
 
-/// One display's own settings. Every field nil = "Same as default"; only settings that change
+/// One display's own settings. Every field nil = "Uses the default"; only settings that change
 /// that display's output (owner rule: show only real settings).
 struct DisplayOverrides: Codable, Equatable {
     /// Screensaver style on this display (replaces the old Library.displayStyles pin).
@@ -84,6 +153,52 @@ struct DisplayOverrides: Codable, Equatable {
     var lockPicture: Bool?
 
     var isEmpty: Bool { self == DisplayOverrides() }
+}
+
+/// A display DotStudio has seen (#7), and its own settings: they belong to the display and come
+/// back on any desk it's plugged into (in effect where that desk plays Each its own).
+struct KnownDisplay: Codable, Equatable, Identifiable {
+    /// DisplayIdentity.key.
+    var key: String
+    /// Its name when last seen (NSScreen.localizedName, numbered like the roster's).
+    var name: String?
+    /// The Mac's own panel (nil in older data: told from the name).
+    var builtIn: Bool?
+    /// Its own settings; empty = it plays the default everywhere.
+    var own = DisplayOverrides()
+    /// When it was last seen connected (seconds since 1970).
+    var seen: Double?
+
+    var id: String { key }
+    var isBuiltIn: Bool { builtIn ?? (name?.hasPrefix("Built-in") ?? false) }
+
+    init(key: String, name: String?, builtIn: Bool? = nil, own: DisplayOverrides = DisplayOverrides(), seen: Double? = nil) {
+        self.key = key
+        self.name = name
+        self.builtIn = builtIn
+        self.own = own
+        self.seen = seen
+    }
+
+    private enum CodingKeys: String, CodingKey { case key, name, builtIn, own, seen }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        key = try c.decode(String.self, forKey: .key)
+        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? nil
+        builtIn = (try? c.decodeIfPresent(Bool.self, forKey: .builtIn)) ?? nil
+        own = (try? c.decodeIfPresent(DisplayOverrides.self, forKey: .own)) ?? DisplayOverrides()
+        seen = (try? c.decodeIfPresent(Double.self, forKey: .seen)) ?? nil
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(key, forKey: .key)
+        try c.encodeIfPresent(name, forKey: .name)
+        if let builtIn { try c.encode(builtIn, forKey: .builtIn) }
+        if !own.isEmpty { try c.encode(own, forKey: .own) }
+        try c.encodeIfPresent(seen, forKey: .seen)
+    }
 }
 
 /// One picture across several displays (#5). Geometry is physical (millimetres on the desk),
@@ -122,7 +237,7 @@ struct SpanGroup: Codable, Equatable, Identifiable {
 struct SpanMember: Codable, Equatable {
     /// DisplayIdentity.key.
     var key: String
-    /// Its name when added, for the UI while unplugged.
+    /// Its name when added, for the UI while unplugged (and to find it again under a new key).
     var name: String?
     /// Top-left corner of the panel's active area on the desk canvas (mm; y grows downward).
     /// nil = derived from the macOS arrangement and the panel's physical size (SpanGeometry).
@@ -134,11 +249,139 @@ struct SpanMember: Codable, Equatable {
     var rotation: Int = 0
 }
 
+// Lenient decoding (in extensions, so the memberwise initialisers stay): a missing field is its
+// default, so a group written by hand or by another build never drops out of the setup.
+extension SpanGroup {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(UUID.self, forKey: .id)) ?? UUID()
+        members = try c.decode([SpanMember].self, forKey: .members)
+        style = (try? c.decodeIfPresent(UUID.self, forKey: .style)) ?? nil
+        bezelMM = (try? c.decode(Double.self, forKey: .bezelMM)) ?? 0
+        fill = (try? c.decode(String.self, forKey: .fill)).flatMap(Fill.init(rawValue:)) ?? .fill
+        screensaver = (try? c.decode(Bool.self, forKey: .screensaver)) ?? true
+        musicDisplay = (try? c.decodeIfPresent(String.self, forKey: .musicDisplay)) ?? nil
+    }
+}
+
+extension SpanMember {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        key = try c.decode(String.self, forKey: .key)
+        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? nil
+        originMM = (try? c.decodeIfPresent(CGPoint.self, forKey: .originMM)) ?? nil
+        sizeMM = (try? c.decodeIfPresent(CGSize.self, forKey: .sizeMM)) ?? nil
+        rotation = (try? c.decode(Int.self, forKey: .rotation)) ?? 0
+    }
+}
+
 extension Library {
     /// The setup for exactly this set of connected display keys, if one was saved.
     func displaySetup(for connected: [String]) -> DisplaySetup? {
         let set = connected.sorted()
         return (displaySetups ?? []).first { $0.displays == set }
+    }
+}
+
+// MARK: - The per-display store
+
+extension Library {
+    /// Displays remembered (the most recently seen kept; connected ones always).
+    static let keepKnownDisplays = 48
+
+    /// A remembered display.
+    func knownDisplay(_ key: String) -> KnownDisplay? { knownDisplays?.first { $0.key == key } }
+
+    /// A display's own settings (empty: it plays the default), whatever desk it's on.
+    func ownSettings(_ key: String) -> DisplayOverrides { knownDisplay(key)?.own ?? DisplayOverrides() }
+
+    /// Change a display's own settings; remembered if it wasn't (`name`, when given, refreshes its
+    /// name). Returns whether anything changed.
+    @discardableResult
+    mutating func updateOwnSettings(_ key: String, name: String? = nil, _ change: (inout DisplayOverrides) -> Void) -> Bool {
+        var list = knownDisplays ?? []
+        if !list.contains(where: { $0.key == key }) { list.append(KnownDisplay(key: key, name: name)) }
+        guard let i = list.firstIndex(where: { $0.key == key }) else { return false }
+        change(&list[i].own)
+        if let name, list[i].name != name { list[i].name = name }
+        guard list != (knownDisplays ?? []) else { return false }
+        knownDisplays = list
+        return true
+    }
+
+    /// Forget a remembered display: its own settings go (a display that's connected is
+    /// remembered again on the next sync, with none).
+    mutating func forgetDisplay(_ key: String) {
+        guard var list = knownDisplays else { return }
+        list.removeAll { $0.key == key }
+        knownDisplays = list.isEmpty ? nil : list
+    }
+
+    /// What a display plays with in `setup`: its own settings while the setup plays Each its own
+    /// and the display isn't in a span group; nothing (the default) otherwise.
+    func effectiveOverrides(_ key: String, in setup: DisplaySetup) -> DisplayOverrides {
+        guard setup.mode == .custom, setup.displays.contains(key), setup.span(containing: key) == nil else {
+            return DisplayOverrides()
+        }
+        return ownSettings(key)
+    }
+
+    /// The same for the setup of the connected set (none = the default).
+    func effectiveOverrides(display key: String, connected: [String]) -> DisplayOverrides {
+        guard let s = displaySetup(for: connected) else { return DisplayOverrides() }
+        return effectiveOverrides(key, in: s)
+    }
+
+    /// A display's state in `setup` (default / custom / spanned).
+    func displayState(_ key: String, in setup: DisplaySetup) -> DisplayState {
+        setup.state(of: key, own: ownSettings(key))
+    }
+
+    /// Move per-setup overrides (older builds: DisplaySetup.custom) into the per-display store,
+    /// and remember every display a setup names. For a display customised in several setups, the
+    /// most recently used setup that played Each its own wins, then the most recent one; a
+    /// display that already has settings of its own keeps them. Pure; run when the library is
+    /// read and before every sync. Returns whether anything changed.
+    @discardableResult
+    mutating func adoptSetupOverrides() -> Bool {
+        guard var setups = displaySetups, !setups.isEmpty else { return false }
+        let seeding = knownDisplays == nil
+        guard seeding || setups.contains(where: { !$0.custom.isEmpty }) else { return false }
+        var list = knownDisplays ?? []
+        var index = Dictionary(list.enumerated().map { ($1.key, $0) }, uniquingKeysWith: { a, _ in a })
+        let order = setups.indices.sorted { a, b in
+            let ka = (setups[a].mode == .custom ? 1 : 0, setups[a].seen ?? 0)
+            let kb = (setups[b].mode == .custom ? 1 : 0, setups[b].seen ?? 0)
+            return ka > kb
+        }
+        var taken = Set(list.filter { !$0.own.isEmpty }.map(\.key))
+        for i in order {
+            for (k, o) in setups[i].custom.sorted(by: { $0.key < $1.key }) where !o.isEmpty && !taken.contains(k) {
+                if let j = index[k] {
+                    list[j].own = o
+                } else {
+                    list.append(KnownDisplay(key: k, name: setups[i].names[k], own: o, seen: setups[i].seen))
+                    index[k] = list.count - 1
+                }
+                taken.insert(k)
+            }
+            setups[i].custom = [:]
+        }
+        // Every display a setup names, with its name from the most recently used one.
+        for i in setups.indices.sorted(by: { (setups[$0].seen ?? 0) > (setups[$1].seen ?? 0) }) {
+            for k in setups[i].displays {
+                if let j = index[k] {
+                    if list[j].name == nil { list[j].name = setups[i].names[k] }
+                    if (list[j].seen ?? 0) < (setups[i].seen ?? 0) { list[j].seen = setups[i].seen }
+                } else {
+                    list.append(KnownDisplay(key: k, name: setups[i].names[k], seen: setups[i].seen))
+                    index[k] = list.count - 1
+                }
+            }
+        }
+        displaySetups = setups
+        knownDisplays = list.isEmpty ? nil : list
+        return true
     }
 }
 
@@ -207,7 +450,7 @@ extension Library {
     }
 }
 
-// MARK: - Pure helpers (state changes; unit-tested by tools/wallpaper-selftest)
+// MARK: - Pure helpers (state changes; unit-tested by tools/displays-selftest)
 
 extension DisplayOverrides {
     /// The fields an assistant names (update_settings `display.<key>.<field>`).
@@ -248,43 +491,52 @@ extension DisplaySetup {
     /// The user's name, else the automatic one.
     var title: String { (name?.isEmpty == false ? name : nil) ?? autoName }
 
-    /// What a display plays with in this setup: its overrides while the setup customises each
-    /// display and the display isn't spanned; nothing (the default) otherwise.
-    func effective(_ key: String) -> DisplayOverrides {
-        guard mode == .custom, span(containing: key) == nil else { return DisplayOverrides() }
-        return custom[key] ?? DisplayOverrides()
-    }
-
-    /// Change one display's overrides. Overriding anything switches the setup to Customise; a
-    /// display left with no override drops its entry. A spanned display leaves its span first
-    /// (a display is in exactly one state).
-    mutating func setOverride(_ key: String, _ change: (inout DisplayOverrides) -> Void) {
-        var o = custom[key] ?? DisplayOverrides()
-        change(&o)
-        if o.isEmpty {
-            custom[key] = nil
-        } else {
-            if span(containing: key) != nil { removeFromSpan(key, clearCustom: false) }
-            custom[key] = o
-            mode = .custom
+    /// Switch how the setup's displays play. One picture brings back the groups kept from last
+    /// time (`spansOff`, trimmed to this setup's displays), else spans every display in `order`
+    /// (the connected displays, roster order; needs two); the displays left out of the picture
+    /// play the default. Same on all / Each its own keep the playing groups for later.
+    mutating func setPlay(_ p: Play, order: [String]) {
+        switch p {
+        case .picture:
+            if spans.isEmpty {
+                var back: [SpanGroup] = []
+                for var g in spansOff ?? [] {
+                    g.members.removeAll { m in !displays.contains(m.key) || back.contains { $0.members.contains { $0.key == m.key } } }
+                    if let m = g.musicDisplay, !g.members.contains(where: { $0.key == m }) { g.musicDisplay = nil }
+                    if g.members.count >= 2 { back.append(g) }
+                }
+                if back.isEmpty {
+                    var keys: [String] = []
+                    for k in order where displays.contains(k) && !keys.contains(k) { keys.append(k) }
+                    for k in displays where !keys.contains(k) { keys.append(k) }
+                    guard keys.count >= 2 else { return }
+                    back = [SpanGroup(members: keys.map { SpanMember(key: $0, name: names[$0]) })]
+                }
+                spans = back
+                spansOff = nil
+            }
+            mode = .same
+        case .same, .each:
+            if !spans.isEmpty {
+                spansOff = spans
+                spans = []
+            }
+            mode = p == .each ? .custom : .same
         }
     }
 
-    /// Every setting on one display back to "Same as default".
-    mutating func reset(_ key: String) { custom[key] = nil }
-
-    /// Take a display out of its span group: it returns to the default — never to a stale custom
-    /// state (`clearCustom`, the default). A group left with fewer than two displays dissolves.
-    mutating func removeFromSpan(_ key: String, clearCustom: Bool = true) {
+    /// Take a display out of its span group (its own settings stay with it). A group left with
+    /// fewer than two displays dissolves.
+    mutating func removeFromSpan(_ key: String) {
         for i in spans.indices.reversed() {
             spans[i].members.removeAll { $0.key == key }
+            if spans[i].musicDisplay == key { spans[i].musicDisplay = nil }
             if spans[i].members.count < 2 { spans.remove(at: i) }
         }
-        if clearCustom { custom[key] = nil }
     }
 
-    /// Link displays into one span group (#5): each leaves its custom state and any other group.
-    /// Returns the group's id, or nil for fewer than two displays of this setup.
+    /// Link displays into one span group (#5): each leaves any other group. Returns the group's
+    /// id, or nil for fewer than two displays of this setup.
     @discardableResult
     mutating func span(_ keys: [String], style: UUID? = nil) -> UUID? {
         var members: [String] = []
@@ -296,21 +548,26 @@ extension DisplaySetup {
         return g.id
     }
 
-    /// Put a display in a state: default (no overrides, out of any span), custom (keeps or
-    /// starts its overrides; the setup switches to Customise), spanned (joins that group).
+    /// Put a display in a state: default (out of any span), custom (out of any span; the setup
+    /// plays Each its own), spanned (joins that group).
     mutating func setState(_ key: String, _ state: DisplayState) {
         switch state {
         case .default:
             removeFromSpan(key)
         case .custom:
-            if span(containing: key) != nil { removeFromSpan(key) }
+            removeFromSpan(key)
             mode = .custom
         case .spanned(let id):
             guard let i = spans.firstIndex(where: { $0.id == id }),
-                  !spans[i].members.contains(where: { $0.key == key }) else { return }
-            for j in spans.indices where j != i { spans[j].members.removeAll { $0.key == key } }
-            spans[i].members.append(SpanMember(key: key, name: names[key]))
-            custom[key] = nil
+                  !spans[i].members.contains(where: { $0.key == key }), displays.contains(key) else { return }
+            let gid = spans[i].id
+            for j in spans.indices where spans[j].id != gid {
+                spans[j].members.removeAll { $0.key == key }
+                if spans[j].musicDisplay == key { spans[j].musicDisplay = nil }
+            }
+            if let i = spans.firstIndex(where: { $0.id == gid }) {
+                spans[i].members.append(SpanMember(key: key, name: names[key]))
+            }
             spans.removeAll { $0.members.count < 2 }
         }
     }
@@ -322,9 +579,14 @@ extension DisplaySetup {
         displays = displays.map(k).sorted()
         names = Dictionary(names.map { (k($0.key), $0.value) }, uniquingKeysWith: { a, _ in a })
         custom = Dictionary(custom.map { (k($0.key), $0.value) }, uniquingKeysWith: { a, _ in a })
-        for i in spans.indices {
-            for j in spans[i].members.indices { spans[i].members[j].key = k(spans[i].members[j].key) }
+        func rekeyGroups(_ gs: inout [SpanGroup]) {
+            for i in gs.indices {
+                for j in gs[i].members.indices { gs[i].members[j].key = k(gs[i].members[j].key) }
+                if let m = gs[i].musicDisplay { gs[i].musicDisplay = k(m) }
+            }
         }
+        rekeyGroups(&spans)
+        if var off = spansOff { rekeyGroups(&off); spansOff = off }
     }
 }
 
@@ -338,7 +600,12 @@ enum DisplaySetups {
     struct Connected: Equatable {
         var key: String
         var name: String
-        init(_ key: String, _ name: String) { self.key = key; self.name = name }
+        var builtIn: Bool = false
+        init(_ key: String, _ name: String, builtIn: Bool = false) {
+            self.key = key
+            self.name = name
+            self.builtIn = builtIn
+        }
     }
 
     /// Who wins when the legacy pins (Library.displayStyles, WallpaperSettings.displayStyles)
@@ -360,8 +627,10 @@ enum DisplaySetups {
         var created = false
         /// The set of displays differs from the one used last.
         var switched = false
-        /// The first run: today's pins became the first setup's overrides.
+        /// The first run: today's pins became the displays' own settings.
         var migrated = false
+        /// Per-setup overrides of an older build moved to the displays (adoptSetupOverrides).
+        var adopted = false
         /// Displays never seen in any setup before (never on the first run).
         var newDisplays: [String] = []
         /// Anything in the library or the wallpaper pins changed.
@@ -396,14 +665,34 @@ enum DisplaySetups {
         return best.map { ($0.index, $0.map) }
     }
 
+    /// Remembered displays under a key that isn't connected whose name a connected, unremembered
+    /// display carries — one-to-one both ways (two same-named displays are never guessed): the
+    /// same display back under a new UUID. Old key → new key.
+    static func knownRekey(_ known: [KnownDisplay], connected: [Connected]) -> [String: String] {
+        let keys = Set(connected.map(\.key))
+        let have = Set(known.map(\.key))
+        var map: [String: String] = [:]
+        for d in connected where !have.contains(d.key) {
+            guard connected.filter({ $0.name == d.name }).count == 1 else { continue }
+            let c = known.filter { !keys.contains($0.key) && $0.name == d.name }
+            guard c.count == 1, map[c[0].key] == nil else { continue }
+            map[c[0].key] = d.key
+        }
+        return map
+    }
+
     /// Bring the library's setups in line with the connected displays, and the legacy pins in
     /// line with the current setup:
+    ///   0. older per-setup overrides moved to the displays (adoptSetupOverrides); the connected
+    ///      displays remembered (a remembered one back under a new UUID re-keyed by name);
     ///   1. the setup for exactly this set (or the same displays under new UUIDs, matched by
-    ///      name) — else a new one: on the first run (no setups yet) seeded from today's pins
-    ///      (the migration); later from the setup it grew out of (the displays it shares keep
-    ///      their own settings and spans; a new display starts at the default);
+    ///      name) — else a new one: on the first run (no setups yet) today's pins become the
+    ///      displays' own settings (the migration); later it grows from the setup it came out of
+    ///      (its spans, trimmed to the displays still here); it plays Each its own when that one
+    ///      did or when one of its displays has settings of its own;
     ///   2. pins that changed since they were mirrored are taken in (`precedence`);
-    ///   3. names refreshed, `seen` stamped (on a switch, else at most hourly), old setups capped;
+    ///   3. names refreshed, `seen` stamped (on a switch, else at most hourly), old setups and
+    ///      remembered displays capped;
     ///   4. the connected displays' pins become the setup's styles again (older builds and
     ///      everything that reads pins see the same thing); disconnected displays' pins stay.
     /// `previous`: the set used last (nil = the most recently seen setup's). Pure.
@@ -414,13 +703,29 @@ enum DisplaySetups {
         guard !connected.isEmpty else { return report }
         // (Only these fields change here: comparing them, not the whole library, keeps a sync
         // after every library save cheap.)
-        let before = (lib.displaySetups, lib.displayStyles, lib.displayPrefs), wallBefore = wallpaperPins
+        let before = (lib.displaySetups, lib.displayStyles, lib.displayPrefs, lib.knownDisplays), wallBefore = wallpaperPins
         let t = now.timeIntervalSince1970
         let keys = connected.map(\.key).sorted()
         let firstRun = lib.displaySetups == nil
+        report.adopted = lib.adoptSetupOverrides() && before.0?.contains(where: { !$0.custom.isEmpty }) == true
+
+        // 0. The connected displays remembered (re-keyed by name when back under a new UUID).
+        var known = lib.knownDisplays ?? []
+        let knownMap = knownRekey(known, connected: connected)
+        for i in known.indices { if let n = knownMap[known[i].key] { known[i].key = n } }
+        let wasKnown = Set(known.map(\.key))
+        for d in connected {
+            if let i = known.firstIndex(where: { $0.key == d.key }) {
+                if known[i].name != d.name { known[i].name = d.name }
+                if known[i].builtIn != d.builtIn, d.builtIn || known[i].builtIn != nil { known[i].builtIn = d.builtIn }
+            } else {
+                known.append(KnownDisplay(key: d.key, name: d.name, builtIn: d.builtIn ? true : nil, seen: t))
+            }
+        }
+
         var setups = lib.displaySetups ?? []
         let last = previous ?? mostRecent(setups)?.displays
-        let known = Set(setups.flatMap(\.displays))
+        let inSetups = Set(setups.flatMap(\.displays))
 
         var index = setups.firstIndex { $0.displays == keys }
         if index == nil, let m = rekeyMatch(setups, connected: connected) {
@@ -436,26 +741,33 @@ enum DisplaySetups {
                 for d in connected {
                     let ss = lib.displayStyles?[d.key]?.presetID
                     let wp = wallpaperPins[d.key]?.presetID
-                    if ss != nil || wp != nil {
-                        s.setOverride(d.key) { $0.screensaverStyle = ss; $0.wallpaperStyle = wp }
+                    if ss != nil || wp != nil, let i = known.firstIndex(where: { $0.key == d.key }) {
+                        known[i].own.screensaverStyle = ss
+                        known[i].own.wallpaperStyle = wp
                     }
                 }
             } else {
                 if let from = setups.first(where: { $0.displays == last }) ?? mostRecent(setups) {
                     s.mode = from.mode
-                    for k in keys { if let o = from.custom[k] { s.custom[k] = o } }
                     // A span keeps going across the displays of it still here (#5: two or more —
                     // one left plays normally); the full group stays in the setup it came from, so
                     // it comes back whole when the display returns.
-                    s.spans = from.spans.compactMap { g in
-                        var g = g
-                        g.members.removeAll { !keys.contains($0.key) }
-                        if let m = g.musicDisplay, !keys.contains(m) { g.musicDisplay = nil }
-                        return g.members.count >= 2 ? g : nil
+                    func trimmed(_ gs: [SpanGroup]) -> [SpanGroup] {
+                        gs.compactMap { g in
+                            var g = g
+                            g.members.removeAll { !keys.contains($0.key) }
+                            if let m = g.musicDisplay, !keys.contains(m) { g.musicDisplay = nil }
+                            return g.members.count >= 2 ? g : nil
+                        }
                     }
+                    s.spans = trimmed(from.spans)
+                    let off = trimmed(from.spansOff ?? [])
+                    s.spansOff = off.isEmpty ? nil : off
                 }
-                report.newDisplays = keys.filter { !known.contains($0) }
+                report.newDisplays = keys.filter { !inSetups.contains($0) && !wasKnown.contains($0) }
             }
+            // A display's own settings come back on any desk: a desk with one plays Each its own.
+            if s.spans.isEmpty, known.contains(where: { keys.contains($0.key) && !$0.own.isEmpty }) { s.mode = .custom }
             setups.append(s)
             index = setups.count - 1
             report.created = true
@@ -463,20 +775,22 @@ enum DisplaySetups {
         }
         let i = index!
         var setup = setups[i]
+        lib.knownDisplays = known.isEmpty ? nil : known
 
         // 2. Pins changed since they were mirrored.
         if precedence == .pins || (precedence == .auto && !report.switched) {
             for k in keys where setup.span(containing: k) == nil {
-                let eff = setup.effective(k)
+                let eff = lib.effectiveOverrides(k, in: setup)
                 let ss = lib.displayStyles?[k]?.presetID, wp = wallpaperPins[k]?.presetID
-                if ss != eff.screensaverStyle { setup.setOverride(k) { $0.screensaverStyle = ss } }
-                if wp != eff.wallpaperStyle { setup.setOverride(k) { $0.wallpaperStyle = wp } }
+                if ss != eff.screensaverStyle { takeOwn(&lib, &setup, k) { $0.screensaverStyle = ss } }
+                if wp != eff.wallpaperStyle { takeOwn(&lib, &setup, k) { $0.wallpaperStyle = wp } }
             }
         }
 
-        // 3. Names and the clock; the cap.
+        // 3. Names and the clock; the caps.
         for d in connected { setup.names[d.key] = d.name }
-        if report.switched || setup.seen.map({ t - $0 > 3600 || $0 > t }) ?? true { setup.seen = t }
+        let stamp = report.switched || setup.seen.map({ t - $0 > 3600 || $0 > t }) ?? true
+        if stamp { setup.seen = t }
         setups[i] = setup
         if setups.count > keep {
             let current = setup.id
@@ -485,6 +799,18 @@ enum DisplaySetups {
             setups.removeAll { !kept.contains($0.id) }
         }
         lib.displaySetups = setups
+        if var list = lib.knownDisplays {
+            for j in list.indices where keys.contains(list[j].key) {
+                if stamp || list[j].seen.map({ t - $0 > 3600 || $0 > t }) ?? true { list[j].seen = t }
+            }
+            if list.count > Library.keepKnownDisplays {
+                let away = list.filter { !keys.contains($0.key) }
+                    .sorted { ($0.seen ?? 0, $0.key) > ($1.seen ?? 0, $1.key) }
+                let drop = Set(away.dropFirst(max(Library.keepKnownDisplays - keys.count, 0)).map(\.key))
+                list.removeAll { drop.contains($0.key) }
+            }
+            lib.knownDisplays = list
+        }
 
         // 4. Mirror the pins.
         mirror(setup, connected: connected, into: &lib, wallpaperPins: &wallpaperPins)
@@ -499,8 +825,20 @@ enum DisplaySetups {
         }
         report.current = setup.id
         report.changed = lib.displaySetups != before.0 || lib.displayStyles != before.1 || lib.displayPrefs != before.2
-            || wallpaperPins != wallBefore
+            || lib.knownDisplays != before.3 || wallpaperPins != wallBefore
         return report
+    }
+
+    /// A display's own setting changed where it should take effect (a pin set from a card, an
+    /// assistant's display.<key>.<field>): stored on the display; when it now has settings of its
+    /// own, it leaves its span and the setup plays Each its own — as before settings moved to
+    /// the displays.
+    static func takeOwn(_ lib: inout Library, _ setup: inout DisplaySetup, _ key: String, name: String? = nil,
+                        _ change: (inout DisplayOverrides) -> Void) {
+        lib.updateOwnSettings(key, name: name ?? setup.names[key], change)
+        guard setup.displays.contains(key), !lib.ownSettings(key).isEmpty else { return }
+        if setup.span(containing: key) != nil { setup.removeFromSpan(key) }
+        setup.mode = .custom
     }
 
     /// The connected displays' pins = the setup's styles (a pin keeps its `seen` and name while
@@ -509,7 +847,7 @@ enum DisplaySetups {
                        wallpaperPins: inout [String: DisplayPin]) {
         var ss = lib.displayStyles ?? [:]
         for d in connected {
-            let e = setup.effective(d.key)
+            let e = lib.effectiveOverrides(d.key, in: setup)
             ss[d.key] = pin(e.screensaverStyle, old: ss[d.key], name: d.name)
             wallpaperPins[d.key] = pin(e.wallpaperStyle, old: wallpaperPins[d.key], name: d.name)
         }
@@ -527,13 +865,43 @@ enum DisplaySetups {
     /// pins. Settings › Displays and update_settings.
     static func edit(_ lib: inout Library, wallpaperPins: inout [String: DisplayPin], connected: [Connected],
                      now: Date = Date(), _ change: (inout DisplaySetup) -> Void) {
+        editAll(&lib, wallpaperPins: &wallpaperPins, connected: connected, now: now) { _, s in change(&s) }
+    }
+
+    /// The same, with the library at hand (the displays' own settings).
+    static func editAll(_ lib: inout Library, wallpaperPins: inout [String: DisplayPin], connected: [Connected],
+                     now: Date = Date(), _ change: (inout Library, inout DisplaySetup) -> Void) {
         guard !connected.isEmpty else { return }
         sync(&lib, wallpaperPins: &wallpaperPins, connected: connected, precedence: .setup, now: now)
         let keys = connected.map(\.key).sorted()
         guard var setups = lib.displaySetups, let i = setups.firstIndex(where: { $0.displays == keys }) else { return }
-        change(&setups[i])
+        var s = setups[i]
+        change(&lib, &s)
+        setups = lib.displaySetups ?? setups
+        if let j = setups.firstIndex(where: { $0.id == s.id }) { setups[j] = s }
         lib.displaySetups = setups
-        mirror(setups[i], connected: connected, into: &lib, wallpaperPins: &wallpaperPins)
+        mirror(s, connected: connected, into: &lib, wallpaperPins: &wallpaperPins)
+    }
+
+    /// Change one display's own settings — connected or remembered — then mirror the pins.
+    /// `takeEffect`: as an assistant's display.<key>.<field> always has: a connected display with
+    /// settings of its own leaves its span and its desk plays Each its own. Settings › Displays
+    /// passes false (it edits a display's settings without changing how the desk plays).
+    static func editDisplay(_ lib: inout Library, wallpaperPins: inout [String: DisplayPin], connected: [Connected],
+                            key: String, takeEffect: Bool = true, now: Date = Date(),
+                            _ change: (inout DisplayOverrides) -> Void) {
+        let name = connected.first { $0.key == key }?.name
+        guard !connected.isEmpty else {
+            lib.updateOwnSettings(key, name: name, change)
+            return
+        }
+        editAll(&lib, wallpaperPins: &wallpaperPins, connected: connected, now: now) { lib, s in
+            if takeEffect {
+                takeOwn(&lib, &s, key, name: name, change)
+            } else {
+                lib.updateOwnSettings(key, name: name ?? s.names[key], change)
+            }
+        }
     }
 }
 
@@ -543,17 +911,18 @@ extension Library {
     func setupScreensaverStyle(display: String, connected: [String]) -> UUID?? {
         guard let s = displaySetup(for: connected), s.displays.contains(display) else { return nil }
         if let g = s.span(containing: display) { return .some(g.screensaver ? g.style : nil) }
-        return .some(s.effective(display).screensaverStyle)
+        return .some(effectiveOverrides(display, in: s).screensaverStyle)
     }
 
     /// The music settings on `display` (#7): its own Off / Compact / Full Screen while the setup of
-    /// the connected set customises it, else the shared ones. A spanned display has no overrides
-    /// (`effective`): a span shows music's foreground on one display (SpanGeometry.presentation).
-    /// The screensaver's; the live wallpaper's adds "on the wallpaper" (WallpaperController).
+    /// the connected set plays Each its own, else the shared ones. A spanned display has none
+    /// (`effectiveOverrides`): a span shows music's foreground on one display
+    /// (SpanGeometry.presentation). The screensaver's; the live wallpaper's adds "on the
+    /// wallpaper" (WallpaperController).
     func musicSpec(display: String?, connected: [String]) -> MusicSpec {
         var ms = musicSettings
         guard let display, displaySetups?.isEmpty == false, let s = displaySetup(for: connected),
-              s.displays.contains(display), let m = s.effective(display).music else { return ms }
+              let m = effectiveOverrides(display, in: s).music else { return ms }
         ms.setDisplay(m)
         return ms
     }
@@ -561,21 +930,32 @@ extension Library {
     /// Drop overrides naming styles that are gone (a style this build can't draw still counts).
     @discardableResult
     mutating func pruneDisplayOverrides() -> Bool {
-        guard var setups = displaySetups else { return false }
         let ids = Set(presets.map(\.id) + unknownPresets.map(\.preset.id))
         var changed = false
+        if var list = knownDisplays {
+            for i in list.indices where list[i].own.prune(alive: { ids.contains($0) }) { changed = true }
+            if changed { knownDisplays = list }
+        }
+        guard var setups = displaySetups else { return changed }
+        var setupsChanged = false
         for i in setups.indices {
             for (k, o) in setups[i].custom {
                 var o = o
                 guard o.prune(alive: { ids.contains($0) }) else { continue }
                 setups[i].custom[k] = o.isEmpty ? nil : o
-                changed = true
+                setupsChanged = true
             }
             for j in setups[i].spans.indices {
-                if let s = setups[i].spans[j].style, !ids.contains(s) { setups[i].spans[j].style = nil; changed = true }
+                if let s = setups[i].spans[j].style, !ids.contains(s) { setups[i].spans[j].style = nil; setupsChanged = true }
+            }
+            if var off = setups[i].spansOff {
+                for j in off.indices {
+                    if let s = off[j].style, !ids.contains(s) { off[j].style = nil; setupsChanged = true }
+                }
+                setups[i].spansOff = off
             }
         }
-        if changed { displaySetups = setups }
-        return changed
+        if setupsChanged { displaySetups = setups }
+        return changed || setupsChanged
     }
 }

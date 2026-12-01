@@ -199,7 +199,7 @@ enum LibraryOps {
             // so the saver — which asks the setup first — plays it even before the app runs.
             if l.displayStyles != lib.displayStyles || w.displayStyles != wall.displayStyles, !ctx.displays.isEmpty {
                 DisplaySetups.sync(&l, wallpaperPins: &w.displayStyles,
-                                   connected: ctx.displays.map { DisplaySetups.Connected($0.key, $0.name) },
+                                   connected: ctx.displays.map { DisplaySetups.Connected($0.key, $0.name, builtIn: $0.builtIn) },
                                    precedence: .pins, now: ctx.now)
             }
             lib = l
