@@ -156,6 +156,17 @@ final class FXPipelines {
         render(FXPipelines.veilFunctions[down ? 0 : 1], wait: wait)
     }
 
+    /// A span's copy of the fragment function `fragment` (#5, SpanEntries.metal: "<fragment>_span"
+    /// — fx_scene_<id>_span, fx_music_span, fx_veil_span), or nil: it has none, or (`wait: false`)
+    /// it isn't built yet.
+    func spanCopy(of fragment: String, wait: Bool) -> MTLRenderPipelineState? {
+        render(fragment + FXPipelines.spanSuffix, wait: wait)
+    }
+    static let spanSuffix = "_span"
+    /// Now Playing (66) on a span with a music display, and the veil's composite on a span.
+    static let spanMusicFunction = "fx_music"
+    static let spanVeilFunction = "fx_veil"
+
     /// Effect `id`'s own pipeline (ScenePipelines), or nil: it has none, it isn't built yet
     /// (`wait: false` starts the build — from the archive at once, else in the background), or
     /// it failed. fx_fragment draws the same frame meanwhile.

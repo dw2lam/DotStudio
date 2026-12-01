@@ -1333,6 +1333,8 @@ if gpuBench {
                 let enc = cmd.makeRenderCommandEncoder(descriptor: rpd)!
                 enc.setRenderPipelineState(pso)
                 enc.setFragmentBytes(&u, length: MemoryLayout<FXUniforms>.stride, index: 0)
+                var sp = MetalRenderer.spanOff         // (buffer 1: not spanning)
+                enc.setFragmentBytes(&sp, length: MemoryLayout<FXSpan>.stride, index: 1)
                 enc.setFragmentTexture(input, index: 0)
                 enc.setFragmentTexture(input, index: 1)
                 enc.setFragmentTexture(tex.earthDay, index: 2)

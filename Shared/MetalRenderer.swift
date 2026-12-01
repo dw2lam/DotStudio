@@ -123,7 +123,19 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     /// Tools only (gallery --checks): the wall clock the time base reads runs this far ahead,
     /// so an hourly wrap can be put a moment away.
     var timeBaseSkew: TimeInterval = 0
-    private func timeBaseEpoch() -> Double { Date().timeIntervalSince1970 + timeBaseSkew }
+    /// Tools only (span-selftest): the wall clock the time base reads, in epoch seconds — two
+    /// renderers given the same value draw the same instant (the slices of a span, compared).
+    var timeBaseEpochOverride: Double?
+    private func timeBaseEpoch() -> Double { (timeBaseEpochOverride ?? Date().timeIntervalSince1970) + timeBaseSkew }
+
+    /// Spanning (#5): draw only this display's part of a bigger picture (SpanGeometry →
+    /// SpanLayout.slice(for:)). Every scene and effect then sees the PICTURE's resolution and
+    /// each fragment's place in it, so the slices of a span are the same pixels as cutting one
+    /// render of the whole picture — at this display's own density, for this display's pixels
+    /// only (no full-picture render). nil = the drawable is the whole picture, as always. Set it
+    /// on the thread that draws. Custom Scenes and films draw per display (they don't know about
+    /// spans); see `spanSupport`.
+    var span: SpanSlice?
     /// Tools only: puts the instance time base's t at `t` now.
     func setInstanceTime(_ t: Double) { startTime = CACurrentMediaTime() - t }
 
@@ -631,8 +643,18 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         }
         u.musicPal0 = slot(0); u.musicPal1 = slot(1); u.musicPal2 = slot(2)
         let layout = MusicLayoutKind(rawValue: Int(saturating: u.p0.x, .toNearestOrAwayFromZero)) ?? .album
-        let r = MusicGeometry.artUV(layout, size: size, options: options)
-        u.musicRect = simd_float4(r.x, r.y, r.w, r.h)
+        if let f = frameSpan, let m = f.music {
+            // Spanning: the artwork sits on the span's music display — its rect for that display
+            // alone, placed on the display's part of the picture.
+            let ms = CGSize(width: m.width * f.extent.x, height: m.height * f.extent.y)
+            let l = MusicGeometry.artUV(layout, size: ms, options: options)
+            let r = SpanGeometry.pictureRect(local: CGRect(x: CGFloat(l.x), y: CGFloat(l.y), width: CGFloat(l.w),
+                                                           height: CGFloat(l.h)), in: m)
+            u.musicRect = simd_float4(Float(r.minX), Float(r.minY), Float(r.width), Float(r.height))
+        } else {
+            let r = MusicGeometry.artUV(layout, size: size, options: options)
+            u.musicRect = simd_float4(r.x, r.y, r.w, r.h)
+        }
         if reduceMotion { u.p0.z *= 0.33 }
     }
 
@@ -726,9 +748,13 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
 
     /// One internal pass (73, the music veil: its own fragment functions) into `target`.
     private func encodeVeilPass(_ cmd: MTLCommandBuffer, target: PassTarget, size: CGSize,
-                                u inU: FXUniforms, src: MTLTexture, next: MTLTexture?, art: MTLTexture?) {
+                                u inU: FXUniforms, src: MTLTexture, next: MTLTexture?, art: MTLTexture?,
+                                span inSpan: FXSpan = MetalRenderer.spanOff) {
         let down = inU.p0.w > 0.5
-        guard let pso = veilPipeline(down: down),
+        // (spanning: the composite's span copy — the picture's vignette and the music falloff)
+        let spanned = !down && inSpan.frame.z > 0
+        let veilSpan = spanned ? pipelines.spanCopy(of: FXPipelines.spanVeilFunction, wait: true) : nil
+        guard let pso = veilSpan ?? veilPipeline(down: down),
               let enc = makeEncoder(cmd, target) else { return }
         var u = inU
         u.effect = 73
@@ -736,6 +762,8 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         u.srcSize = simd_float2(Float(src.width), Float(src.height))
         enc.setRenderPipelineState(pso)
         enc.setFragmentBytes(&u, length: MemoryLayout<FXUniforms>.stride, index: 0)
+        var sp = inSpan
+        enc.setFragmentBytes(&sp, length: MemoryLayout<FXSpan>.stride, index: 1)
         enc.setFragmentTexture(src, index: 0)
         enc.setFragmentTexture(next ?? dummy, index: 5)
         enc.setFragmentTexture(art ?? dummy, index: 8)
@@ -775,7 +803,10 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         var u = FXUniforms()
         u.p0 = simd_float4(Float(amount), Float(hiTex == nil ? 0 : frac), art == nil ? 0 : 1, 0)
         u.p1 = simd_float4(lo == 0 ? 1 : 0, 0, 0, 0)
-        encodeVeilPass(cmd, target: final, size: size, u: u, src: loTex, next: hiTex, art: art)
+        // (spanning: the vignette and the falloff from the music display are the picture's)
+        var sp = MetalRenderer.spanOff
+        if let f = frameSpan { sp = f.uniform(targetOrigin: f.origin, source: nil) }
+        encodeVeilPass(cmd, target: final, size: size, u: u, src: loTex, next: hiTex, art: art, span: sp)
     }
 
     /// Tools only (gallery --veilbench): GPU milliseconds of the veil's own passes at a size —
@@ -1013,6 +1044,13 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             let at = max(presentAt ?? now, now)
             t = Float(stepClock.time(at - startTime, rate: rate, at: at))
         }
+        // A span's slices on displays with different refresh rates each show the moment they
+        // reach the screen (the display link's target), so the seam agrees at every vsync.
+        if span != nil, timeBase == .wallClock, stepRate == nil, let p = presentAt, p > now {
+            t = Float(Double(t) + min(p - now, 0.25))
+        }
+        frameSpan = makeFrameSpan(ds, preset: preset)
+        defer { frameSpan = nil }
         let lapse = lapseClock(at: now)
         frameCostNsPerPixel = 0
         defer { lastFrameCostNsPerPixel = frameCostNsPerPixel }
@@ -1241,6 +1279,21 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         }
     }
 
+    /// makeEncoder, clearing the target to black first (a letterboxed span's last pass).
+    private func makeClearingEncoder(_ cmd: MTLCommandBuffer, _ target: PassTarget) -> MTLRenderCommandEncoder? {
+        let d: MTLRenderPassDescriptor
+        switch target {
+        case .descriptor(let given): d = given.copy() as! MTLRenderPassDescriptor
+        case .texture(let t):
+            d = MTLRenderPassDescriptor()
+            d.colorAttachments[0].texture = t
+            d.colorAttachments[0].storeAction = .store
+        }
+        d.colorAttachments[0].loadAction = .clear
+        d.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1)
+        return cmd.makeRenderCommandEncoder(descriptor: d)
+    }
+
     /// The Album Art backdrop's chain for a layout (its preset is fixed), filtered and packed once.
     private static func artChain(_ layout: MusicLayoutKind, _ art: Preset) -> (effects: [EffectInstance], packed: [FXUniforms]) {
         if let c = artChains[layout] { return c }
@@ -1298,6 +1351,8 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         u.p0 = simd_float4(progress, 0, 0, 0)
         u.srcSize = simd_float2(Float(newTex.width), Float(newTex.height))
         enc.setFragmentBytes(&u, length: MemoryLayout<FXUniforms>.stride, index: 0)
+        var sp = MetalRenderer.spanOff                 // (the fade textures are this display's own)
+        enc.setFragmentBytes(&sp, length: MemoryLayout<FXSpan>.stride, index: 1)
         enc.setFragmentTexture(newTex, index: 0)
         enc.setFragmentTexture(glyphs ?? dummy, index: 1)
         let planets = planetTextures(for: u.effect)
@@ -1325,18 +1380,29 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
                               slides: SlideFrame? = nil, effects inEffects: [EffectInstance]? = nil,
                               packedUniforms packed: [FXUniforms]? = nil, chain: Int = -1, wall inWall: Date? = nil,
                               lapse inLapse: Double? = nil) {
-        let res = simd_float2(Float(size.width), Float(size.height))
         let useGradient = (source.kind == .gradient) || (sourceTex == nil)
         let effects = inEffects ?? preset.effects.filter { $0.enabled }
         let passCount = 1 + effects.count
         let firstPass = effects.first?.kind.isScene == true ? 1 : 0
+        // Spanning: the picture's resolution; the passes before the last draw this display's part
+        // plus an apron (what their neighbours' taps reach) into textures of that size.
+        let fs = frameSpan
+        let res = fs?.res ?? simd_float2(Float(size.width), Float(size.height))
+        var pongA = pingA, pongB = pingB
+        var apron = SpanFrame.Rect(x: 0, y: 0, w: Int(size.width), h: Int(size.height))
+        if let fs {
+            apron = fs.apron(margin: passCount - firstPass > 1
+                ? MetalRenderer.spanApron(fs, size: size, effects: effects, firstPass: firstPass) : 0)
+            if passCount - firstPass > 1, let t = ensureApron(apron, like: pingA) { pongA = t.0; pongB = t.1 }
+            else { apron = fs.apron(margin: 0) }
+        }
         let wall = inWall ?? clockOverride ?? Date()
         let (clock, date) = wallClockUniforms(wall)
         let lapse = inLapse ?? Double(time)            // (a thumbnail: its own time)
 
         for i in firstPass..<passCount {
             let isLast = (i == passCount - 1)
-            let input: MTLTexture = (i == 0) ? (sourceTex ?? dummy) : ((i - 1) % 2 == 0 ? pingA : pingB)
+            let input: MTLTexture = (i == 0) ? (sourceTex ?? dummy) : ((i - 1) % 2 == 0 ? pongA : pongB)
             let inst: EffectInstance? = (i == 0) ? nil : effects[i - 1]
 
             // Serial dither (error diffusion / Riemersma) runs a compute pass first,
@@ -1344,11 +1410,12 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             var fragInput = input
             var serialBlit = false
             if let inst = inst, isSerialDither(inst), ditherPipeline("dither_wave") != nil {
-                encodeSerialDither(cmd, inst: inst, input: input, size: size)
+                encodeSerialDither(cmd, inst: inst, input: input,
+                                   size: fs == nil ? size : CGSize(width: apron.w, height: apron.h))
                 if let g = gridTex { fragInput = g; serialBlit = true }
             }
 
-            let target: PassTarget = isLast ? final : .texture(i % 2 == 0 ? pingA : pingB)
+            let target: PassTarget = isLast ? final : .texture(i % 2 == 0 ? pongA : pongB)
 
             // A layered film mixes its light layers first (its own passes, at the tiles' size).
             if let inst, inst.kind == .custom {
@@ -1362,7 +1429,17 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             // über-shader. (Ocean Horizon, Shallows, Meadow: WeatherLink.fill binds theirs.)
             let effectID: Int32 = i == 0 ? (useGradient ? 1 : 0) : serialBlit ? 38
                 : packed?.count == effects.count ? packed![i - 1].effect : inst!.kind.shaderID
-            guard let pso = passPipeline(effectID), let enc = makeEncoder(cmd, target) else { continue }
+            // Spanning in .fit: the last pass clears to black and draws only inside the picture.
+            var scissor: MTLScissorRect?
+            var letterboxed = false
+            if let fs, fs.letterbox, isLast {
+                letterboxed = true
+                scissor = fs.pictureScissor()
+            }
+            guard let pso = passPipeline(effectID),
+                  let enc = letterboxed ? makeClearingEncoder(cmd, target) : makeEncoder(cmd, target) else { continue }
+            if letterboxed && scissor == nil { enc.endEncoding(); continue }   // all letterbox
+            if let scissor { enc.setScissorRect(scissor) }
             enc.setRenderPipelineState(pso)
 
             // Start from the pre-packed uniforms (effect id, params, palette) when the
@@ -1440,7 +1517,17 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
                 }
             }
 
+            // Spanning: the pass's span copy (SpanEntries.metal) in place of what was bound above.
+            if fs != nil, let p = spanPipeline(effectID, inst: inst, uniforms: u, format: target.pixelFormat ?? pixelFormat) {
+                enc.setRenderPipelineState(p)
+            }
             enc.setFragmentBytes(&u, length: MemoryLayout<FXUniforms>.stride, index: 0)
+            var sp = MetalRenderer.spanOff
+            if let fs {
+                sp = fs.uniform(targetOrigin: isLast ? fs.origin : SIMD2(Double(apron.x), Double(apron.y)),
+                                source: i == 0 ? nil : apron)
+            }
+            enc.setFragmentBytes(&sp, length: MemoryLayout<FXSpan>.stride, index: 1)
             enc.setFragmentTexture(fragInput, index: 0)
             enc.setFragmentTexture(glyphs ?? dummy, index: 1)
             let planets = planetTextures(for: u.effect)
@@ -1658,6 +1745,202 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
                 simd_float4(Float(wrapPi(lst)), 1, 0, 0))
     }
 
+    // MARK: Spanning (#5)
+
+    /// This frame's span geometry (set by encodeFrame / renderThumbnail from `span`), nil = none.
+    private var frameSpan: SpanFrame?
+    /// The apron textures a span's intermediate passes draw into (this display's part + apron).
+    private var apronA: MTLTexture?
+    private var apronB: MTLTexture?
+
+    /// FXSpan for a pass that isn't spanning: everything as before (srcMap = identity).
+    static let spanOff: FXSpan = {
+        var s = FXSpan()
+        s.srcMap = simd_float4(1, 1, 0, 0)
+        return s
+    }()
+
+    /// One frame's slice, in the drawable's pixels.
+    struct SpanFrame {
+        /// The display's top-left in the picture, whole pixels (picture pixels at this density).
+        var origin: SIMD2<Double>
+        /// The picture's size in this display's pixels: drawable / slice size.
+        var extent: SIMD2<Double>
+        /// This display's drawable size.
+        var size: SIMD2<Double>
+        /// u.resolution: the extent, or (for .stretch) the extent's height at the design aspect.
+        var res: simd_float2
+        /// The music display in picture uv (the falloff's centre), if any.
+        var music: CGRect?
+        var letterbox: Bool
+
+        /// The picture's part of this drawable, as a scissor (nil: none of it — all letterbox).
+        func pictureScissor() -> MTLScissorRect? {
+            let x0 = max(0, -origin.x), y0 = max(0, -origin.y)
+            let x1 = min(size.x, extent.x - origin.x), y1 = min(size.y, extent.y - origin.y)
+            let ix0 = Int(x0.rounded()), iy0 = Int(y0.rounded()), ix1 = Int(x1.rounded()), iy1 = Int(y1.rounded())
+            guard ix1 > ix0, iy1 > iy0 else { return nil }
+            return MTLScissorRect(x: ix0, y: iy0, width: ix1 - ix0, height: iy1 - iy0)
+        }
+
+        /// A pixel rect in the picture.
+        struct Rect: Equatable { var x: Int, y: Int, w: Int, h: Int }
+
+        /// This display's part grown by `margin` pixels each side, kept inside the picture (so a
+        /// tap at the picture's edge clamps exactly as it does in a render of the whole picture).
+        func apron(margin: Int) -> Rect {
+            let ox = Int(origin.x), oy = Int(origin.y)
+            let w = Int(size.x), h = Int(size.y)
+            let ex = Int(extent.x.rounded(.up)), ey = Int(extent.y.rounded(.up))
+            var x0 = ox - margin, y0 = oy - margin, x1 = ox + w + margin, y1 = oy + h + margin
+            // (only the edges that are inside the picture move out; a letterboxed part keeps its own)
+            if margin > 0 {
+                x0 = max(x0, min(0, ox)); y0 = max(y0, min(0, oy))
+                x1 = min(x1, max(ex, ox + w)); y1 = min(y1, max(ey, oy + h))
+            }
+            return Rect(x: x0, y: y0, w: max(x1 - x0, 1), h: max(y1 - y0, 1))
+        }
+
+        /// A pass's FXSpan: its target's top-left in the picture; `source` = the rect slot 0 holds
+        /// (nil: slot 0 isn't part of the picture — a photo, the source pass — sampled as is).
+        func uniform(targetOrigin: SIMD2<Double>, source: Rect?) -> FXSpan {
+            var s = FXSpan()
+            s.frame = simd_float4(Float(targetOrigin.x), Float(targetOrigin.y), Float(extent.x), Float(extent.y))
+            s.srcMap = simd_float4(1, 1, 0, 0)
+            var srcW: Float = 0, srcH: Float = 0
+            if let r = source {
+                let w = Double(r.w), h = Double(r.h)
+                s.srcMap = simd_float4(Float(extent.x / w), Float(extent.y / h), Float(-Double(r.x) / w), Float(-Double(r.y) / h))
+                srcW = Float(w); srcH = Float(h)
+            }
+            let m = music.map { simd_float4(Float($0.minX), Float($0.minY), Float($0.width), Float($0.height)) } ?? .zero
+            s.info = simd_float4(1, music == nil ? 0 : 1, srcW, srcH)
+            s.music = m
+            s.flags = simd_float4(letterbox ? 1 : 0, 0, 0, 0)
+            return s
+        }
+    }
+
+    /// The frame's span geometry for a drawable of `size` (nil: not spanning, or a style that
+    /// can't span — it then draws per display).
+    private func makeFrameSpan(_ size: CGSize, preset: Preset?) -> SpanFrame? {
+        guard let sl = span, size.width > 0, size.height > 0,
+              sl.rect.width > 1e-6, sl.rect.height > 1e-6,
+              sl.rect.minX.isFinite, sl.rect.minY.isFinite else { return nil }
+        if let p = preset, case .perDisplay = MetalRenderer.spanSupport(p) { return nil }
+        return MetalRenderer.spanFrame(sl, size: size)
+    }
+
+    /// The slice `sl` on a drawable of `size`: the picture's extent and this display's place in
+    /// it, in its pixels. The origin is rounded to whole pixels, so every pixel of the slice is a
+    /// pixel of the whole picture (pure; the self-test checks it).
+    static func spanFrame(_ sl: SpanSlice, size: CGSize) -> SpanFrame {
+        let ex = Double(size.width / sl.rect.width), ey = Double(size.height / sl.rect.height)
+        let o = SIMD2((Double(sl.rect.minX) * ex).rounded(), (Double(sl.rect.minY) * ey).rounded())
+        var res = simd_float2(Float(ex), Float(ey))
+        if let a = sl.stretchAspect, a.isFinite, a > 0 { res = simd_float2(Float(ey * a), Float(ey)) }
+        return SpanFrame(origin: o, extent: SIMD2(ex, ey), size: SIMD2(Double(size.width), Double(size.height)),
+                         res: res, music: sl.music, letterbox: sl.letterbox)
+    }
+
+    /// How far a span's intermediate passes draw past the display's edges (pixels each side):
+    /// what the post effects' neighbourhood taps reach, so the pixels at the seam see the same
+    /// neighbours as in the whole picture. Each pass that reads the one before it adds its reach
+    /// (`spanReach`); the floor is 6 % of the display's height (≥ 48 px) — blurs, pixel cells,
+    /// halftone screens, edge detection all sit well inside it — and the apron is capped at a
+    /// quarter of the display (beyond that the style spans approximately: spanSupport). The
+    /// overdraw is on the passes before the last only (a scene alone draws straight into the
+    /// drawable): ~7 % more pixels for the right half of a two-display span at the floor.
+    static func spanApron(_ f: SpanFrame, size: CGSize, effects: [EffectInstance], firstPass: Int) -> Int {
+        let floorPx = max((Double(size.height) * 0.06).rounded(.up), 48)
+        var sum = 0.0
+        // Pass i (1-based over effects) reads pass i − 1's texture; the first reading pass is the
+        // one after the scene or the source.
+        for (k, inst) in effects.enumerated() where k + 1 > max(firstPass, 1) || (firstPass == 0 && k >= 0) {
+            if k == 0 && firstPass == 1 { continue }              // (the scene itself reads nothing)
+            sum += spanReach(inst, res: f.res) ?? 0
+        }
+        let cap = Double(max(size.width, size.height)) * 0.25
+        return Int(min(max(floorPx, sum.rounded(.up)), max(cap, floorPx)))
+    }
+
+    /// How far (picture pixels) a post effect's taps reach from the pixel they draw, beyond the
+    /// floor `spanApron` always covers; nil = anywhere in the picture (mirror, kaleidoscope, fisheye,
+    /// swirl: they remap the whole frame, so a display's part needs the others' — approximate).
+    static func spanReach(_ inst: EffectInstance, res: simd_float2) -> Double? {
+        let w = Double(res.x), long = Double(max(res.x, res.y))
+        switch inst.kind {
+        case .kaleidoscope, .mirror, .fisheye, .swirl: return nil
+        case .glitchBlocks: return Double(inst.g("amount")) * 0.17 * w + 2      // rows shift ≤ 15 %, splits 2 %
+        case .chromaticShift: return Double(inst.g("amount")) / 100 * long + 2
+        case .bloom: return Double(inst.g("rad")) * 2 + 2
+        case .pixelSort: return min(Double(inst.g("len")), 64) + 2
+        case .ripple: return Double(inst.g("amp")) * 0.01 * long + 2
+        default: return 0
+        }
+    }
+
+    private func ensureApron(_ r: SpanFrame.Rect, like t: MTLTexture) -> (MTLTexture, MTLTexture)? {
+        if let a = apronA, let b = apronB, a.width == r.w, a.height == r.h, a.pixelFormat == t.pixelFormat { return (a, b) }
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: t.pixelFormat, width: r.w, height: r.h, mipmapped: false)
+        d.usage = [.shaderRead, .renderTarget]
+        d.storageMode = .private
+        guard let a = device.makeTexture(descriptor: d), let b = device.makeTexture(descriptor: d) else { return nil }
+        apronA = a; apronB = b
+        return (a, b)
+    }
+
+    /// A span pass's pipeline: the span copy of the function the pass would draw with — a weather
+    /// scene's (WeatherLink), Now Playing's with the music falloff, else its fx_scene_<id>. Built
+    /// on first use (one scene function: tens of ms) and kept. nil: there is none (it draws with
+    /// the single-display function; spanSupport says which styles that is).
+    private func spanPipeline(_ id: Int32, inst: EffectInstance?, uniforms u: FXUniforms,
+                              format: MTLPixelFormat) -> MTLRenderPipelineState? {
+        var name: String?
+        var weather = false
+        if let inst, let w = WeatherLink.functionName(for: inst.kind, uniforms: u) {
+            name = w; weather = true
+        } else if inst?.kind == .nowPlaying, frameSpan?.music != nil {
+            name = FXPipelines.spanMusicFunction
+        } else {
+            name = ScenePipelines.functionName(id)
+        }
+        guard let base = name else { return nil }
+        let key = base + "/\(format.rawValue)"
+        if let p = spanPSO[key] { return p }
+        let p = weather
+            ? WeatherLink.pipeline(named: base + FXPipelines.spanSuffix, device: device, format: format)
+            : pipelines.spanCopy(of: base, wait: true)
+        spanPSO[key] = p
+        return p
+    }
+    private var spanPSO: [String: MTLRenderPipelineState?] = [:]
+
+    /// How a style spans.
+    enum SpanSupport: Equatable {
+        /// Each slice is the same pixels as cutting one render of the whole picture.
+        case exact
+        /// It spans, but not to the pixel at the seams (why).
+        case approximate(String)
+        /// It draws per display instead (why): the renderer ignores `span` for it.
+        case perDisplay(String)
+    }
+
+    static func spanSupport(_ p: Preset) -> SpanSupport {
+        let on = p.effects.filter(\.enabled)
+        if on.contains(where: { $0.kind == .custom }) {
+            return .perDisplay("Custom Scenes and films draw with their own shaders, which don't know about spans")
+        }
+        if on.contains(where: { $0.kind == .dither && Int(saturating: $0.params["algo"] ?? 1, .toNearestOrAwayFromZero) >= 4 }) {
+            return .approximate("error-diffusion dither spreads its error across the whole frame: each display diffuses its own part")
+        }
+        if on.contains(where: { $0.kind != on.first?.kind || !(p.isScene) }),
+           on.contains(where: { spanReach($0, res: simd_float2(1, 1)) == nil }) {
+            return .approximate("a mirror / kaleidoscope / fisheye / swirl remaps the whole picture: each display warps its own part (and an apron)")
+        }
+        return .exact
+    }
+
     // MARK: Error-diffusion dither (compute)
 
     private func isSerialDither(_ inst: EffectInstance) -> Bool {
@@ -1772,7 +2055,8 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         }
         guard let cmd = queue.makeCommandBuffer() else { return nil }
         thumbnailing = true
-        defer { thumbnailing = false }
+        frameSpan = makeFrameSpan(CGSize(width: width, height: height), preset: preset)
+        defer { thumbnailing = false; frameSpan = nil }
         frameCustomHashes.removeAll(keepingCapacity: true)
         let (a, b) = makeOffscreen(width: width, height: height, format: fmt)
         guard let pingA = a, let pingB = b else { return nil }

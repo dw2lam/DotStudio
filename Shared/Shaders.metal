@@ -13,6 +13,40 @@ struct VOut {
     float2 uv;
 };
 
+// Spanning (#5, FXSpan in EffectUniforms.h): a pass draws its display's part of a bigger picture.
+// The picture's uv of a fragment, from its pixel position: exact, so a slice is the same pixels as
+// cutting the whole picture (hashes of px agree). Only the span copies of the entry points use any
+// of this (SpanEntries.metal), so the single-display functions compile exactly as they always did.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"   // (used by SpanEntries.metal's copies only)
+static inline float2 fx_spanUV(float4 pos, constant FXSpan& s) {
+    return (pos.xy + s.frame.xy) / s.frame.zw;
+}
+
+// Slot 0 as the passes see it: sampled in picture uv, mapped onto the texture that holds this
+// display's part (srcMap = (1, 1, 0, 0) for a source pass: uv · 1 + 0 is uv, bit for bit).
+struct FXSrc {
+    texture2d<float> t;
+    float4 m;
+    float2 map(float2 uv) const { return uv * m.xy + m.zw; }
+    float4 sample(sampler s, float2 uv) const { return t.sample(s, map(uv)); }
+    float4 read(uint2 c) const { return t.read(c); }
+};
+
+// Full Screen music on a span: the backdrop is strongest on the span's music display and fades
+// with distance from that display's centre out across the other members — computed in picture
+// space, so it is one continuous glow across the seams. puv: the picture's uv; res: u.resolution;
+// music: the music display in picture uv. 1 across most of the music display, ~0.5 a display
+// width beyond its edge, toward 0 two widths out.
+static inline float fx_musicFalloff(float2 puv, float2 res, float4 music) {
+    float2 c = (music.xy + music.zw * 0.5) * res;
+    float2 half_ = max(music.zw * res * 0.5, float2(1.0));
+    float d = length((puv * res - c) / half_);
+    float e = max(d - 0.75, 0.0);
+    return exp(-e * e * 0.45);
+}
+#pragma clang diagnostic pop
+
 // Fullscreen triangle from a single draw of 3 vertices.
 // Other units re-include this file for its helpers and scene code, with its entry points compiled
 // out: Shared/Weather/Weather.metal, Shared/SceneEntries.metal.
@@ -779,6 +813,52 @@ static inline float risoInk(texture2d<float> src, sampler samp, float2 p, float 
     return smoothstep(0.5 - aa, 0.5 + aa, m);
 }
 
+// The same helpers for a span's slot 0 (FXSrc: sampled in picture uv): templates, so the
+// texture2d<float> versions above stay the single-display functions' own.
+template <typename Tex>
+static inline float sobelMag(Tex tex, sampler s, float2 uv, float2 res, float scale) {
+    float2 o = scale / res;
+    float gx = 0, gy = 0;
+    const float kx[9] = {-1,0,1,-2,0,2,-1,0,1};
+    const float ky[9] = {-1,-2,-1,0,0,0,1,2,1};
+    int idx = 0;
+    for (int j = -1; j <= 1; ++j)
+    for (int i = -1; i <= 1; ++i) {
+        float l = dot(tex.sample(s, uv + float2(i, j) * o).rgb, float3(0.299, 0.587, 0.114));
+        gx += l * kx[idx]; gy += l * ky[idx]; ++idx;
+    }
+    return length(float2(gx, gy));
+}
+template <typename Tex>
+static inline float3 kenBurnsSample(Tex tex, sampler s, float2 uv, float outA, float2 size, float4 kb) {
+    return kenBurnsSample(tex.t, s, tex.map(uv), outA, size, kb);
+}
+template <typename Tex>
+static inline float risoDot(Tex src, sampler samp, float2 c, float cell, float2 res,
+                            float3 kA, float3 kB, float a11, float a12, float a22, float det, bool inkB) {
+    float3 D = 1.0 - src.sample(samp, (c + 0.5) * cell / res).rgb;
+    float bA = dot(kA, D), bB = dot(kB, D);
+    float cov = smoothstep(0.06, 0.94, (inkB ? a11 * bB - a12 * bA : a22 * bA - a12 * bB) / det);
+    float th = inkB ? fract(ign(c + 31.0) + 0.5 + (pcg3(float3(c, 9.0)).x - 0.5) * 0.25)
+                    : fract(ign(c) + 0.5 + (pcg3(float3(c, 3.0)).x - 0.5) * 0.25);
+    return step(th, cov * 0.98);
+}
+template <typename Tex>
+static inline float risoInk(Tex src, sampler samp, float2 p, float cell, float2 res,
+                            float3 kA, float3 kB, float a11, float a12, float a22, float det, bool inkB) {
+    if (cell < 3.0)
+        return risoDot(src, samp, floor(p / cell), cell, res, kA, kB, a11, a12, a22, det, inkB);
+    float2 g = p / cell - 0.5, i = floor(g), f = g - i;
+    float2 w = f * f * (3.0 - 2.0 * f);
+    float d00 = risoDot(src, samp, i, cell, res, kA, kB, a11, a12, a22, det, inkB);
+    float d10 = risoDot(src, samp, i + float2(1, 0), cell, res, kA, kB, a11, a12, a22, det, inkB);
+    float d01 = risoDot(src, samp, i + float2(0, 1), cell, res, kA, kB, a11, a12, a22, det, inkB);
+    float d11 = risoDot(src, samp, i + float2(1, 1), cell, res, kA, kB, a11, a12, a22, det, inkB);
+    float m = mix(mix(d00, d10, w.x), mix(d01, d11, w.x), w.y);
+    float aa = clamp(fwidth(m), 0.02, 0.5);
+    return smoothstep(0.5 - aa, 0.5 + aa, m);
+}
+
 // Glass (49) LIQUID: the surface of a slowly flowing sheet of hand-rolled glass, in
 // units of one ripple. Warped sines for the broad swell + gradient noise for the
 // irregular, hand-made unevenness.
@@ -1021,6 +1101,22 @@ static inline float3 silk_surface(float2 p, float ts) {
     VOut in [[stage_in]],                                                                         \
     constant FXUniforms& u [[buffer(0)]],                                                         \
     texture2d<float> src   [[texture(0)]],                                                        \
+    texture2d<float> glyphs[[texture(1)]],                                                        \
+    texture2d<float> earthDay   [[texture(2)]],                                                   \
+    texture2d<float> earthNight [[texture(3)]],                                                   \
+    texture2d_array<float> planetTex [[texture(4)]],                                              \
+    texture2d<float> fadePrev [[texture(5)]],      /* outgoing preset during a crossfade */       \
+    texture2d<float> textAtlas [[texture(6)]],     /* Clocks pack SDF type (TextAtlas.swift) */   \
+    texture2d<float> musicArt  [[texture(7)]],     /* Now Playing artwork (mipmapped) */          \
+    texture2d<float> musicArtPrev [[texture(8)]],  /* the previous track's, while cross-fading */ \
+    sampler samp           [[sampler(0)]]
+
+// The same for a span's copies (fx_scene_<id>_span, SpanEntries.metal: FX_SPAN 1).
+#define FX_FRAGMENT_SPAN_PARAMS                                                                       \
+    VOut in [[stage_in]],                                                                         \
+    constant FXUniforms& u [[buffer(0)]],                                                         \
+    constant FXSpan& fxSpan [[buffer(1)]],         /* this display's part of the picture */       \
+    texture2d<float> srcTex [[texture(0)]],        /* read as `src` (FXSrc) by the body */        \
     texture2d<float> glyphs[[texture(1)]],                                                        \
     texture2d<float> earthDay   [[texture(2)]],                                                   \
     texture2d<float> earthNight [[texture(3)]],                                                   \
