@@ -179,7 +179,9 @@ struct DisplaysMenuItems: View {
 
     var body: some View {
         if let d = center.newDisplay {
-            Text("\(menuName(d.name, limit: 28)) connected — DotStudio isn't its screensaver yet")
+            // Two short lines: a real menu item never wraps.
+            Text("\(menuName(d.name, limit: 28)) connected")
+            Text("DotStudio isn't its screensaver yet")
             Button("Set Up \(menuName(d.shortName, limit: 20))\u{2026}") { center.answer(.setUp, for: d) }
             Button("Use Same as Others") { center.answer(.sameAsOthers, for: d) }
             Button("Not Now") { center.answer(.notNow, for: d) }

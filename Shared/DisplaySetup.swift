@@ -407,7 +407,9 @@ enum DisplaySetups {
                      previous: [String]? = nil, precedence: Precedence = .auto, now: Date = Date()) -> Report {
         var report = Report()
         guard !connected.isEmpty else { return report }
-        let before = lib, wallBefore = wallpaperPins
+        // (Only these fields change here: comparing them, not the whole library, keeps a sync
+        // after every library save cheap.)
+        let before = (lib.displaySetups, lib.displayStyles, lib.displayPrefs), wallBefore = wallpaperPins
         let t = now.timeIntervalSince1970
         let keys = connected.map(\.key).sorted()
         let firstRun = lib.displaySetups == nil
@@ -483,7 +485,8 @@ enum DisplaySetups {
             }
         }
         report.current = setup.id
-        report.changed = lib != before || wallpaperPins != wallBefore
+        report.changed = lib.displaySetups != before.0 || lib.displayStyles != before.1 || lib.displayPrefs != before.2
+            || wallpaperPins != wallBefore
         return report
     }
 

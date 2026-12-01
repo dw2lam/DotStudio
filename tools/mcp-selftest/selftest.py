@@ -421,7 +421,7 @@ res = tc.call("get_settings")
 ok(res, "get_settings")
 sc = res["structuredContent"]
 check(sc["appRunning"] is False and sc["allowPlaybackChanges"] is True, "get_settings: offline, playback allowed")
-check([g["id"] for g in sc["groups"]] == ["general", "screensaver", "music", "weather", "wallpaper", "source", "updates", "ai", "system"],
+check([g["id"] for g in sc["groups"]] == ["general", "screensaver", "music", "weather", "wallpaper", "displays", "source", "updates", "ai", "system"],
       "get_settings: every group, in the app's order")
 st = settings_of(res)
 check(len(st) >= 45 and all({"key", "label", "where", "meaning", "value", "allowed", "readOnly", "changesWhatPlays"} <= set(v) for v in st.values()),

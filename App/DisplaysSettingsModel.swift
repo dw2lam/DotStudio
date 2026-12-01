@@ -109,8 +109,11 @@ final class DisplaySetupCenter: ObservableObject {
         let hadLast = lastKeys != nil
         lastKeys = conn.map(\.key).sorted()
         if r.changed {
-            if lib != model.library {
-                model.library = lib
+            if lib.displaySetups != model.library.displaySetups || lib.displayStyles != model.library.displayStyles
+                || lib.displayPrefs != model.library.displayPrefs {
+                model.library.displaySetups = lib.displaySetups
+                model.library.displayStyles = lib.displayStyles
+                model.library.displayPrefs = lib.displayPrefs
                 model.save()
             }
             if wall != w.settings.displayStyles { w.update { $0.displayStyles = wall } }
@@ -121,9 +124,7 @@ final class DisplaySetupCenter: ObservableObject {
         }
         // A saved setup came back because the displays changed while running: say so, once.
         if r.switched, !r.created, hadLast, let s = current { showSwitchNote("Switched to \(s.title)") }
-        if !r.newDisplays.isEmpty, lib.displayPrefsOrDefault.newDisplay == .same {
-            // "Use same as others": the new display simply follows; nothing to ask.
-        }
+        // ("Use Same as Others" / "Do Nothing": a new display simply follows; nothing is asked.)
         updateNewDisplay()
     }
 
