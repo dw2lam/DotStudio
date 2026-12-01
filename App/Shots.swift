@@ -448,7 +448,7 @@ enum UIShots {
         // Then the new-display card, "Switched to …", "Not set on …" and the menu-bar items.
         let lgD = DisplayRoster.demoDisplay, dell = DisplayRoster.demoDisplay2
         let displaysBase: (Int) -> (Stage) -> Void = { n in { st in
-            if n == 3 { DisplayRoster.shared.setDemoThree() } else { DisplayRoster.shared.setDemo(true) }
+            if n == 3 { DisplayRoster.shared.setDemoThree() } else { DisplayRoster.shared.setDemo(n == 2) }
             DisplaySetupCenter.shared.sync(reason: "shots")
             WallpaperController.shared.update { $0.enabled = true; $0.presetID = st.wallpaper }
             st.model.library.updateOwnSettings("DEMO-PROJECTOR", name: "Epson Projector") {
@@ -490,7 +490,7 @@ enum UIShots {
             FileHandle.standardOutput.write(Data(("displays-\(n)-\(tag): \(c.current?.play.rawValue ?? "-"), "
                 + "alignment windows \(c.alignmentWindowCount) \(c.alignmentSummary)\n").utf8))
         } }
-        let displayShots: [(Int, String)] = [(2, "same"), (2, "each"), (2, "picture"), (3, "same"), (3, "each"), (3, "picture"),
+        let displayShots: [(Int, String)] = [(1, "same"), (2, "same"), (2, "each"), (2, "picture"), (3, "same"), (3, "each"), (3, "picture"),
                                              (3, "picture-out"), (3, "remembered")]
         for (n, tag) in displayShots {
             s.append(Screen(name: "displays-\(n)-\(tag)", frame: .fit(width: 900, minHeight: 700), prepare: displaysPrep(n, tag),

@@ -55,9 +55,13 @@ struct DisplaysSettingsSection: View {
                 }
             }
         } header: {
-            SettingsHeader("Displays")
+            SettingsHeader("Displays", beta: true)
         }
         .consoleModuleSection()
+        if roster.displays.count < 2 {
+            OnePictureTeaser()
+                .consoleModuleSection()
+        }
 
         if let sel, roster.display(sel) == nil, let known = model.library.knownDisplay(sel) {
             DisplayOwnSettingsSection(key: sel, number: nil, name: known.name ?? "Display", connected: false,
@@ -131,6 +135,7 @@ private struct OverrideLabel: View {
 /// One display's own settings (Each its own, or a remembered display): each "Uses the default"
 /// until it's changed.
 private struct DisplayOwnSettingsSection: View {
+    @State private var confirmForget = false
     @EnvironmentObject var model: AppModel
     @ObservedObject private var wallpaper = WallpaperController.shared
     @ObservedObject private var center = DisplaySetupCenter.shared
@@ -177,11 +182,17 @@ private struct DisplayOwnSettingsSection: View {
                             .fixedSize()
                     }
                     if !connected {
-                        Button { Motion.run { center.forget(key) } } label: { Text("Forget").settingsText(.caption) }
+                        Button { confirmForget = true } label: { Text("Forget").settingsText(.caption) }
                             .buttonStyle(.plain)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.red)
                             .fixedSize()
                             .help("Forget this display and its settings")
+                            .confirmationDialog("Forget \(name)?", isPresented: $confirmForget) {
+                                Button("Forget", role: .destructive) { Motion.run { center.forget(key) } }
+                                Button("Cancel", role: .cancel) {}
+                            } message: {
+                                Text("Its own settings are removed. If you plug it in again it starts with the default.")
+                            }
                     }
                 }
             }
@@ -280,6 +291,7 @@ private struct SetupsSection: View {
 
 /// One saved setup: its name (editable), what it is, Delete.
 private struct SetupRow: View {
+    @State private var confirmDelete = false
     @ObservedObject private var center = DisplaySetupCenter.shared
     let setup: DisplaySetup
     let isCurrent: Bool
@@ -300,10 +312,16 @@ private struct SetupRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if !isCurrent {
-                Button { Motion.run { center.delete(setup.id) } } label: { Text("Delete").settingsText(.caption) }
+                Button { confirmDelete = true } label: { Text("Delete").settingsText(.caption) }
                     .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.red)
                     .help("Forget this setup")
+                    .confirmationDialog("Delete “\(setup.name ?? setup.autoName)”?", isPresented: $confirmDelete) {
+                        Button("Delete", role: .destructive) { Motion.run { center.delete(setup.id) } }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("Its arrangement and picture are removed. The displays keep their own settings.")
+                    }
             }
         }
         .onAppear { text = setup.name ?? "" }
@@ -325,5 +343,63 @@ private struct SetupRow: View {
     private func commit() {
         guard text != (setup.name ?? "") else { return }
         center.rename(setup.id, to: text)
+    }
+}
+
+/// With one display: what One picture is, so it's known before a second display is plugged in —
+/// two screens drawn as one picture (a sun setting across the seam), one line, nothing to press.
+private struct OnePictureTeaser: View {
+    @Environment(\.console) private var console
+    @ScaledLength(relativeTo: .body) private var height: CGFloat = 92
+
+    var body: some View {
+        Section {
+            HStack(alignment: .center, spacing: Space.m) {
+                picture
+                    .frame(width: height * 2.35, height: height)
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    Text("One picture")
+                        .settingsText(console ? .consoleBodySmallEmphasis : .calloutEmphasis)
+                    Text("Connect another display to play one wallpaper across both, sized to the real screens.")
+                        .settingsText(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.vertical, Space.xxs)
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    /// Two panels, one sunset: the sun sits across the bezel so it reads as a single image.
+    private var picture: some View {
+        Canvas { g, size in
+            let gap = size.height * 0.07
+            let w = (size.width - gap) / 2, h = size.height * 0.82
+            let y = (size.height - h) / 2 - size.height * 0.04
+            let left = CGRect(x: 0, y: y, width: w, height: h)
+            let right = CGRect(x: w + gap, y: y, width: w, height: h)
+            let whole = CGRect(x: 0, y: y, width: size.width, height: h)
+            let sky = Gradient(colors: [Color(red: 0.20, green: 0.22, blue: 0.45), Color(red: 0.93, green: 0.48, blue: 0.30),
+                                        Color(red: 0.99, green: 0.78, blue: 0.45)])
+            for panel in [left, right] {
+                var c = g
+                c.clip(to: Path(roundedRect: panel, cornerRadius: 3))
+                c.fill(Path(whole), with: .linearGradient(sky, startPoint: CGPoint(x: 0, y: whole.minY),
+                                                          endPoint: CGPoint(x: 0, y: whole.maxY)))
+                let sun = CGRect(x: size.width / 2 - h * 0.22, y: whole.minY + h * 0.42, width: h * 0.44, height: h * 0.44)
+                c.fill(Path(ellipseIn: sun), with: .color(Color(red: 1, green: 0.93, blue: 0.75)))
+                c.fill(Path(CGRect(x: 0, y: whole.minY + h * 0.72, width: size.width, height: h * 0.28)),
+                       with: .color(Color(red: 0.12, green: 0.14, blue: 0.24)))
+                g.stroke(Path(roundedRect: panel, cornerRadius: 3), with: .color(.primary.opacity(0.35)), lineWidth: 1)
+            }
+            // stands
+            for panel in [left, right] {
+                let s = CGRect(x: panel.midX - w * 0.08, y: panel.maxY, width: w * 0.16, height: size.height - panel.maxY)
+                g.fill(Path(s), with: .color(.primary.opacity(0.25)))
+            }
+        }
+        .accessibilityHidden(true)
     }
 }

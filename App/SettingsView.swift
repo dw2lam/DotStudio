@@ -77,17 +77,11 @@ enum SettingsPane: String, CaseIterable, Identifiable {
 }
 
 extension SettingsPane {
-    /// Settings › Displays is in the sidebar whenever a display other than the built-in has ever
-    /// been seen (or more than one is connected): a remembered display's own settings stay
-    /// reachable while it's unplugged.
+    /// Settings › Displays is always in the sidebar.
     static var showsDisplays: Bool {
-        if DisplayRoster.shared.isMulti { return true }
-        if DisplayRoster.shared.displays.contains(where: { !$0.isBuiltIn }) { return true }
-        return MainActor.assumeIsolated {
-            guard let lib = DisplaySetupCenter.shared.libraryForPane else { return false }
-            return (lib.knownDisplays ?? []).contains { !$0.isBuiltIn }
-                || (lib.displaySetups ?? []).contains { !$0.spans.isEmpty }
-        }
+        // Always (owner, 2026-12-01): spanning should be discoverable with one display too — the
+        // pane shows what One picture is and that it needs a second display.
+        return true
     }
 }
 
@@ -160,7 +154,10 @@ struct SettingsView: View {
                     Section(group.title) {
                         ForEach(group.panes) { p in
                             Label {
-                                Text(p.title)
+                                HStack(spacing: Space.xs) {
+                                    Text(p.title)
+                                    if p.isBeta { BetaTag() }
+                                }
                             } icon: {
                                 Image(systemName: p.symbol).foregroundStyle(p.tint)
                             }
@@ -581,7 +578,8 @@ enum SettingsMetrics {
 /// A section header at a role size (a Form's own headers never follow the text size).
 struct SettingsHeader: View {
     let title: String
-    init(_ title: String) { self.title = title }
+    var beta = false
+    init(_ title: String, beta: Bool = false) { self.title = title; self.beta = beta }
     @Environment(\.consoleSettings) private var console
 
     /// Console before macOS 15: the Form can't split into sections there (ConsoleFormSections
@@ -595,10 +593,16 @@ struct SettingsHeader: View {
     var body: some View {
         if console {
             // Console: a printed mono-caps legend ("PRESET", "GENERAL").
-            Text(title).textRole(.legend).foregroundStyle(ConsoleInk.legend)
-                .padding(.top, Self.legacySectionGap)
+            HStack(spacing: Space.xs) {
+                Text(title).textRole(.legend).foregroundStyle(ConsoleInk.legend)
+                if beta { BetaTag() }
+            }
+            .padding(.top, Self.legacySectionGap)
         } else {
-            Text(title).textRole(.headline)
+            HStack(spacing: Space.xs) {
+                Text(title).textRole(.headline)
+                if beta { BetaTag() }
+            }
         }
     }
 }
@@ -955,6 +959,7 @@ private struct ConsoleSettingsSidebar: View {
                 .foregroundStyle(on ? ConsoleInk.onSignal : hovered == p ? ConsoleInk.ink : ConsoleInk.legend)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
+            if p.isBeta { BetaTag() }
             Spacer(minLength: 0)
         }
     }
@@ -978,4 +983,10 @@ private struct ConsoleSettingsSidebar: View {
             .onHover { hovered = $0 ? p : (hovered == p ? nil : hovered) }
         }
     }
+}
+
+extension SettingsPane {
+    /// Panes marked beta in Settings only (owner, 2026-12-01: Displays — per-display settings and
+    /// One picture).
+    var isBeta: Bool { self == .displays }
 }
