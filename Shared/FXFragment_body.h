@@ -8,8 +8,17 @@
 //      case of the über-shader (ScenePipelines.swift: which scenes get one, and why).
 //  The parameters (FX_FRAGMENT_PARAMS) are fx_fragment's, so a renderer only swaps pipelines.
 //  Nothing here may depend on FX_EFFECT being a runtime value.
+//  FX_SPAN 1 (SpanEntries.metal): a span's copy, FX_FRAGMENT_SPAN_PARAMS — see Shaders.metal's
+//  fx_spanUV / FXSrc and MetalRenderer.span (#5).
 
+#if FX_SPAN
+    // A span's copy (SpanEntries.metal): this display's part of the picture — uv is the picture's,
+    // slot 0 is sampled through its map (FXSrc). The single-display functions compile the #else.
+    float2 uv  = fx_spanUV(in.pos, fxSpan);
+    FXSrc  src = { srcTex, fxSpan.srcMap };
+#else
     float2 uv  = in.uv;
+#endif
     float2 res = u.resolution;
     float2 px  = uv * res;                 // pixel coords
     float  t   = u.time;
@@ -1447,12 +1456,23 @@
     case 38: { // BLIT — crisp nearest upscale of a precomputed dither grid. p0 = (grid W, H,
                // cell px): whole-pixel cells, so every dot is the same size (no beat pattern).
         float2 gridSize = u.p0.xy;
+#if FX_SPAN
+        // (the grid covers this display's part plus its apron: its own pixels, from slot 0's map)
+        float2 gp = src.map(uv) * fxSpan.info.zw;
+        if (u.p0.z >= 1.0) {
+            uint2 g = uint2(min(floor(gp / u.p0.z), gridSize - 1.0));
+            return float4(src.read(g).rgb, 1.0);
+        }
+        float2 g = (floor(src.map(uv) * gridSize) + 0.5) / gridSize;
+        return src.t.sample(samp, g);
+#else
         if (u.p0.z >= 1.0) {
             uint2 g = uint2(min(floor(px / u.p0.z), gridSize - 1.0));
             return float4(src.read(g).rgb, 1.0);
         }
         float2 g = (floor(uv * gridSize) + 0.5) / gridSize;
         return src.sample(samp, g);
+#endif
     }
 
     // ---- scene packs (ids 50–66), one file each

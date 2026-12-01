@@ -70,4 +70,19 @@ typedef struct {
     FX_FLOAT4 still;
 } FXUniforms;
 
+// Spanning one picture across several displays (#5, Shared/SpanGeometry.swift): which part of the
+// big picture a pass draws. Bound at buffer(1) of every fragment function that draws by effect id
+// (and the weather / veil functions); MetalRenderer.SpanPass makes it. Not spanning: all zero but
+// srcMap = (1, 1, 0, 0), and every function draws exactly what it drew before.
+typedef struct {
+    FX_FLOAT4 frame;        // (origin x, y, extent x, y), drawable pixels: the picture's uv of a fragment
+                            //  is (position + origin) / extent. extent.x 0 = not spanning (uv = in.uv).
+    FX_FLOAT4 srcMap;       // slot 0 (the previous pass) is sampled at uv * srcMap.xy + srcMap.zw:
+                            //  an intermediate texture covers only this display's part (plus an apron)
+    FX_FLOAT4 info;         // (spanning 0/1, music falloff 0/1, slot 0's size in drawable pixels w, h)
+    FX_FLOAT4 music;        // the span's music display in picture uv (x, y from the top, w, h); w 0 = none
+    FX_FLOAT4 flags;        // (letterbox 0/1 — fit mode: the renderer clears outside the picture and
+                            //  scissors the last pass to it; 0, 0, 0)
+} FXSpan;
+
 #endif /* EffectUniforms_h */

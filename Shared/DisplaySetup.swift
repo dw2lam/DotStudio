@@ -102,6 +102,11 @@ struct SpanGroup: Codable, Equatable, Identifiable {
     /// Also span the screensaver (each saver instance draws its display's slice); otherwise the
     /// screensaver plays per display.
     var screensaver: Bool = true
+    /// The member that carries music's foreground (Full Screen's artwork and type, Compact's card
+    /// in the centre) and where Full Screen's backdrop is strongest (it fades across the others).
+    /// nil = macOS's main display if it's in the group, else the largest member
+    /// (SpanGeometry.musicKey). Added for #5's music decisions; optional, so older files decode.
+    var musicDisplay: String?
 
     enum Fill: String, Codable, CaseIterable {
         /// Cover the whole canvas (crop the overflow).

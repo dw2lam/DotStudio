@@ -14,27 +14,35 @@
 //  place of fx_fragment; fx_fragment's own cases 59 and 67 stay as the fallback (a pipeline that
 //  failed to build) and draw the same frames (±1 level on a few pixels: compiled apart).
 
+// Entry-point spelling (#5): as written here for Weather.metal; SpanEntries.metal defines WX_SPAN
+// and re-includes this file for a span's copies (fx_<name>_span: the picture's uv, FXSpan bound).
+#ifndef WX_SPAN
+#define WX_FN(name) name
+#define WX_PARAMS VOut in [[stage_in]], constant FXUniforms& u [[buffer(0)]]
+#define WX_UV in.uv
+#endif
+
 // The scenes' clear skies (u.weather2.w is 0: the weather is the scene's own).
-fragment float4 fx_ocean(VOut in [[stage_in]], constant FXUniforms& u [[buffer(0)]]) {
-    float2 uv = in.uv, res = u.resolution, px = uv * res;
+fragment float4 WX_FN(fx_ocean)(WX_PARAMS) {
+    float2 uv = WX_UV, res = u.resolution, px = uv * res;
     return nature_ocean(uv, res, px, u.time, u, false);
 }
-fragment float4 fx_ocean_live(VOut in [[stage_in]], constant FXUniforms& u [[buffer(0)]]) {
-    float2 uv = in.uv, res = u.resolution, px = uv * res;
+fragment float4 WX_FN(fx_ocean_live)(WX_PARAMS) {
+    float2 uv = WX_UV, res = u.resolution, px = uv * res;
     return nature_ocean(uv, res, px, u.time, u, true);
 }
-fragment float4 fx_shallows(VOut in [[stage_in]], constant FXUniforms& u [[buffer(0)]]) {
-    float2 uv = in.uv, res = u.resolution, px = uv * res;
+fragment float4 WX_FN(fx_shallows)(WX_PARAMS) {
+    float2 uv = WX_UV, res = u.resolution, px = uv * res;
     return studio1_shallows(uv, res, px, u.time, u);
 }
 
 // Weather (u.weather2.w is 1).
-fragment float4 fx_wx_ocean(VOut in [[stage_in]], constant FXUniforms& u [[buffer(0)]]) {
-    float2 uv = in.uv, res = u.resolution, px = uv * res;
+fragment float4 WX_FN(fx_wx_ocean)(WX_PARAMS) {
+    float2 uv = WX_UV, res = u.resolution, px = uv * res;
     return nature_ocean(uv, res, px, u.time, u, false, true);
 }
-fragment float4 fx_wx_ocean_live(VOut in [[stage_in]], constant FXUniforms& u [[buffer(0)]]) {
-    float2 uv = in.uv, res = u.resolution, px = uv * res;
+fragment float4 WX_FN(fx_wx_ocean_live)(WX_PARAMS) {
+    float2 uv = WX_UV, res = u.resolution, px = uv * res;
     return nature_ocean(uv, res, px, u.time, u, true, true);
 }
 
@@ -44,12 +52,12 @@ fragment float4 fx_wx_ocean_live(VOut in [[stage_in]], constant FXUniforms& u [[
 // cumulus compiled in, idle). WeatherLink binds it while the cover is in the cumulus' range
 // (WeatherLink.cumulus), where its heaps are > 0; at either end of it they fade to nothing, so
 // the hand-over between the two copies is seamless.
-fragment float4 fx_wx_ocean_cu(VOut in [[stage_in]], constant FXUniforms& u [[buffer(0)]]) {
-    float2 uv = in.uv, res = u.resolution, px = uv * res;
+fragment float4 WX_FN(fx_wx_ocean_cu)(WX_PARAMS) {
+    float2 uv = WX_UV, res = u.resolution, px = uv * res;
     return nature_ocean(uv, res, px, u.time, u, false, true, true);
 }
-fragment float4 fx_wx_ocean_cu_live(VOut in [[stage_in]], constant FXUniforms& u [[buffer(0)]]) {
-    float2 uv = in.uv, res = u.resolution, px = uv * res;
+fragment float4 WX_FN(fx_wx_ocean_cu_live)(WX_PARAMS) {
+    float2 uv = WX_UV, res = u.resolution, px = uv * res;
     return nature_ocean(uv, res, px, u.time, u, true, true, true);
 }
 
@@ -57,12 +65,12 @@ fragment float4 fx_wx_ocean_cu_live(VOut in [[stage_in]], constant FXUniforms& u
 // one per landscape (the Landscape menu: fx_meadow_<n>, fx_wx_meadow_<n>), so each carries only its
 // own land's code and registers.
 #define MEADOW_FX(N) \
-fragment float4 fx_meadow_##N(VOut in [[stage_in]], constant FXUniforms& u [[buffer(0)]]) { \
-    float2 uv = in.uv, res = u.resolution, px = uv * res; \
+fragment float4 WX_FN(fx_meadow_##N)(WX_PARAMS) { \
+    float2 uv = WX_UV, res = u.resolution, px = uv * res; \
     return meadow_scene(uv, res, px, u.time, u, false, N); \
 } \
-fragment float4 fx_wx_meadow_##N(VOut in [[stage_in]], constant FXUniforms& u [[buffer(0)]]) { \
-    float2 uv = in.uv, res = u.resolution, px = uv * res; \
+fragment float4 WX_FN(fx_wx_meadow_##N)(WX_PARAMS) { \
+    float2 uv = WX_UV, res = u.resolution, px = uv * res; \
     return meadow_scene(uv, res, px, u.time, u, true, N); \
 }
 MEADOW_FX(0)
@@ -71,7 +79,11 @@ MEADOW_FX(2)
 MEADOW_FX(3)
 #undef MEADOW_FX
 
-fragment float4 fx_wx_shallows(VOut in [[stage_in]], constant FXUniforms& u [[buffer(0)]]) {
-    float2 uv = in.uv, res = u.resolution, px = uv * res;
+fragment float4 WX_FN(fx_wx_shallows)(WX_PARAMS) {
+    float2 uv = WX_UV, res = u.resolution, px = uv * res;
     return studio1_shallows(uv, res, px, u.time, u, true);
 }
+
+#undef WX_FN
+#undef WX_PARAMS
+#undef WX_UV
