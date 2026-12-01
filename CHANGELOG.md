@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.7.1 — Every display
+
+### New
+- **Span across.** Stretch one wallpaper or screensaver across several displays, sized to the
+  real screens, so a picture lines up from one to the next. Drag the displays into place on a
+  map of your desk in Settings › Displays; bezels and different screen sizes are taken into account.
+- **Music on a span.** In Full Screen, the album art fills the whole span and fades out from the
+  main display, while the cover and song sit on the display you pick. Compact can sit anywhere
+  across the span.
+- **Settings that belong to the display.** Choose Same on each, Different on each or Span across.
+  Each display remembers its own style, wallpaper, frame rate, quality, music and lock-screen
+  picture by its name, so plugging it back in brings its settings back.
+- **Desk setups.** DotStudio remembers each set of displays you use, such as at home or at work,
+  and switches to that setup when you plug them in. When a display it hasn't seen connects, it
+  can ask you, play what the others play, or leave it alone.
+- **Settings › Displays** is always in the sidebar. With one display, it shows what Span across
+  does when you connect another.
+
+### Fixed
+- The setup guide no longer says no screensaver is chosen when an Aerial is set as the screensaver.
+
 ## 1.7.0 — Middle-Aged Engineering
 
 ![Middle-Aged Engineering, assembled](https://dotstudio.davidlam.online/media/whatsnew/1.7.0.webp)
