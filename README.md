@@ -6,7 +6,7 @@
 
 <p align="center">
   Living screensavers and wallpaper for your Mac: generative scenes, real clocks,<br>
-  live skies, and the song you're playing on top.<br>
+  live skies, the song you're playing on top, and one picture across every display.<br>
   <a href="https://dotstudio.davidlam.online"><b>dotstudio.davidlam.online</b></a> ·
   <a href="https://github.com/dw2lam/DotStudio/releases/latest/download/DotStudio.dmg">Download</a>
 </p>
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/app.png" width="860" alt="The DotStudio gallery: Screensaver and Wallpaper cards joined by the SYNC key above a grid of scenes">
+  <img src="docs/app.png" width="860" alt="The DotStudio gallery in the Middle-Aged Engineering look: Screensaver and Wallpaper cards joined by the sync key above a grid of scenes">
 </p>
 
 Pick from the gallery or build your own in a live editor. DotStudio installs one screensaver,
@@ -28,22 +28,31 @@ the app. Native, local, free.
 
 ## Features
 
+- **Span across displays.** *New in 1.7.1.* One wallpaper or screensaver stretched across all your
+  screens, sized to their real physical size so the picture lines up from one to the next. Or play
+  the same style on each, or a different one on each. Each display keeps its own settings by name,
+  and DotStudio remembers every desk setup you plug into. [More below](#multiple-displays).
+- **Middle-Aged Engineering.** The look since 1.7: aluminium dials, keys that press down and
+  panels set out like a small piece of hardware, in Light, Dark or Auto. Classic is one click away.
 - **Scenes and Looks.** Scenes paint themselves — Liquid Chrome, Topography, Zen Garden, a 3D
   solar system, a black hole. Looks restyle your own photos and video (or the built-in
   public-domain slideshow): film, riso, cyanotype, dithers, ASCII, CRT.
-- **Clocks.** StandBy, Minimal and Chronometer are new in 1.4.2, alongside Flip Clock,
-  Word Clock and Window Light.
+- **Clocks.** StandBy, Minimal, Chronometer, Flip Clock, Word Clock and Window Light.
 - **Bounce.** A logo drifts corner to corner, changing colour on every bounce, and every couple
   of minutes lands exactly in a corner. Use the DotStudio mark, a word, or your own logo.
 - **Meadow and Bloom.** Rolling wildflower hills and tall grass that follow your sky and weather,
   and a single flower set in tiny letters or LED dots at 24 fps.
 - **Live skies.** Golden Hour can follow the real sun and moon; the sea scenes follow your local
   weather — cloud, rain, storms, fog and snow.
-- **What's playing.** Spotify or Apple Music over any screensaver — in a corner, or full screen
-  in Album, Stage or Cover layouts over the album's living art.
+- **What's playing.** Spotify or Apple Music over any screensaver or the live wallpaper: Compact,
+  in any corner, edge or the centre, or Full Screen in Album, Stage or Cover layouts over the
+  album's living art.
 - **Live wallpaper with SYNC.** Any style behind your windows, or press SYNC and the desktop plays
   the screensaver's scene in step, so the screensaver starts right where your desktop was.
 - **Playlist and Night.** One style, a rotation, and another look after your real sunset.
+- **Adjust.** Brightness, contrast, saturation, exposure, warmth and more for any style.
+- **Ask Claude** *(beta)*. Connect DotStudio to Claude over MCP and ask for a style, or for a
+  setting changed, in plain words.
 - **In the menu bar.** Music, wallpaper and styles without opening a window.
 - **Instant start.** The screensaver is up the moment your Mac goes idle.
 - **Efficient.** Every scene draws with its own GPU pipeline; the wallpaper pauses when windows
@@ -69,17 +78,18 @@ Every frame here is rendered by the app.
 
 | | |
 |:--:|:--:|
-| <img src="docs/gallery/music-album.jpg" alt="Full Screen music, Album layout"><br>**Full Screen** · Album | <img src="docs/gallery/music-corner.jpg" alt="A now-playing card in the corner of Topography"><br>**Corner** · over Topography |
+| <img src="docs/gallery/music-album.jpg" alt="Full Screen music, Album layout"><br>**Full Screen** · Album | <img src="docs/gallery/music-corner.jpg" alt="A compact now-playing card in the corner of Topography"><br>**Compact** · over Topography |
 
 <sub>Demo track and artwork.</sub>
 
 ### The editor
 
-Double-click any tile. A big live preview beside every dial — angle, speed, colour, frame rate.
-Stack effects on top of a scene, or start from nothing with **Create Your Own**.
+Double-click any tile, or press **customize**. A big live preview beside a rotary dial for every
+setting: drag, scroll or use the arrow keys, double-click to reset. Stack effects on top of a
+scene, tune it with **Adjust**, or start from nothing with **Create Your Own**.
 
 <p align="center">
-  <img src="docs/editor.png" width="860" alt="The DotStudio editor: a live Black Hole preview beside its scene and Bloom layers">
+  <img src="docs/editor.png" width="860" alt="The DotStudio editor: a live Black Hole preview beside dials for its scene and Bloom layers">
 </p>
 
 ## Install
@@ -129,12 +139,38 @@ desktop plays the screensaver's scene in step. It plays while DotStudio is runni
 window keeps it in the menu bar) and costs nothing while it can't be seen: it pauses when
 windows cover the desktop, the screen locks or sleeps, or the screensaver starts.
 
-- **On battery** (**Settings › Live Wallpaper › On Battery**): **Efficient**, the default, plays
+- **On battery** (**Settings › Power Saving**): **Efficient**, the default, plays
   at 20 fps and a lower resolution; **Full** plays as when plugged in (up to 30 fps); **Still**
   holds a frame.
 - **Low Power Mode**, or a Mac running hot, holds a still frame and the Wallpaper card says so
   ("Still — Low Power Mode"). It moves again when Low Power Mode is off. Clocks still turn over
   every minute.
+
+### Multiple displays
+
+<p align="center">
+  <img src="docs/gallery/span.jpg" width="860" alt="Golden Hour spanned across a laptop and a 27-inch monitor: one horizon runs through both screens">
+</p>
+
+**Settings › Displays** *(beta)* shows a map of your displays and one question: **How they play**.
+
+- **Same on each**: every display plays the same style.
+- **Different on each**: every display has its own style, wallpaper, frame rate, quality, music
+  and lock-screen picture.
+- **Span across**: one picture stretched across the displays, as if they were one big screen.
+  DotStudio sizes each part by the display's real size, so a 14" laptop next to a 27" monitor
+  shows the picture at the same scale on both. Drag the displays on the map to match your desk,
+  set the bezel gap, and pick **Fill**, **Fit** or **Stretch**. With music in Full Screen, the
+  album art fills the whole span and the cover sits on the display you choose.
+
+Settings belong to the display, matched by its name, so plugging it back in brings them back.
+DotStudio also remembers each set of displays you use, such as at home or at work, and switches
+when you plug them in. When a display it hasn't seen connects, it can ask you, play what the
+others play, or leave it alone. With one display, the pane shows what Span across does.
+
+<p align="center">
+  <img src="docs/displays.png" width="640" alt="Settings › Displays: a map of two displays, How they play set to Span across, with style, music display, fill and bezel gap">
+</p>
 
 ### Music (Spotify & Apple Music)
 
@@ -142,8 +178,8 @@ While a song plays in Spotify or Apple Music, the screensaver shows it over what
 playing, and optionally on the live wallpaper too. When the music stops, it goes away; a paused
 song stays for 5 minutes (or 1, or 15).
 
-- **Show music**: **Off**, **Corner** (the default; pick the corner and size), or **Full
-  Screen** in an **Album**, **Stage** or **Cover** layout, over the album's living art or over
+- **Show music**: **Off**, **Compact** (the default; any corner, the middle of the top or bottom
+  edge, or the centre, in a size you pick), or **Full Screen** in an **Album**, **Stage** or **Cover** layout, over the album's living art or over
   your screensaver, softly blurred.
 - **Where to change it**: the **Music** key on the Screensaver card, or **Settings › Music**,
   which also has **Also on the live wallpaper**, how long a paused song stays, and the
@@ -226,6 +262,8 @@ Headless tools — nothing is shown on screen, and each one runs against a throw
 | `tools/perf/run.sh renderer\|saver\|wallpaper\|idle` | CPU, allocation, file-system and wake-up costs of the render loops |
 | `tools/startup/run.sh` | Time to first frame, cold and warm |
 | `tools/music-selftest/run.sh` | End-to-end music detection, driven by synthetic player notifications |
+| `tools/displays-selftest/run.sh` | Display matching, desk setups, per-display settings and their migration |
+| `tools/span-selftest/run.sh <dir>` | Spanned pictures cut per display, checked seam by seam against one big render |
 | `tools/icon/build.sh <dir>` | Regenerates the app icon from the renderer |
 | `DOTSTUDIO_UI_SHOTS=<dir>` on the app binary | Off-screen renders of every app screen (`DOTSTUDIO_UI_ONLY`, `_SIZES`, `_APPEARANCE`; see `App/Shots.swift`) |
 
