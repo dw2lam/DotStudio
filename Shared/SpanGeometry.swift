@@ -491,6 +491,42 @@ enum SpanGeometry {
         }
     }
 
+    /// The corner of its own display a card anchored at `anchor` sits in (nearest of the seven).
+    static func corner(for anchor: CGPoint) -> MusicSpec.Corner {
+        let col = anchor.x < 0.25 ? -1 : anchor.x > 0.75 ? 1 : 0
+        let row = anchor.y < 0.25 ? -1 : anchor.y > 0.75 ? 1 : 0
+        switch (row, col) {
+        case (-1, -1): return .topLeft
+        case (-1, 0): return .topCenter
+        case (-1, 1): return .topRight
+        case (1, -1): return .bottomLeft
+        case (1, 0): return .bottomCenter
+        case (1, 1): return .bottomRight
+        default: return .center
+        }
+    }
+
+    /// Music's presentation on one member of a span: the backdrop spans (every member draws its
+    /// part of it — the renderer's falloff centres it on the music display); the foreground shows
+    /// on one display only — Full Screen's on the music display, Compact's on the member
+    /// `cardPlacement` picks, in the matching corner of that display.
+    static func presentation(_ p: MusicPresentation, member key: String, layout: SpanLayout) -> MusicPresentation {
+        var out = p
+        switch p.overlay {
+        case .hidden:
+            break
+        case .full:
+            if !layout.showsMusicForeground(key) { out.overlay = .hidden }
+        case .card(let c):
+            if let place = cardPlacement(c, layout: layout), place.key == key {
+                out.overlay = .card(corner(for: place.anchor))
+            } else {
+                out.overlay = .hidden
+            }
+        }
+        return out
+    }
+
     /// The music display's artwork-rect, as a share of the picture: MusicGeometry's rect for
     /// that display alone (`local`, shares of the display), placed on its slice.
     static func pictureRect(local: CGRect, in slice: CGRect) -> CGRect {

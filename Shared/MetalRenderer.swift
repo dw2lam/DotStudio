@@ -1391,7 +1391,8 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         var pongA = pingA, pongB = pingB
         var apron = SpanFrame.Rect(x: 0, y: 0, w: Int(size.width), h: Int(size.height))
         if let fs {
-            apron = fs.apron(margin: passCount - firstPass > 1 ? MetalRenderer.spanApron(fs, size: size) : 0)
+            apron = fs.apron(margin: passCount - firstPass > 1
+                ? MetalRenderer.spanApron(fs, size: size, effects: effects, firstPass: firstPass) : 0)
             if passCount - firstPass > 1, let t = ensureApron(apron, like: pingA) { pongA = t.0; pongB = t.1 }
             else { apron = fs.apron(margin: 0) }
         }
@@ -1843,12 +1844,40 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     }
 
     /// How far a span's intermediate passes draw past the display's edges (pixels each side):
-    /// what a post effect's neighbourhood taps (blur, pixel cells, halftone screens, edge
-    /// detection) reach, so the seam's pixels see the same neighbours as in the whole picture.
-    /// 6 % of the display's height (≥ 48 px, ≤ 384): the overdraw is ~15 % on a 16:9 display, on
-    /// the passes before the last only (a scene alone draws straight into the drawable).
-    static func spanApron(_ f: SpanFrame, size: CGSize) -> Int {
-        min(max(Int((Double(size.height) * 0.06).rounded(.up)), 48), 384)
+    /// what the post effects' neighbourhood taps reach, so the pixels at the seam see the same
+    /// neighbours as in the whole picture. Each pass that reads the one before it adds its reach
+    /// (`spanReach`); the floor is 6 % of the display's height (≥ 48 px) — blurs, pixel cells,
+    /// halftone screens, edge detection all sit well inside it — and the apron is capped at a
+    /// quarter of the display (beyond that the style spans approximately: spanSupport). The
+    /// overdraw is on the passes before the last only (a scene alone draws straight into the
+    /// drawable): ~7 % more pixels for the right half of a two-display span at the floor.
+    static func spanApron(_ f: SpanFrame, size: CGSize, effects: [EffectInstance], firstPass: Int) -> Int {
+        let floorPx = max((Double(size.height) * 0.06).rounded(.up), 48)
+        var sum = 0.0
+        // Pass i (1-based over effects) reads pass i − 1's texture; the first reading pass is the
+        // one after the scene or the source.
+        for (k, inst) in effects.enumerated() where k + 1 > max(firstPass, 1) || (firstPass == 0 && k >= 0) {
+            if k == 0 && firstPass == 1 { continue }              // (the scene itself reads nothing)
+            sum += spanReach(inst, res: f.res) ?? 0
+        }
+        let cap = Double(max(size.width, size.height)) * 0.25
+        return Int(min(max(floorPx, sum.rounded(.up)), max(cap, floorPx)))
+    }
+
+    /// How far (picture pixels) a post effect's taps reach from the pixel they draw, beyond the
+    /// floor `spanApron` always covers; nil = anywhere in the picture (mirror, kaleidoscope, fisheye,
+    /// swirl: they remap the whole frame, so a display's part needs the others' — approximate).
+    static func spanReach(_ inst: EffectInstance, res: simd_float2) -> Double? {
+        let w = Double(res.x), long = Double(max(res.x, res.y))
+        switch inst.kind {
+        case .kaleidoscope, .mirror, .fisheye, .swirl: return nil
+        case .glitchBlocks: return Double(inst.g("amount")) * 0.17 * w + 2      // rows shift ≤ 15 %, splits 2 %
+        case .chromaticShift: return Double(inst.g("amount")) / 100 * long + 2
+        case .bloom: return Double(inst.g("rad")) * 2 + 2
+        case .pixelSort: return min(Double(inst.g("len")), 64) + 2
+        case .ripple: return Double(inst.g("amp")) * 0.01 * long + 2
+        default: return 0
+        }
     }
 
     private func ensureApron(_ r: SpanFrame.Rect, like t: MTLTexture) -> (MTLTexture, MTLTexture)? {
@@ -1904,6 +1933,10 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         }
         if on.contains(where: { $0.kind == .dither && Int(saturating: $0.params["algo"] ?? 1, .toNearestOrAwayFromZero) >= 4 }) {
             return .approximate("error-diffusion dither spreads its error across the whole frame: each display diffuses its own part")
+        }
+        if on.contains(where: { $0.kind != on.first?.kind || !(p.isScene) }),
+           on.contains(where: { spanReach($0, res: simd_float2(1, 1)) == nil }) {
+            return .approximate("a mirror / kaleidoscope / fisheye / swirl remaps the whole picture: each display warps its own part (and an apron)")
         }
         return .exact
     }

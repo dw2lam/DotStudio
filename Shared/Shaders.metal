@@ -17,6 +17,8 @@ struct VOut {
 // The picture's uv of a fragment, from its pixel position: exact, so a slice is the same pixels as
 // cutting the whole picture (hashes of px agree). Only the span copies of the entry points use any
 // of this (SpanEntries.metal), so the single-display functions compile exactly as they always did.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"   // (used by SpanEntries.metal's copies only)
 static inline float2 fx_spanUV(float4 pos, constant FXSpan& s) {
     return (pos.xy + s.frame.xy) / s.frame.zw;
 }
@@ -43,6 +45,7 @@ static inline float fx_musicFalloff(float2 puv, float2 res, float4 music) {
     float e = max(d - 0.75, 0.0);
     return exp(-e * e * 0.45);
 }
+#pragma clang diagnostic pop
 
 // Fullscreen triangle from a single draw of 3 vertices.
 // Other units re-include this file for its helpers and scene code, with its entry points compiled

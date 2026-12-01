@@ -4,6 +4,8 @@
 //  The host makes one view per display. Each finds its display (window → screen →
 //  NSScreenNumber → the display's UUID, DisplayIdentity) and plays that display's own style
 //  when it has one (Library.displayStyles), else the lineup every display shares.
+//  When the display is in a span group of the connected setup (Library.displaySetups, #5) whose
+//  screensaver spans, it draws its part of one picture across the group instead (resolveSpan).
 
 import ScreenSaver
 import MetalKit
@@ -63,6 +65,10 @@ final class DotSaverView: ScreenSaverView {
     private var builtAt: CFTimeInterval = 0
     private static let firstLoadWait: CFTimeInterval = 0.5
     private var fadedIn = false                // the Metal view has started fading in (fadeInIfDrawn)
+    /// Spanning (#5): this display is in a span group of the connected setup with its screensaver
+    /// spanned — the layout (every member's part). nil = per display.
+    private var spanLayout: SpanLayout?
+    private var spanKey: String?
 
     /// Every live instance in this host process. The host leaks instances (see
     /// teardownMetalStack), so each new activation sweeps the previous ones.
@@ -246,6 +252,8 @@ final class DotSaverView: ScreenSaverView {
             FXPipelines.purge()
         }
         shownPreset = nil
+        spanLayout = nil
+        spanKey = nil
         activeID = nil
         lastModified = nil
         displayNumber = nil
@@ -301,12 +309,25 @@ final class DotSaverView: ScreenSaverView {
         signalFeed.poll()
         let now = Date()
         let live = signalFeed.state
-        let target = Playback.effectivePreset(in: lib, now: now, display: displayKey, live: live)
-        let ruleID = lib.pinnedPreset(display: displayKey) == nil ? lib.activeRule(live: live, now: now)?.rule.id : nil
+        // A span group of the connected displays that spans the screensaver: this view draws its
+        // display's part of one picture (every member's saver solves the same layout from the same
+        // library.json and screens), on the wall clock so the parts agree.
+        let span = resolveSpan(lib)
+        var target = Playback.effectivePreset(in: lib, now: now, display: displayKey, live: live)
+        if let span {
+            target = span.style.flatMap { id in lib.presets.first { $0.id == id } }
+                ?? Playback.effectivePreset(in: lib, now: now, display: nil, live: live)
+            renderer?.timeBase = .wallClock
+        }
+        if renderer?.span != span?.slice { renderer?.span = span?.slice }
+        let spanMoved = span?.layout != spanLayout
+        spanLayout = span?.layout
+        let ownStyle = span == nil && lib.pinnedPreset(display: displayKey) != nil
+        let ruleID = ownStyle ? nil : lib.activeRule(live: live, now: now)?.rule.id
         let ruleMoved = ruleID != shownRuleID
         shownRuleID = ruleID
         // A different display (its own style, or back to the shared one) cuts; same style, nothing.
-        let changed = force || target.id != activeID || mod != lastModified
+        let changed = force || target.id != activeID || mod != lastModified || spanMoved
         if force { store.debug("reload active=\(target.name) effects=\(target.effects.count) sourceKind=\(lib.source.kind.rawValue)") }
         if changed {
             // Crossfade on rotation/schedule switches; hard cut on first load and edits.
@@ -337,6 +358,30 @@ final class DotSaverView: ScreenSaverView {
         }
     }
 
+    // MARK: Spanning (#5)
+
+    /// This display's span, if the connected setup has one that includes it and spans the
+    /// screensaver: the solved layout (SpanGeometry, from NSScreen + CGDisplayScreenSize — all the
+    /// sandbox can see, and all it needs), this display's slice and the group's style. A member
+    /// unplugged spans what's left; one display left plays per display.
+    private func resolveSpan(_ lib: Library) -> (layout: SpanLayout, slice: SpanSlice, style: UUID?)? {
+        guard !isPreview, let key = displayKey, let setups = lib.displaySetups, !setups.isEmpty else { return nil }
+        let displays = SpanDisplay.current()
+        let connected = displays.map(\.key)
+        guard let setup = lib.displaySetup(for: connected), let group = setup.span(containing: key),
+              group.screensaver, let layout = SpanGeometry.solve(group, displays: displays),
+              let slice = layout.slice(for: key) else {
+            if spanKey != nil { store.debug("[\(logID)] span off: per display") }
+            spanKey = nil
+            return nil
+        }
+        if spanKey != group.id.uuidString {
+            spanKey = group.id.uuidString
+            store.debug("[\(logID)] spanning \(layout.members.count) displays: this one \(slice.rect), music on \(layout.musicKey ?? "-")")
+        }
+        return (layout, slice, group.style)
+    }
+
     // MARK: Rotation
 
     /// Which preset belongs on screen right now (see Shared/Playback.swift, which the
@@ -359,7 +404,9 @@ final class DotSaverView: ScreenSaverView {
     /// renderer's Full Screen backdrop (which eases in and out on its own).
     private func updateMusic(animated: Bool) {
         guard let ov = musicOverlay?.overlay, let feed = musicFeed else { return }
-        let p = MusicPresentation.resolve(settings: musicSettings, music: feed.snapshot, preset: shownPreset)
+        var p = MusicPresentation.resolve(settings: musicSettings, music: feed.snapshot, preset: shownPreset)
+        // On a span the backdrop spans; the foreground shows on one display only.
+        if let l = spanLayout, let key = displayKey { p = SpanGeometry.presentation(p, member: key, layout: l) }
         renderer?.setMusicBackdrop(p.backdrop, animated: animated)
         ov.update(mode: p.overlay, music: feed.snapshot, settings: musicSettings, animated: animated)
     }
