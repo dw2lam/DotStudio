@@ -19,7 +19,6 @@ import AppKit
 import Combine
 import SwiftUI
 
-@MainActor
 final class DisplaySetupCenter: ObservableObject {
     static let shared = DisplaySetupCenter()
 
@@ -73,6 +72,9 @@ final class DisplaySetupCenter: ObservableObject {
     private var connected: [DisplaySetups.Connected] {
         DisplayRoster.shared.displays.map { DisplaySetups.Connected($0.key, $0.name) }
     }
+
+    /// The library, for Settings' sidebar (whether the Displays pane shows).
+    var libraryForPane: Library? { model?.library }
 
     /// The setup for the connected displays now (nil before the first sync, or without displays).
     var current: DisplaySetup? {
@@ -207,7 +209,7 @@ final class DisplaySetupCenter: ObservableObject {
         model.save()
         switch a {
         case .setUp:
-            SetupGuidePanel.shared.show(model: model, on: display.key)
+            MainActor.assumeIsolated { SetupGuidePanel.shared.show(model: model, on: display.key) }
         case .sameAsOthers:
             if current?.custom[display.key] != nil || current?.span(containing: display.key) != nil {
                 edit { $0.setState(display.key, .default) }
@@ -265,7 +267,7 @@ final class DisplaySetupCenter: ObservableObject {
 
     /// From the wallpaper store (read-only): per connected display UUID; a "#2" key shares its
     /// twin's answer (macOS can't tell identical monitors apart either).
-    nonisolated static func readChosen(keys: [String]) -> [String: Bool]? {
+    static func readChosen(keys: [String]) -> [String: Bool]? {
         guard let data = try? Data(contentsOf: WallpaperStoreReader.indexURL) else { return nil }
         let displays = Installer.connectedDisplays()
         guard !displays.isEmpty, let r = WallpaperStoreReader.resolve(indexData: data, displays: displays),

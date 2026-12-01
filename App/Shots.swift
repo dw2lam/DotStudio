@@ -105,6 +105,7 @@ enum UIShots {
         // display hosts, `update` only records the choice. The gallery's wallpaper state
         // runs on an in-memory slot, so "Set as Wallpaper" can never open a desktop window.
         WallpaperController.shared.attach(model: model)
+        DisplaySetupCenter.shared.attach(model: model)
         WallpaperSlot.shared.connect(.memory(initial: nil))
         DemoHooks.stillPreviews = true
 
@@ -434,6 +435,65 @@ enum UIShots {
                 ChoiceColumn(choices: DisplayChoices.screensaver(id, model: st.model, displays: DisplayRoster.shared.displays))
             })
         }))
+
+        // Settings › Displays (issue #7; DisplaysSettings*.swift): three displays — the first real
+        // one plus a made-up LG and DELL — in Same and in Customise (the LG with its own styles,
+        // music and quality; the DELL with the wallpaper off; a remembered projector unplugged;
+        // a second saved setup), with a span group; at the normal and the smallest sheet size.
+        // Then the new-display card, "Switched to …", "Not set on …" and the menu-bar items.
+        let lgD = DisplayRoster.demoDisplay, dell = DisplayRoster.demoDisplay2
+        let displaysSame: (Stage) -> Void = { st in
+            DisplayRoster.shared.setDemoThree()
+            DisplaySetupCenter.shared.sync(reason: "shots")
+            WallpaperController.shared.update { $0.enabled = true; $0.presetID = st.wallpaper }
+            st.model.settingsPane = .displays
+        }
+        let displaysCustom: (Stage) -> Void = { st in
+            displaysSame(st)
+            let c = DisplaySetupCenter.shared
+            c.setOverride(lgD.key) { $0.screensaverStyle = st.night; $0.wallpaperStyle = st.scene; $0.music = .off; $0.quality = "efficient" }
+            c.setOverride(dell.key) { $0.wallpaperOn = false }
+            var office = DisplaySetup(displays: ["DEMO-PROJECTOR"], names: ["DEMO-PROJECTOR": "Epson Projector"], mode: .custom)
+            office.custom["DEMO-PROJECTOR"] = DisplayOverrides(frameRateLimit: 30, lockPicture: false)
+            office.name = "Meeting room"
+            office.seen = Date().timeIntervalSince1970 - 86400
+            st.model.library.displaySetups = (st.model.library.displaySetups ?? []) + [office]
+        }
+        let displaysSpan: (Stage) -> Void = { st in
+            displaysSame(st)
+            DisplaySetupCenter.shared.edit { $0.span([lgD.key, dell.key], style: st.scene) }
+            DisplaySetupCenter.shared.setOverride(DisplayRoster.shared.displays[0].key) { $0.music = .fullScreen }
+        }
+        for (tag, prep) in [("same", displaysSame), ("custom", displaysCustom), ("span", displaysSpan)] {
+            s.append(Screen(name: "displays-settings-\(tag)", frame: .fit(width: 860, minHeight: 640), prepare: prep,
+                            view: { _ in AnyView(SettingsView().frame(width: 860, height: tag == "same" ? 640 : 1300)) }))
+            s.append(Screen(name: "displays-settings-small-\(tag)", frame: .fit(width: 760, minHeight: 540), prepare: prep,
+                            view: { _ in AnyView(SettingsView().frame(width: 760, height: 540)) }))
+        }
+        let newDisplay: (Stage) -> Void = { st in
+            DisplayRoster.shared.setDemoThree()
+            DisplaySetupCenter.shared.sync(reason: "shots")
+            st.model.library.updateDisplayPrefs { $0.pending[dell.key] = dell.name }
+            DisplaySetupCenter.shared.setDemo(chosen: [lgD.key: true, dell.key: false])
+        }
+        s.append(Screen(name: "displays-new-card", frame: .window, prepare: newDisplay, view: main))
+        s.append(Screen(name: "displays-new-menu", frame: .fit(width: 380), prepare: newDisplay,
+                        view: { _ in AnyView(MenuPreview { DotStudioMenu() }) }))
+        // Identify Displays: what each display shows (its windows are built here, never ordered in:
+        // OffscreenCapture) — one per real screen; the PNG is the badge itself.
+        s.append(Screen(name: "displays-identify", frame: .fixed(CGSize(width: 360, height: 260)), prepare: { _ in
+            DisplaySetupCenter.shared.identify(seconds: 0.5)
+            FileHandle.standardOutput.write(Data("identify windows: \(DisplaySetupCenter.shared.identifyCount) for \(NSScreen.screens.count) screen(s)\n".utf8))
+        }, view: { _ in AnyView(IdentifyBadge(number: 2, name: "LG HDR 4K").frame(width: 360, height: 260)) }))
+        s.append(Screen(name: "displays-switched", frame: .window, prepare: { st in
+            DisplayRoster.shared.setDemoThree()
+            DisplaySetupCenter.shared.setDemo(switchNote: "Switched to Home desk")
+        }, view: main))
+        s.append(Screen(name: "displays-notset", frame: .window, prepare: { st in
+            DisplayRoster.shared.setDemoThree()
+            DisplaySetupCenter.shared.sync(reason: "shots")
+            DisplaySetupCenter.shared.setDemo(chosen: [lgD.key: true, dell.key: false])
+        }, view: main))
 
         // Editor (preview + destination bar + inspector with every effect expanded)
         s.append(Screen(name: "editor-scene", frame: .window, prepare: { st in
@@ -1099,6 +1159,7 @@ enum UIShots {
             SyncMorphHook.progress = nil
             setup(.ready)
             DisplayRoster.shared.setDemo(false)
+            DisplaySetupCenter.shared.resetForDemo()
             WallpaperSlot.shared.clearPins()
             WallpaperSlot.shared.stop()
             WallpaperController.shared.update { $0.enabled = false; $0.followsScreensaver = false; $0.displayStyles = [:] }

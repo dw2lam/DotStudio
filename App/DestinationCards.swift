@@ -635,6 +635,7 @@ struct ScreensaverCard: View {
                     .padding(.top, layout.itemGap)
                     .transition(.reveal(reduceMotion: reduceMotion, edge: .bottom))
             }
+            DisplaysBanner()                 // a new display, a setup restored, "Not set on …" (DisplaysSettingsConnect.swift)
             LoginNudgeBanner(kind: .music)   // once, after turning the music display on (SetupGuide.swift)
         }
         .motion(Motion.smooth, value: lineup)

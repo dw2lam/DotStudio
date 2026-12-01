@@ -25,6 +25,7 @@ struct DotStudioMenu: View {
     var body: some View {
         let _ = Perf.body("DotStudioMenu")
         MenuBarMusicSlot()      // the track + Play/Pause, Previous, Next while a song shows (MusicSlots.swift)
+        DisplaysMenuItems()     // a new display's card / "Switched to <setup>" (DisplaysSettingsConnect.swift)
         ScreensaverMenu()
         Divider()
         WallpaperMenu()

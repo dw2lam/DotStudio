@@ -8,7 +8,7 @@ import ServiceManagement
 
 /// The Settings window's panes, in sidebar order — grouped like System Settings.
 enum SettingsPane: String, CaseIterable, Identifiable {
-    case general, screensaver, wallpaper, power, music, liveData, ai, updates
+    case general, screensaver, wallpaper, displays, power, music, liveData, ai, updates
     var id: String { rawValue }
 
     var title: String {
@@ -16,6 +16,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .general: return "General"
         case .screensaver: return "Screensaver"
         case .wallpaper: return "Live Wallpaper"
+        case .displays: return "Displays"
         case .power: return "Power Saving"
         case .music: return "Music"
         case .liveData: return "Weather & Signals"
@@ -29,6 +30,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .general: return "gearshape.fill"
         case .screensaver: return "sparkles.tv.fill"
         case .wallpaper: return "photo.on.rectangle.angled"
+        case .displays: return "display.2"
         case .power: return "bolt.fill"
         case .music: return "music.note"
         case .liveData: return "cloud.sun.fill"
@@ -49,7 +51,10 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         }
         var panes: [SettingsPane] {
             switch self {
-            case .dotstudio: return [.general, .screensaver, .wallpaper, .power]
+            case .dotstudio:
+                // Displays: with more than one display, or while any display has settings of
+                // its own (DisplaysSettingsView.swift).
+                return [.general, .screensaver, .wallpaper] + (SettingsPane.showsDisplays ? [.displays] : []) + [.power]
             case .extras: return [.music, .liveData, .ai]
             case .app: return [.updates]
             }
@@ -61,11 +66,25 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .general: return .gray
         case .screensaver: return .indigo
         case .wallpaper: return .teal
+        case .displays: return .cyan
         case .power: return .green
         case .music: return .pink
         case .liveData: return .orange
         case .ai: return .purple
         case .updates: return .blue
+        }
+    }
+}
+
+extension SettingsPane {
+    /// Settings › Displays is in the sidebar: more than one display connected, or a display with
+    /// settings of its own in some setup (unplugged, clamshell, mirrored) — so it can be undone.
+    static var showsDisplays: Bool {
+        if DisplayRoster.shared.isMulti { return true }
+        return MainActor.assumeIsolated {
+            (DisplaySetupCenter.shared.libraryForPane?.displaySetups ?? []).contains { s in
+                (s.mode == .custom && !s.custom.isEmpty) || !s.spans.isEmpty
+            }
         }
     }
 }
@@ -171,6 +190,7 @@ struct SettingsView: View {
                 performanceSection
                 transitionsSection
             case .wallpaper: WallpaperSettingsSection(part: .wallpaper)
+            case .displays: DisplaysSettingsSection()   // DisplaysSettingsView.swift
             case .power: WallpaperSettingsSection(part: .power)
             case .music: MusicSettingsSlot()        // MusicSlots.swift
             case .liveData:

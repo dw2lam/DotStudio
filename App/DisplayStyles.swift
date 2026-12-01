@@ -74,6 +74,17 @@ final class DisplayRoster: ObservableObject {
         refresh()
     }
 
+    /// A third made-up display (Settings › Displays shots).
+    static let demoDisplay2 = DisplayInfo(key: "DEMO-DISPLAY-DELL-U2720Q", name: "DELL U2720Q", isBuiltIn: false,
+                                          shortName: "DELL")
+
+    /// Shots: the first real display plus the made-up LG and DELL (three, on any Mac).
+    func setDemoThree() {
+        demoExtra = [Self.demoDisplay, Self.demoDisplay2]
+        demoSingle = true
+        refresh()
+    }
+
     /// Shots: just one display connected (the first real one).
     func setDemoSingle() {
         demoExtra = []
