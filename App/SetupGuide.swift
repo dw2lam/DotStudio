@@ -301,11 +301,15 @@ final class SetupGuidePanel: NSObject, NSWindowDelegate {
 
     func attach(model: AppModel) { self.model = model }
 
-    func show(model: AppModel? = nil) {
+    /// - display: a display key (a new display's "Set Up", Settings › Displays): the panel opens
+    ///   on that display, where System Settings will open beside it.
+    func show(model: AppModel? = nil, on display: String? = nil) {
         guard !OffscreenCapture.isActive else { return }
         if let model { self.model = model }
         guard let model = self.model else { return }
+        let target = display.flatMap { key in NSScreen.screens.first { DisplayIdentity.key($0) == key } }
         if let panel {
+            if let target { move(panel, to: target) }
             panel.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
@@ -341,6 +345,7 @@ final class SetupGuidePanel: NSObject, NSWindowDelegate {
         if let vf = (p.screen ?? NSScreen.main)?.visibleFrame {
             p.setFrame(clamped(p.frame, in: vf, minimum: minimumFrameSize(p)), display: false)
         }
+        if let target { move(p, to: target) }
         panel = p
         let coach = SetupCoach.shared
         coach.log = { [weak model] in model?.store.debug("coach", $0) }
@@ -357,6 +362,14 @@ final class SetupGuidePanel: NSObject, NSWindowDelegate {
     }
 
     private var docked = false
+
+    /// Centre the panel on another display (clamped to its visible area).
+    private func move(_ p: NSPanel, to screen: NSScreen) {
+        let vf = screen.visibleFrame
+        var f = p.frame
+        f.origin = CGPoint(x: vf.midX - f.width / 2, y: vf.midY - f.height / 2)
+        p.setFrame(clamped(f, in: vf, minimum: minimumFrameSize(p)), display: false)
+    }
 
     /// Console: the title bar in the panel colour, so it reads as one surface with the content
     /// (Classic: the stock title bar and window colour).

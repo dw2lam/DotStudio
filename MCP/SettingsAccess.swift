@@ -76,6 +76,7 @@ enum SettingsExecutor {
                     live: [String: JSONValue], appActions: Bool = false) -> BridgeResponse {
         var state = AppSettings.State(library: lib, wallpaper: (try? JSON.decode([String: JSONValue].self, from: wall)) ?? [:],
                                       prefs: prefs, ai: ai, store: store.baseDir)
+        state.displays = Displays.connected()   // per-display settings belong to their setup
         switch req.op {
         case .getSettings:
             var values = AppSettings.read(state)

@@ -384,7 +384,7 @@ final class AppModel: ObservableObject {
     static func migrateOnly() -> Never {
         let store = SharedStore(role: .app)
         var out = "store: \(store.baseDir.path)\n"
-        let result: Library
+        var result: Library
         switch store.loadLibrary() {
         case .loaded(let before):
             let (migrated, retirement) = migrateReporting(
@@ -420,6 +420,22 @@ final class AppModel: ObservableObject {
             FileHandle.standardOutput.write(Data(out.utf8))
             exit(1)
         }
+        // Display setups (issue #7): the first run turns today's per-display pins into the first
+        // setup's overrides, for the displays connected now (the pins stay, for older builds).
+        let wallURL = store.baseDir.appendingPathComponent("wallpaper.json")
+        var wall = WallpaperSettings.load(from: wallURL)
+        let pinsBefore = (result.displayStyles ?? [:]).count, wallPinsBefore = wall.displayStyles.count
+        let conn = DisplayRoster.read(NSScreen.screens).map { DisplaySetups.Connected($0.key, $0.name) }
+        let wallBefore = wall.displayStyles
+        let r = DisplaySetups.sync(&result, wallpaperPins: &wall.displayStyles, connected: conn)
+        if wall.displayStyles != wallBefore, FileManager.default.fileExists(atPath: wallURL.path) { wall.save(to: wallURL) }
+        out += "displays: \(conn.count) connected; setups \(result.displaySetups?.count ?? 0)"
+            + (r.migrated ? " (migrated)" : r.created ? " (new)" : "") + "\n"
+        for s in result.displaySetups ?? [] {
+            out += "  setup “\(s.title)”: \(s.mode.rawValue), \(s.displays.count) display(s), \(s.custom.count) customised"
+                + s.custom.map { k, o in " [\(s.names[k] ?? k): \(o.count) override(s)]" }.joined() + "\n"
+        }
+        out += "pins kept: screensaver \(pinsBefore) → \((result.displayStyles ?? [:]).count), wallpaper \(wallPinsBefore) → \(wall.displayStyles.count)\n"
         out += "styles (\(result.presets.count)): \(result.presets.map { ($0.isScene ? "S:" : "L:") + $0.name }.joined(separator: " | "))\n"
         out += store.save(result) ? "saved\n" : "SAVE FAILED: \(store.lastSaveError ?? "?")\n"
         FileHandle.standardOutput.write(Data(out.utf8))

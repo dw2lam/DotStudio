@@ -16,6 +16,9 @@
 //  Displays: each display can play a style of its own (WallpaperSettings.displayStyles, or —
 //  following the screensaver — the screensaver's style for that display; WallpaperPick). Pacing,
 //  resolution, music and the lock-screen picture are worked out per display from its style.
+//  With Settings › Displays › Customise each display (Shared/DisplaySetup.swift) a display can
+//  also have the wallpaper off, its own frame rate limit, quality, music and lock-screen picture
+//  (displayOverrides); "Same on every display" is exactly the shared settings.
 //
 //  Threads: this controller, the windows and the policy live on the main thread. All
 //  per-frame work — display links, uniforms, encoding, drawables, media decode and
@@ -57,6 +60,45 @@ final class WallpaperController: ObservableObject {
     private func preset(for h: WallpaperHost, now: Date = Date()) -> Preset? {
         guard let lib = model?.library else { return nil }
         return WallpaperPick.preset(display: h.key, settings, lib, now: now, live: SignalService.shared.live)
+    }
+
+    /// One display's own settings in the current setup (Settings › Displays): empty in "Same on
+    /// every display", for a display without overrides, and before a setup exists.
+    func displayOverrides(_ key: String?) -> DisplayOverrides {
+        guard let key, let lib = model?.library, lib.displaySetups?.isEmpty == false else { return DisplayOverrides() }
+        return lib.displaySetup(for: DisplayIdentity.connectedKeys())?.effective(key) ?? DisplayOverrides()
+    }
+
+    /// The wallpaper plays on this display (Settings › Displays can turn it off on one).
+    private func wallpaperOn(_ key: String?) -> Bool { displayOverrides(key).wallpaperOn ?? true }
+
+    /// This display's render quality: its own, else Live Wallpaper › Quality.
+    private func quality(_ key: String?) -> WallpaperSettings.Quality {
+        displayOverrides(key).quality.flatMap(WallpaperSettings.Quality.init) ?? settings.quality
+    }
+
+    /// This display's lock-screen picture: its own switch, else the shared one.
+    private func lockOn(_ key: String?) -> Bool { displayOverrides(key).lockPicture ?? settings.lockScreen }
+
+    /// What the per-display overrides last decided (a library change re-applies only on a change).
+    private struct PerDisplay: Equatable {
+        var off: Set<String> = []
+        var quality: [String: String] = [:]
+        var other: [String: DisplayOverrides] = [:]
+    }
+    private var perDisplay = PerDisplay()
+
+    private func currentPerDisplay() -> PerDisplay {
+        var p = PerDisplay()
+        for key in DisplayIdentity.connectedKeys() {
+            let o = displayOverrides(key)
+            if o.wallpaperOn == false { p.off.insert(key) }
+            if let q = o.quality { p.quality[key] = q }
+            var rest = o
+            rest.screensaverStyle = nil; rest.wallpaperStyle = nil; rest.wallpaperOn = nil; rest.quality = nil
+            if !rest.isEmpty { p.other[key] = rest }
+        }
+        return p
     }
 
     // Music: the shared feed (MusicFeedHub), followed only while something on the desktop
@@ -502,8 +544,11 @@ final class WallpaperController: ObservableObject {
         let loop = makeRenderLoop(store: store)
         let keys = DisplayIdentity.keys(NSScreen.screens)   // identical monitors told apart
         var seen = Set<CGDirectDisplayID>()
+        perDisplay = currentPerDisplay()
         for screen in NSScreen.screens {
             guard let id = screen.displayID else { continue }
+            // Off on this display (Settings › Displays): no window, no work; its own desktop shows.
+            guard wallpaperOn(keys[id]) else { continue }
             seen.insert(id)
             if let h = hosts[id] {
                 h.key = keys[id]   // a reconnect can hand an ID to another display
@@ -519,7 +564,7 @@ final class WallpaperController: ObservableObject {
             let link = h.view.displayLink(target: WallpaperRenderLoop.linkTarget(loop, display: id),
                                           selector: WallpaperRenderLoop.linkSelector)
             loop.addDisplay(id, token: h.token, layer: h.metalLayer, link: link, device: device,
-                            config: h.surfaceConfig(quality: settings.quality, scale: renderScales[id] ?? 1))
+                            config: h.surfaceConfig(quality: quality(h.key), scale: renderScales[id] ?? 1))
         }
         for (id, h) in hosts where !seen.contains(id) {
             loop.removeDisplay(id)
@@ -540,7 +585,7 @@ final class WallpaperController: ObservableObject {
 
     /// Hand a display's current drawable size and refresh rate to the render thread.
     private func configure(_ h: WallpaperHost) {
-        renderLoop?.configure(h.displayID, h.surfaceConfig(quality: settings.quality,
+        renderLoop?.configure(h.displayID, h.surfaceConfig(quality: quality(h.key),
                                                            scale: renderScales[h.displayID] ?? 1))
     }
 
@@ -568,6 +613,22 @@ final class WallpaperController: ObservableObject {
             log("style deleted — stopping")
             stop()
             return
+        }
+        // Settings › Displays: a display turned off or on rebuilds the windows; its quality resizes
+        // its drawable; its lock-screen picture follows.
+        let next = currentPerDisplay()
+        if next != perDisplay, let model {
+            let old = perDisplay
+            perDisplay = next
+            if next.off != old.off {
+                log("displays: wallpaper off on \(next.off.count) display(s)")
+                rebuildHosts(store: model.store)
+                applied = nil
+            } else if next.quality != old.quality {
+                hosts.values.forEach { configure($0) }
+            }
+            reevaluate(forceDraw: true)
+            syncLockPicture("displays", after: 1)
         }
         // Music settings (Show music, corner, backdrop, linger) and the rotation live in the library too.
         renderLoop?.setMusic(musicSnapshot, lingerMinutes: model?.library.musicSettings.linger ?? MusicSpec().linger)
@@ -658,6 +719,7 @@ final class WallpaperController: ObservableObject {
     private var needsMusic: Bool {
         guard settings.enabled, !hosts.isEmpty, let lib = model?.library else { return false }
         return shownPresets.contains(where: \.isMusicScene) || lib.musicSettings.drawsOnWallpaper
+            || hosts.values.contains { displayOverrides($0.key).music.map { $0 != .off } ?? false }
     }
 
     /// The display-link pacing for a style — continuous while the Album Art backdrop (living
@@ -706,15 +768,20 @@ final class WallpaperController: ObservableObject {
     private func updateMusicOverlays(animated: Bool) {
         guard let lib = model?.library else { return }
         let ms = lib.musicSettings
-        func resolve(_ preset: Preset?) -> MusicPresentation {
+        func resolve(_ preset: Preset?, _ ms: MusicSpec) -> MusicPresentation {
             settings.enabled
                 ? MusicPresentation.resolve(settings: ms, music: musicSnapshot, preset: preset, surface: .wallpaper)
                 : .none
         }
         let now = Date()
         var next: [CGDirectDisplayID: MusicPresentation] = [:]
-        for h in hosts.values { next[h.displayID] = resolve(applied?.styles[h.displayID] ?? preset(for: h, now: now)) }
-        let fallback = resolve(applied?.fallback ?? currentPreset).backdrop
+        var specs: [CGDirectDisplayID: MusicSpec] = [:]
+        for h in hosts.values {
+            let spec = musicSpec(ms, display: h.key)
+            specs[h.displayID] = spec
+            next[h.displayID] = resolve(applied?.styles[h.displayID] ?? preset(for: h, now: now), spec)
+        }
+        let fallback = resolve(applied?.fallback ?? currentPreset, ms).backdrop
         let backdrops = next.mapValues(\.backdrop)
         let changed = backdrops != presentations.mapValues(\.backdrop) || fallback != fallbackBackdrop
         presentations = next
@@ -727,8 +794,20 @@ final class WallpaperController: ObservableObject {
             if applied != nil { reevaluate(forceDraw: true) }
         }
         for h in hosts.values {
-            h.setMusic(mode: next[h.displayID]?.overlay ?? .hidden, music: musicSnapshot, settings: ms, animated: animated)
+            h.setMusic(mode: next[h.displayID]?.overlay ?? .hidden, music: musicSnapshot,
+                       settings: specs[h.displayID] ?? ms, animated: animated)
         }
+    }
+
+    /// Music on one display's wallpaper: Settings › Displays' Off / Compact / Full Screen for it
+    /// (on this display's wallpaper whatever "Also on the live wallpaper" says), else the shared
+    /// music settings.
+    private func musicSpec(_ ms: MusicSpec, display key: String?) -> MusicSpec {
+        guard let m = displayOverrides(key).music else { return ms }
+        var spec = ms
+        spec.setDisplay(m)
+        spec.cardOnWallpaper = m != .off
+        return spec
     }
 
     // MARK: Policy
@@ -758,11 +837,17 @@ final class WallpaperController: ObservableObject {
 
     /// Frames per second asked of a display's link (WallpaperBudget.fps: 30, Smooth's display
     /// rate, 30 / 20 on battery; less only if its style itself asks for fewer).
-    private func targetFPS(_ preset: Preset?) -> Double {
-        WallpaperBudget.fps(settings, presetFPS: preset?.ownFPS ?? 0, onBattery: power.state.onBattery,
-                            slowed: WallpaperBudget.slowed(settings, power.state),
-                            universal: model?.library.frameRate,
-                            level: WallpaperBudget.level(settings, power.state))
+    /// A display's own frame rate limit (Settings › Displays) replaces the plugged-in limit there —
+    /// 0 = the display's own refresh — and caps the battery limit too.
+    private func targetFPS(_ preset: Preset?, display key: String? = nil) -> Double {
+        let own = displayOverrides(key).frameRateLimit
+        let universal = own.map { $0 <= 0 ? 120 : Int($0.rounded()) } ?? model?.library.frameRate
+        let f = WallpaperBudget.fps(settings, presetFPS: preset?.ownFPS ?? 0, onBattery: power.state.onBattery,
+                                    slowed: WallpaperBudget.slowed(settings, power.state),
+                                    universal: universal,
+                                    level: WallpaperBudget.level(settings, power.state))
+        if power.state.onBattery, let own, own > 0 { return min(f, own) }
+        return f
     }
 
     /// How long a desktop must stay covered before the wallpaper pauses: Space switches and
@@ -816,7 +901,8 @@ final class WallpaperController: ObservableObject {
                 force = true
             }
             let preset = applied?.styles[id] ?? applied?.fallback
-            pacing[id] = .init(profile: profile, fps: targetFPS(preset), stepFPS: preset.flatMap(WallpaperPacing.steppedFPS))
+            pacing[id] = .init(profile: profile, fps: targetFPS(preset, display: h.key),
+                               stepFPS: preset.flatMap(WallpaperPacing.steppedFPS))
         }
 
         let perDisplay = pacing.keys.sorted().map { id in
@@ -875,7 +961,9 @@ final class WallpaperController: ObservableObject {
     private func lockPictureNow(_ reason: String) {
         guard let model else { return }
         let pic = lockPicture
-        guard settings.lockScreen, settings.enabled, let preset = currentPreset else {
+        let connectedKeys = pic.desktop.screens().map(\.key)
+        let anyLock = settings.lockScreen || connectedKeys.contains { lockOn($0) }
+        guard anyLock, settings.enabled, let preset = currentPreset else {
             lockTimer?.invalidate()
             lockTimer = nil
             lockGeneration += 1
@@ -896,9 +984,18 @@ final class WallpaperController: ObservableObject {
         // Low Power Mode: still one frame at each lock and change, but no clock-driven refreshes.
         if reason == "timer", s.lowPowerMode { return }
         var saved = settings.savedDesktopPictures
-        if pic.saveOriginals(into: &saved) { update { $0.savedDesktopPictures = saved } }
+        // A display whose lock-screen picture is off (Settings › Displays) gets its own back.
+        let offKeys = Set(connectedKeys.filter { !lockOn($0) })
+        var offSaved = saved.filter { offKeys.contains($0.key) }
+        if !offSaved.isEmpty {
+            let before = offSaved
+            pic.restore(&offSaved, prune: false)
+            for k in before.keys where offSaved[k] == nil { saved[k] = nil }
+            update { $0.savedDesktopPictures = saved }
+        }
+        if pic.saveOriginals(into: &saved, except: offKeys) { update { $0.savedDesktopPictures = saved } }
         // Only screens whose own picture is on record: one that can't be put back is never replaced.
-        let screens = pic.desktop.screens().filter { saved[$0.key] != nil }
+        let screens = pic.desktop.screens().filter { saved[$0.key] != nil && !offKeys.contains($0.key) }
         guard !screens.isEmpty else { log("lock picture: no screen with a picture on record"); return }
         lockGeneration += 1
         let gen = lockGeneration
@@ -915,7 +1012,8 @@ final class WallpaperController: ObservableObject {
                 }
             }
             DispatchQueue.main.async {
-                guard let self, gen == self.lockGeneration, self.settings.lockScreen, self.settings.enabled else { return }
+                guard let self, gen == self.lockGeneration, self.settings.enabled,
+                  self.settings.lockScreen || screens.contains(where: { self.lockOn($0.key) }) else { return }
                 let done = pic.set(prepared)
                 self.log(String(format: "lock picture: %@ — %@ on %d screen(s) in %.0f ms", reason, names,
                                 done.count, (CACurrentMediaTime() - t0) * 1000))

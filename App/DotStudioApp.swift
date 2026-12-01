@@ -65,6 +65,7 @@ struct DotStudioApp: App {
         let model = AppModel()
         _model = StateObject(wrappedValue: model)
         WallpaperController.shared.attach(model: model)   // restored in applicationDidFinishLaunching
+        DisplaySetupCenter.shared.attach(model: model)    // display setups (DisplaysSettingsModel.swift)
         MusicLifecycle.shared.attach(model: model)        // started in applicationDidFinishLaunching
         WeatherService.shared.attach(model: model)        // started in applicationDidFinishLaunching
         SignalService.shared.attach(model: model)         // Signals + When rules (App/Signals); started there too

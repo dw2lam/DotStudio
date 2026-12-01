@@ -118,6 +118,11 @@ enum DisplayIdentity {
     static func key(_ screen: NSScreen) -> String? {
         displayID(screen).flatMap(key)
     }
+
+    /// Every connected display's key (mirrored displays are one screen, so one key).
+    static func connectedKeys() -> [String] {
+        Array(keys().values)
+    }
 }
 
 extension Playback {
@@ -126,8 +131,8 @@ extension Playback {
     /// first display's (with one display connected, its own style is simply what plays).
     /// `displays`: the connected displays' keys, in the app's order.
     static func shownPreset(in lib: Library, now: Date, displays: [String], live: SignalState?) -> Preset {
-        if let first = displays.first, displays.allSatisfy({ lib.pinnedPreset(display: $0) != nil }),
-           let p = lib.pinnedPreset(display: first) {
+        if let first = displays.first, displays.allSatisfy({ lib.pinnedPreset(display: $0, connected: displays) != nil }),
+           let p = lib.pinnedPreset(display: first, connected: displays) {
             return p
         }
         return effectivePreset(in: lib, now: now, live: live)
@@ -135,9 +140,21 @@ extension Playback {
 }
 
 extension Library {
-    /// The style pinned to `display` on the screensaver, when it still exists.
-    func pinnedPreset(display: String?) -> Preset? {
-        guard let display, let id = displayStyles?[display]?.presetID else { return nil }
+    /// The style `display`'s screensaver plays as its own, when it still exists: what the setup
+    /// of the connected displays says (Shared/DisplaySetup.swift — Customise each display, or a
+    /// span group's style), else — no setup for this set yet (an older library, the app not run
+    /// since these displays connected) — the old per-display pin.
+    /// `connected`: the connected displays' keys (nil = NSScreen's, as the saver sees them).
+    func pinnedPreset(display: String?, connected: [String]? = nil) -> Preset? {
+        guard let display else { return nil }
+        let id: UUID?
+        if displaySetups?.isEmpty == false,
+           let decided = setupScreensaverStyle(display: display, connected: connected ?? DisplayIdentity.connectedKeys()) {
+            id = decided
+        } else {
+            id = displayStyles?[display]?.presetID
+        }
+        guard let id else { return nil }
         return presets.first { $0.id == id }
     }
 
@@ -145,11 +162,12 @@ extension Library {
     /// DotStudio wrote it, and will want its pin back). Returns whether anything changed.
     @discardableResult
     mutating func pruneDisplayStyles() -> Bool {
-        guard let pins = displayStyles else { return false }
+        let overrides = pruneDisplayOverrides()
+        guard let pins = displayStyles else { return overrides }
         let ids = Set(presets.map(\.id) + unknownPresets.map(\.preset.id))
         let kept = pins.filter { ids.contains($0.value.presetID) }
         let next = kept.isEmpty ? nil : kept
-        guard next != displayStyles else { return false }
+        guard next != displayStyles else { return overrides }
         displayStyles = next
         return true
     }

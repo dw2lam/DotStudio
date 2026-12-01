@@ -21,8 +21,10 @@ extension AIBridgeHost {
             prefs["SUEnableAutomaticChecks"] = u.automaticallyChecks
             prefs["SUAutomaticallyUpdate"] = u.automaticallyInstalls
         }
-        return AppSettings.State(library: model.library, wallpaper: wallJSON, prefs: prefs,
-                                 ai: AISettings.load(store: model.store.baseDir), store: model.store.baseDir)
+        var state = AppSettings.State(library: model.library, wallpaper: wallJSON, prefs: prefs,
+                                      ai: AISettings.load(store: model.store.baseDir), store: model.store.baseDir)
+        state.displays = DisplayRoster.shared.displays.map { DisplayEntry(key: $0.key, name: $0.name, builtIn: $0.isBuiltIn) }
+        return state
     }
 
     /// Every setting's value, plus what only the running app can read.
@@ -104,6 +106,21 @@ extension AIBridgeHost {
             model.library.renderScale = state.library.renderScale
             model.library.music = state.library.music
             model.library.source = state.library.source
+            // Settings › Displays (displays.*, display.<key>.<field>): the setups, the pins that
+            // mirror them, the new-display choice — and the wallpaper's pins, before the library
+            // lands (the setup sync must see both already in step).
+            if libraryChanges.contains(where: { $0.def.group == "display" || $0.def.group == "displays" }) {
+                var pins: [String: DisplayPin] = [:]
+                if let raw = state.wallpaper["displayStyles"], let d = try? JSONEncoder().encode(raw) {
+                    pins = (try? JSONDecoder().decode([String: DisplayPin].self, from: d)) ?? [:]
+                }
+                if pins != WallpaperController.shared.settings.displayStyles {
+                    WallpaperController.shared.update { $0.displayStyles = pins }
+                }
+                model.library.displaySetups = state.library.displaySetups
+                model.library.displayStyles = state.library.displayStyles
+                model.library.displayPrefs = state.library.displayPrefs
+            }
             model.save()
             // The location through the app's own call: it also stops or restarts the IP lookup.
             if let loc = libraryChanges.first(where: { $0.def.key == "weather.location" }) {

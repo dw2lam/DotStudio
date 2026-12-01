@@ -94,6 +94,7 @@ enum AppSettings {
         ("music", "Music"),
         ("weather", "Weather"),
         ("wallpaper", "Live Wallpaper"),
+        ("displays", "Displays (per-display settings, saved setups; display.<key>.<field> sets one display)"),
         ("source", "Source (what Looks restyle)"),
         ("updates", "Updates"),
         ("ai", "AI (the user's own permissions)"),
@@ -221,6 +222,23 @@ enum AppSettings {
                    meaning: "Displays whose wallpaper is a style of their own (display key → style).",
                    type: .readOnly, store: .wallpaper, howToChange: "set_wallpaper with `display` (list_displays for keys); mode unpin to undo"),
 
+        // Displays (Settings ▸ Displays; Shared/DisplaySetup.swift)
+        SettingDef(key: "displays.mode", label: "Same on every display / Customise each display", place: "Settings ▸ Displays",
+                   meaning: "For the displays connected now (their saved setup): same = every display plays the same screensaver, wallpaper and settings; custom = each display can override them (display.<key>.<field>). Switching back to same keeps the overrides for later.",
+                   type: .choice(["same", "custom"]), store: .library, gated: true),
+        SettingDef(key: "displays.whenNewDisplayConnects", label: "When a new display connects", place: "Settings ▸ Displays",
+                   meaning: "ask = a quiet card when a display DotStudio hasn't seen connects and DotStudio isn't its screensaver yet (Set Up / Use Same as Others / Not Now); same = it just plays what the others play; nothing = no card.",
+                   type: .choice(["ask", "same", "nothing"]), store: .library),
+        SettingDef(key: "displays.perDisplay", label: "Displays", place: "Settings ▸ Displays",
+                   meaning: "The connected displays (key → name, state default/custom/spanned, and each override). Set one with update_settings {\"display.<key>.<field>\": value} — fields: " + DisplayOverrides.fields.joined(separator: ", ") + "; \"default\" (or null) puts that field back to Same as default. Values: screensaverStyle/wallpaperStyle a style id or exact name; wallpaperOn/lockPicture true|false; frameRateLimit display|15|20|24|30|40|60|120; music off|corner|fullScreen; quality full|balanced|efficient.",
+                   type: .readOnly, store: .library, howToChange: "update_settings with display.<key>.<field> (keys from here or list_displays); displays.mode switches same/custom"),
+        SettingDef(key: "displays.setups", label: "Setups", place: "Settings ▸ Displays ▸ Setups",
+                   meaning: "Saved sets of displays (desks): plugging into a set seen before brings its settings back. Named from their displays unless the user renamed them.",
+                   type: .readOnly, store: .library, howToChange: "Only in Settings ▸ Displays (rename, delete)."),
+        SettingDef(key: "displays.spans", label: "Span groups", place: "Settings ▸ Displays",
+                   meaning: "Displays linked into one picture in the current setup: members, the spanned style, the member that shows music.",
+                   type: .readOnly, store: .library, howToChange: "Not over MCP yet: the user links displays in Settings ▸ Displays."),
+
         // Source
         SettingDef(key: "source.kind", label: "Source", place: "Inspector ▸ Source (any Look)",
                    meaning: "What every Look restyles: collection (a photo slideshow: built-in or the user's photos), gradient, image or video. Changing it changes every Look; scenes ignore it.",
@@ -314,6 +332,9 @@ enum AppSettings {
         /// The store, for what reads Custom Scene packages (weather.inUse); nil = only the
         /// manifests already read.
         var store: URL? = nil
+        /// The displays connected now (the per-display settings belong to their setup); empty =
+        /// the most recently used setup's.
+        var displays: [DisplayEntry] = []
     }
 
     // MARK: Read
@@ -389,6 +410,8 @@ enum AppSettings {
         }
         o["wallpaper.perDisplay"] = .object(wpins)
 
+        readDisplays(s, into: &o, name: name)
+
         let src = lib.source
         o["source.kind"] = .string(src.kind.rawValue)
         o["source.photos"] = (src.mediaFilenames ?? []).isEmpty ? .string("builtIn")
@@ -452,6 +475,13 @@ enum AppSettings {
         guard !patch.isEmpty else { return .failure(SettingsError("Pass at least one setting, e.g. {\"music.show\": \"corner\"}. get_settings lists them.")) }
         for key in patch.keys.sorted() {
             let v = patch[key]!
+            if key.hasPrefix("display.") {
+                switch displayChange(key, v, library) {
+                case .success(let c): out.append(c)
+                case .failure(let e): problems.append("\(key): \(e.message)")
+                }
+                continue
+            }
             guard let d = def(key) else {
                 let near = suggestions(key)
                 problems.append("“\(key)” isn't a setting" + (near.isEmpty ? "" : " — did you mean \(near.joined(separator: " or "))?"))
@@ -605,6 +635,7 @@ enum AppSettings {
 
     static let shortGroup: [String: String] = ["general": "General", "screensaver": "Screensaver", "music": "Music",
                                                 "weather": "Weather", "wallpaper": "Live Wallpaper", "source": "Source",
+                                                "displays": "Displays", "display": "Display",
                                                 "updates": "Updates"]
 
     /// One line for a change ("Music ▸ Show music: fullScreen").
@@ -636,6 +667,10 @@ enum AppSettings {
         if let pk = c.def.prefKey { s.prefs[pk] = v.boolValue; return }
         var lib = s.library
         defer { s.library = lib }
+        if c.def.group == "display" || c.def.key == "displays.mode" {
+            try applyDisplay(c, lib: &lib, state: &s)
+            return
+        }
         func rotation(_ f: (inout RotationSpec) -> Void) { var r = lib.rotation ?? RotationSpec(); f(&r); lib.rotation = r }
         func music(_ f: (inout MusicSpec) -> Void) { var m = lib.musicSettings; f(&m); lib.music = m }
         switch c.def.key {
@@ -695,6 +730,11 @@ enum AppSettings {
                          "wallpaper.lowestFrameRateOnBattery": "fpsFloorOnBattery"][c.def.key]!
             if let n = v.stringValue.flatMap({ Int($0) }) { s.wallpaper[field] = .integer(Int64(n)) } else { s.wallpaper[field] = nil }
         case "wallpaper.lockScreenPicture": s.wallpaper["lockScreen"] = v
+        case "displays.whenNewDisplayConnects":
+            lib.updateDisplayPrefs {
+                $0.newDisplay = DisplayPrefs.NewDisplay(rawValue: v.stringValue ?? "") ?? .ask
+                if $0.newDisplay != .ask { $0.pending = [:] }
+            }
         case "source.kind": lib.source.kind = SourceKind(rawValue: v.stringValue ?? "") ?? .collection
         case "source.photos":
             lib.source.kind = .collection
@@ -788,6 +828,145 @@ extension JSONValue {
                 return String(format: "rgb(%.2f, %.2f, %.2f)", r, g, b)
             }
             return "{" + o.keys.sorted().map { "\($0): \(o[$0]!.display)" }.joined(separator: ", ") + "}"
+        }
+    }
+}
+
+// MARK: - Displays (issue #7)
+
+extension AppSettings {
+    /// The displays the per-display settings are for: the connected ones, else (none known) the
+    /// most recently used setup's.
+    static func connected(_ s: State) -> [DisplaySetups.Connected] {
+        if !s.displays.isEmpty { return s.displays.map { DisplaySetups.Connected($0.key, $0.name) } }
+        guard let recent = DisplaySetups.mostRecent(s.library.displaySetups ?? []) else { return [] }
+        return recent.displays.map { DisplaySetups.Connected($0, recent.names[$0] ?? "Display") }
+    }
+
+    static func readDisplays(_ s: State, into o: inout [String: JSONValue], name: (UUID) -> JSONValue) {
+        let lib = s.library
+        let conn = connected(s)
+        let setup = lib.displaySetup(for: conn.map(\.key))
+        o["displays.mode"] = .string((setup?.mode ?? .same).rawValue)
+        o["displays.whenNewDisplayConnects"] = .string(lib.displayPrefsOrDefault.newDisplay.rawValue)
+        var per: [String: JSONValue] = [:]
+        for d in conn {
+            var e: [String: JSONValue] = ["name": .string(d.name)]
+            switch setup?.state(of: d.key) ?? .default {
+            case .default: e["state"] = .string("default")
+            case .custom: e["state"] = .string("custom")
+            case .spanned: e["state"] = .string("spanned")
+            }
+            let ov = setup?.custom[d.key] ?? DisplayOverrides()
+            var f: [String: JSONValue] = [:]
+            if let v = ov.screensaverStyle { f["screensaverStyle"] = name(v) }
+            if let v = ov.wallpaperStyle { f["wallpaperStyle"] = name(v) }
+            if let v = ov.wallpaperOn { f["wallpaperOn"] = .bool(v) }
+            if let v = ov.frameRateLimit { f["frameRateLimit"] = .string(v <= 0 ? "display" : fmt(v)) }
+            if let v = ov.music { f["music"] = .string(v.rawValue) }
+            if let v = ov.quality { f["quality"] = .string(v) }
+            if let v = ov.lockPicture { f["lockPicture"] = .bool(v) }
+            e["overrides"] = .object(f)
+            if setup?.mode == .same, !f.isEmpty { e["note"] = .string("kept for Customise each display; not in effect while the setup is same") }
+            per[d.key] = .object(e)
+        }
+        o["displays.perDisplay"] = .object(per)
+        o["displays.setups"] = .array((lib.displaySetups ?? []).map { st in
+            .object(["name": .string(st.title), "current": .bool(st.id == setup?.id), "mode": .string(st.mode.rawValue),
+                     "displays": .array(st.displays.map { .string(st.names[$0] ?? $0) })])
+        })
+        o["displays.spans"] = .array((setup?.spans ?? []).map { g in
+            var e: [String: JSONValue] = [
+                "members": .array(g.members.map { m in .object(["key": .string(m.key), "name": .string(m.name ?? setup?.names[m.key] ?? "Display")]) }),
+                "style": g.style.map(name) ?? .string("default"),
+                "screensaver": .bool(g.screensaver),
+            ]
+            if let m = spanMusicDisplay(g) { e["musicDisplay"] = .string(m) }
+            return .object(e)
+        })
+    }
+
+    /// The span member that shows the music, when the span engine stores one (#5).
+    static func spanMusicDisplay(_ g: SpanGroup) -> String? {
+        Mirror(reflecting: g).children.first { $0.label == "musicDisplay" }.flatMap { $0.value as? String }
+    }
+
+    /// `display.<key>.<field>`: one display's setting, checked like any other.
+    static func displayChange(_ key: String, _ v: JSONValue, _ lib: Library) -> Result<Change, SettingsError> {
+        let parts = key.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count >= 3, let field = parts.last, DisplayOverrides.fields.contains(field) else {
+            return .failure(SettingsError("expected display.<display key>.<field>, field one of \(DisplayOverrides.fields.joined(separator: ", "))"))
+        }
+        let display = parts[1..<(parts.count - 1)].joined(separator: ".")
+        guard !display.isEmpty else { return .failure(SettingsError("no display key (list_displays or get_settings displays.perDisplay)")) }
+        let def = SettingDef(key: key, label: field, place: "Settings ▸ Displays", meaning: "", type: .readOnly,
+                             store: .library, gated: true)
+        if v == .null || v.stringValue == "default" { return .success(Change(def: def, value: .null)) }
+        switch field {
+        case "screensaverStyle", "wallpaperStyle":
+            guard let str = v.stringValue,
+                  let p = lib.presets.first(where: { $0.id.uuidString == str.uppercased() || $0.name == str }) else {
+                return .failure(SettingsError("no such style (pass an id or exact name from list_styles, or \"default\")"))
+            }
+            return .success(Change(def: def, value: .string(p.id.uuidString)))
+        case "wallpaperOn", "lockPicture":
+            guard let b = v.boolValue else { return .failure(SettingsError("expected true, false or \"default\"")) }
+            return .success(Change(def: def, value: .bool(b)))
+        case "frameRateLimit":
+            let opts = ["display", "15", "20", "24", "30", "40", "60", "120"]
+            let str = v.stringValue ?? v.doubleValue.map { fmt($0) }
+            guard let str, opts.contains(str) else { return .failure(SettingsError("\(v.display) isn't one of \(opts.joined(separator: ", ")) or default")) }
+            return .success(Change(def: def, value: .string(str)))
+        case "music":
+            guard let str = v.stringValue, MusicSpec.Display(rawValue: str) != nil else {
+                return .failure(SettingsError("expected off, corner, fullScreen or default"))
+            }
+            return .success(Change(def: def, value: .string(str)))
+        default: // quality
+            guard let str = v.stringValue, ["full", "balanced", "efficient"].contains(str) else {
+                return .failure(SettingsError("expected full, balanced, efficient or default"))
+            }
+            return .success(Change(def: def, value: .string(str)))
+        }
+    }
+
+    /// displays.mode and display.<key>.<field> on the setup of the connected displays; the old
+    /// per-display pins (library.json, wallpaper.json) follow, as the app keeps them.
+    static func applyDisplay(_ c: Change, lib: inout Library, state s: inout State) throws {
+        let conn = connected(s)
+        guard !conn.isEmpty else { throw SettingsError("no displays are known yet — open DotStudio once with them connected") }
+        var pins: [String: DisplayPin] = [:]
+        if let raw = s.wallpaper["displayStyles"], let d = try? JSONEncoder().encode(raw) {
+            pins = (try? JSONDecoder().decode([String: DisplayPin].self, from: d)) ?? [:]
+        }
+        let v = c.value
+        if c.def.key == "displays.mode" {
+            DisplaySetups.edit(&lib, wallpaperPins: &pins, connected: conn) { $0.mode = v.stringValue == "custom" ? .custom : .same }
+        } else {
+            let parts = c.def.key.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+            let field = parts.last ?? ""
+            let key = parts[1..<(parts.count - 1)].joined(separator: ".")
+            guard conn.contains(where: { $0.key == key }) else {
+                throw SettingsError("display \(key) isn't connected (displays.perDisplay lists the connected ones) — nothing was changed")
+            }
+            DisplaySetups.edit(&lib, wallpaperPins: &pins, connected: conn) { setup in
+                setup.setOverride(key) { o in
+                    switch field {
+                    case "screensaverStyle": o.screensaverStyle = v.stringValue.flatMap(UUID.init)
+                    case "wallpaperStyle": o.wallpaperStyle = v.stringValue.flatMap(UUID.init)
+                    case "wallpaperOn": o.wallpaperOn = v.boolValue
+                    case "lockPicture": o.lockPicture = v.boolValue
+                    case "frameRateLimit": o.frameRateLimit = v.stringValue.map { $0 == "display" ? 0 : Double($0) ?? 0 }
+                    case "music": o.music = v.stringValue.flatMap(MusicSpec.Display.init)
+                    default: o.quality = v.stringValue
+                    }
+                }
+            }
+        }
+        if pins.isEmpty {
+            s.wallpaper["displayStyles"] = nil
+        } else if let d = try? JSONEncoder().encode(pins), let j = try? JSONDecoder().decode(JSONValue.self, from: d) {
+            s.wallpaper["displayStyles"] = j
         }
     }
 }

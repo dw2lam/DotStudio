@@ -214,7 +214,7 @@ struct DisplayLineup: Equatable {
         var ss: [String: UUID] = [:], wp: [String: UUID] = [:]
         var ssPinned = Set<String>(), wpPinned = Set<String>()
         for d in displays {
-            let own = lib.pinnedPreset(display: d.key)?.id
+            let own = lib.pinnedPreset(display: d.key, connected: displays.map(\.key))?.id
             ss[d.key] = own ?? shared
             if own != nil { ssPinned.insert(d.key) }
             guard let wShared = wallpaperShared else { continue }

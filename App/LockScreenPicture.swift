@@ -69,9 +69,9 @@ final class LockScreenPicture {
     /// whether `saved` changed. A screen already showing one of ours (a crash before restore)
     /// keeps whatever was recorded for it.
     @discardableResult
-    func saveOriginals(into saved: inout [String: SavedDesktopPicture]) -> Bool {
+    func saveOriginals(into saved: inout [String: SavedDesktopPicture], except: Set<String> = []) -> Bool {
         var changed = false
-        for s in desktop.screens() where saved[s.key] == nil {
+        for s in desktop.screens() where saved[s.key] == nil && !except.contains(s.key) {
             guard let p = desktop.picture(for: s.key), !isOurs(p.url) else { continue }
             saved[s.key] = p
             changed = true
@@ -135,7 +135,9 @@ final class LockScreenPicture {
 
     /// Put back the recorded pictures on screens still showing ours, forget them, and delete
     /// our files. A screen showing something else (the user picked a new picture) keeps it.
-    func restore(_ saved: inout [String: SavedDesktopPicture]) {
+    /// - prune: delete our files once nothing is left to restore (false: some screens still show
+    ///   ours — a display whose own lock-screen picture was turned off, Settings › Displays).
+    func restore(_ saved: inout [String: SavedDesktopPicture], prune pruneFiles: Bool = true) {
         let connected = Set(desktop.screens().map(\.key))
         for (key, original) in saved {
             guard connected.contains(key) else { continue }   // not here now: keep it for later
@@ -146,7 +148,7 @@ final class LockScreenPicture {
             if (try? desktop.setPicture(original, for: key)) != nil { saved[key] = nil }
         }
         // Screens that aren't connected may still show ours next time; their files stay until then.
-        if saved.isEmpty { prune(keep: 0) }
+        if pruneFiles, saved.isEmpty { prune(keep: 0) }
     }
 
     // MARK: Files

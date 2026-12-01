@@ -194,6 +194,14 @@ enum LibraryOps {
         var w = wall
         let r = run(req, &l, &w, ctx)
         if r.ok {
+            // A display's own style set on the pins (set_screensaver / set_wallpaper with
+            // `display`): the setup of the connected displays takes it (Shared/DisplaySetup.swift),
+            // so the saver — which asks the setup first — plays it even before the app runs.
+            if l.displayStyles != lib.displayStyles || w.displayStyles != wall.displayStyles, !ctx.displays.isEmpty {
+                DisplaySetups.sync(&l, wallpaperPins: &w.displayStyles,
+                                   connected: ctx.displays.map { DisplaySetups.Connected($0.key, $0.name) },
+                                   precedence: .pins, now: ctx.now)
+            }
             lib = l
             wall = w
         }

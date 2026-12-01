@@ -1,7 +1,8 @@
 //  Playback.swift — which style the screensaver shows, as a pure function of the library.
 //
 //  Shared by the saver (what to render) and the app (what the gallery says is playing),
-//  so the two can never disagree. Precedence: a display's own style (Library.displayStyles) >
+//  so the two can never disagree. Precedence: a display's own style (its setup's override —
+//  Shared/DisplaySetup.swift — else the old Library.displayStyles pin) >
 //  the active When rule (Library.rules, decided by the app and leased in signal-values.json —
 //  Shared/Signals) > day/night schedule > rotation > active.
 //
@@ -68,8 +69,10 @@ enum Playback {
     /// The style on screen at `now` on one display (DisplayIdentity.key): its own style when
     /// it has one that still exists (Library.displayStyles), else the lineup's, as above. nil
     /// (a display not known yet, the System Settings thumbnail) = the lineup's.
-    static func effectivePreset(in lib: Library, now: Date, display: String?, live: SignalState?) -> Preset {
-        lib.pinnedPreset(display: display) ?? effectivePreset(in: lib, now: now, live: live)
+    /// `connected`: the connected displays' keys, which pick the setup (nil = NSScreen's).
+    static func effectivePreset(in lib: Library, now: Date, display: String?, connected: [String]? = nil,
+                                live: SignalState?) -> Preset {
+        lib.pinnedPreset(display: display, connected: connected) ?? effectivePreset(in: lib, now: now, live: live)
     }
 
     /// Seconds until the rotation (or nothing) next changes what's on screen; nil = static.
