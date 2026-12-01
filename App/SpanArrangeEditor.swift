@@ -68,7 +68,7 @@ struct PictureSection: View {
             }
             .formSwitchSize()
         } header: {
-            SettingsHeader("One Picture")
+            SettingsHeader("Span Across")
         }
     }
 

@@ -223,7 +223,7 @@ enum AppSettings {
                    type: .readOnly, store: .wallpaper, howToChange: "set_wallpaper with `display` (list_displays for keys); mode unpin to undo"),
 
         // Displays (Settings ▸ Displays; Shared/DisplaySetup.swift)
-        SettingDef(key: "displays.mode", label: "Same on all / Each its own / One picture", place: "Settings ▸ Displays",
+        SettingDef(key: "displays.mode", label: "Same on each / Different on each / Span across", place: "Settings ▸ Displays",
                    meaning: "How the displays connected now play (their saved setup): same = every display plays the same screensaver, wallpaper and settings; custom = each display plays its own settings (display.<key>.<field>; they belong to the display and come back on any desk); picture = one picture across the displays (the groups kept from last time, else every connected display; displays.span.* edits them). Switching away keeps each display's settings and the picture's arrangement for later.",
                    type: .choice(["same", "custom", "picture"]), store: .library, gated: true),
         SettingDef(key: "displays.whenNewDisplayConnects", label: "When a new display connects", place: "Settings ▸ Displays",

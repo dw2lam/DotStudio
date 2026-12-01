@@ -50,7 +50,12 @@ struct DisplaysSettingsSection: View {
             if setup != nil {
                 SettingsValueRow("How they play", valueWidth: segmentWidth) {
                     ScaledSegmentedPicker(title: "How they play",
-                                          selection: Binding(get: { play }, set: { p in Motion.run { center.setPlay(p) } }),
+                                          selection: Binding(get: { play }, set: { p in
+                                              // Span across needs a second display: with one, the
+                                              // choice stays put and the preview below says why
+                                              guard p != .picture || roster.displays.count > 1 else { return }
+                                              Motion.run { center.setPlay(p) }
+                                          }),
                                           options: playOptions, fills: true)
                 }
             }
@@ -84,11 +89,10 @@ struct DisplaysSettingsSection: View {
         SetupsSection(current: setup)
     }
 
-    /// One picture only with two or more displays connected.
+    /// Named for what each does (owner, 2026-12-01: "Same on all" read as one screen; span must be
+    /// an explicit choice). Span across is always offered; with one display it explains instead.
     private var playOptions: [(title: String, value: DisplaySetup.Play)] {
-        var out: [(String, DisplaySetup.Play)] = [("Same on all", .same), ("Each its own", .each)]
-        if roster.displays.count > 1 { out.append(("One picture", .picture)) }
-        return out
+        [("Same on each", .same), ("Different on each", .each), ("Span across", .picture)]
     }
 }
 
@@ -332,9 +336,9 @@ private struct SetupRow: View {
         let n = setup.displays.count
         let how: String
         switch setup.play {
-        case .same: how = "Same on all"
-        case .each: how = "Each its own"
-        case .picture: how = "One picture"
+        case .same: how = "Same on each"
+        case .each: how = "Different on each"
+        case .picture: how = "Span across"
         }
         let what = "\(n) display\(n == 1 ? "" : "s") · \(how)"
         return isCurrent ? "In use · " + what : what
@@ -358,9 +362,9 @@ private struct OnePictureTeaser: View {
                 picture
                     .frame(width: height * 2.35, height: height)
                 VStack(alignment: .leading, spacing: Space.xxs) {
-                    Text("One picture")
+                    Text("Span across")
                         .settingsText(console ? .consoleBodySmallEmphasis : .calloutEmphasis)
-                    Text("Connect another display to play one wallpaper across both, sized to the real screens.")
+                    Text("Connect another display to stretch one wallpaper across both, sized to the real screens.")
                         .settingsText(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
