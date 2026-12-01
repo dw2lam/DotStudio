@@ -919,12 +919,12 @@ extension AppSettings {
             return .success(Change(def: def, value: .string(str)))
         case "music":
             guard let str = v.stringValue, MusicSpec.Display(rawValue: str) != nil else {
-                return .failure(SettingsError("expected off, corner, fullScreen or default"))
+                return .failure(SettingsError("\(v.display) isn't one of off, corner, fullScreen or default"))
             }
             return .success(Change(def: def, value: .string(str)))
         default: // quality
             guard let str = v.stringValue, ["full", "balanced", "efficient"].contains(str) else {
-                return .failure(SettingsError("expected full, balanced, efficient or default"))
+                return .failure(SettingsError("\(v.display) isn't one of full, balanced, efficient or default"))
             }
             return .success(Change(def: def, value: .string(str)))
         }
