@@ -18,8 +18,9 @@ import Foundation
 ///     Displays/<display UUID>     a display's own choice
 ///     SystemDefault               the fallback
 ///
-/// Each entry has a `Type` ("individual" = has its own choice; "linked" = follows the level
-/// above) and an `Idle` (the screensaver) whose `Content/Choices/0` holds a `Provider` and a
+/// Each entry has a `Type` and a choice: "individual" = separate `Desktop` and `Idle` (the
+/// screensaver); "linked" = one `Linked` choice that is both the wallpaper and the screensaver
+/// (an Aerial shown as the screensaver too). That choice's `Content/Choices/0` holds a `Provider` and a
 /// `Configuration` — a nested plist whose `module/relative` is the screensaver's file URL
 /// (".../DotStudio.saver"). Provider "default" means the system default (SystemDefault's).
 /// The store keeps every Space and display it has ever seen, so only the CURRENT Space of each
@@ -85,7 +86,7 @@ enum WallpaperStoreReader {
         guard let root = try? PropertyListSerialization.propertyList(from: data, format: nil) else { return nil }
         let needle = Data(saverName.utf8)
         func scan(_ o: Any, idle: Bool) -> Bool {
-            if let d = o as? [String: Any] { return d.contains { k, v in scan(v, idle: idle || k == "Idle") } }
+            if let d = o as? [String: Any] { return d.contains { k, v in scan(v, idle: idle || k == "Idle" || k == "Linked") } }
             if let a = o as? [Any] { return a.contains { scan($0, idle: idle) } }
             if idle, let d = o as? Data { return d.range(of: needle) != nil }
             if idle, let s = o as? String { return s.contains(saverName) }
@@ -101,11 +102,14 @@ enum WallpaperStoreReader {
         case systemDefault
     }
 
-    /// An entry's own screensaver choice; nil when it has none (linked, or no Idle).
+    /// An entry's own screensaver choice; nil when it has none (no Idle / Linked choice).
+    /// A "linked" entry has no Idle: its `Linked` holds ONE choice used as both the wallpaper
+    /// and the screensaver (an Aerial with "Show as screen saver" on), so that choice IS the
+    /// screensaver — it must not fall through to the level above.
     static func idleModule(_ entry: Any?) -> Module? {
-        guard let entry = entry as? [String: Any],
-              (entry["Type"] as? String) != "linked",
-              let idle = entry["Idle"] as? [String: Any],
+        guard let entry = entry as? [String: Any] else { return nil }
+        let key = (entry["Type"] as? String) == "linked" ? "Linked" : "Idle"
+        guard let idle = entry[key] as? [String: Any],
               let content = idle["Content"] as? [String: Any],
               let choice = (content["Choices"] as? [Any])?.first as? [String: Any]
         else { return nil }

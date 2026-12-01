@@ -53,6 +53,67 @@ let linked = store([
 let r2 = WallpaperStoreReader.resolve(indexData: linked, displays: [D(uuid: A, isMain: true, currentSpace: "S1")])
 check(r2?.perDisplay == [true], "linked → Space default → provider default → SystemDefault (DotStudio)")
 
+// A real "linked" entry (shape copied from macOS's store, IDs anonymized): no Idle; one
+// `Linked` choice that is the wallpaper AND the screensaver (an Aerial shown as the saver).
+func linkedEntry(provider: String = "com.apple.wallpaper.choice.aerials") -> [String: Any] {
+    var choice: [String: Any] = ["Provider": provider, "Files": [Any]()]
+    if provider != "default" {
+        choice["Configuration"] = try! PropertyListSerialization.data(
+            fromPropertyList: ["assetID": "00000000-AAAA-0000-0000-000000000000"], format: .binary, options: 0)
+    }
+    return ["Type": "linked", "Linked": ["Content": ["Choices": [choice], "Shuffle": "$null"]]]
+}
+
+// Linked Aerial on the display, DotStudio everywhere above it: the Aerial runs, not DotStudio.
+let linkedAerial = store([
+    "AllSpacesAndDisplays": "$null",
+    "SystemDefault": entry(ours),
+    "Spaces": ["S1": ["Default": entry(ours), "Displays": [A: linkedEntry()]]],
+    "Displays": [A: entry(ours)],
+])
+let r5 = WallpaperStoreReader.resolve(indexData: linkedAerial, displays: [D(uuid: A, isMain: true, currentSpace: "S1")])
+check(r5?.perDisplay == [false], "linked display entry (Aerial as saver) → not DotStudio, no fall-through")
+
+// Linked Aerial as the Space's Default: the display without its own entry shows the Aerial.
+let linkedDefault = store([
+    "AllSpacesAndDisplays": "$null",
+    "SystemDefault": entry(ours),
+    "Spaces": ["S1": ["Default": linkedEntry(), "Displays": [String: Any]()]],
+    "Displays": [A: entry(ours)],
+])
+check(WallpaperStoreReader.resolve(indexData: linkedDefault, displays: [D(uuid: A, isMain: true, currentSpace: "S1")])?.perDisplay
+      == [false], "linked Space Default (Aerial) → not DotStudio")
+
+// Linked AllSpacesAndDisplays (Aerial everywhere) beats a DotStudio display choice.
+let linkedEverywhere = store([
+    "AllSpacesAndDisplays": linkedEntry(),
+    "SystemDefault": entry(ours),
+    "Spaces": ["S1": ["Displays": [A: entry(ours)]]],
+])
+check(WallpaperStoreReader.resolve(indexData: linkedEverywhere, displays: [D(uuid: A, isMain: true, currentSpace: "S1")])?.perDisplay
+      == [false], "linked AllSpacesAndDisplays (Aerial) → not DotStudio on every display")
+
+// Linked with provider "default" → SystemDefault (DotStudio) → DotStudio.
+let linkedToDefault = store([
+    "AllSpacesAndDisplays": "$null",
+    "SystemDefault": entry(ours),
+    "Spaces": ["S1": ["Default": entry(drift), "Displays": [A: linkedEntry(provider: "default")]]],
+])
+check(WallpaperStoreReader.resolve(indexData: linkedToDefault, displays: [D(uuid: A, isMain: true, currentSpace: "S1")])?.perDisplay
+      == [true], "linked → provider default → SystemDefault (DotStudio) → DotStudio")
+
+// Linked with no choice at all (malformed / emptied) still falls through: → Space Default (DotStudio).
+let linkedEmpty = store([
+    "AllSpacesAndDisplays": "$null",
+    "SystemDefault": entry(drift),
+    "Spaces": ["S1": ["Default": entry(ours), "Displays": [A: ["Type": "linked", "Linked": ["Content": ["Choices": [Any]()]]]]]],
+])
+check(WallpaperStoreReader.resolve(indexData: linkedEmpty, displays: [D(uuid: A, isMain: true, currentSpace: "S1")])?.perDisplay
+      == [true], "linked without a choice → falls through to Space Default (DotStudio)")
+check(WallpaperStoreReader.mentionsSaver(indexData: linkedAerial) == true
+      && WallpaperStoreReader.mentionsSaver(indexData: store(["AllSpacesAndDisplays": linkedEntry(), "SystemDefault": entry(drift)])) == false,
+      "fallback scan reads Linked choices too")
+
 // AllSpacesAndDisplays wins over everything.
 let everywhere = store([
     "AllSpacesAndDisplays": entry(drift),
@@ -115,6 +176,21 @@ if CommandLine.arguments.count > 1 {
     print("this Mac: \(displays.count) display(s) \(displays.map { "\($0.uuid.prefix(8)) space=\($0.currentSpace.map { "'\($0.prefix(8))'" } ?? "?")" })")
     print("this Mac: DotStudio chosen on \(r?.chosen ?? -1) of \(r?.total ?? -1); any mention: \(WallpaperStoreReader.mentionsSaver(indexData: data).map(String.init) ?? "?")")
     check(r != nil && r!.total == max(displays.count, 1), "the real store parses (\(data.count) bytes)")
+    // Every entry (linked ones included) carries a readable screensaver choice.
+    if let root = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any] {
+        var entries: [Any] = [root["SystemDefault"] as Any]
+        if let a = root["AllSpacesAndDisplays"] as? [String: Any] { entries.append(a) }
+        entries += (root["Displays"] as? [String: Any] ?? [:]).values
+        for case let s as [String: Any] in (root["Spaces"] as? [String: Any] ?? [:]).values {
+            if let d = s["Default"] { entries.append(d) }
+            entries += (s["Displays"] as? [String: Any] ?? [:]).values
+        }
+        let isLinked = { (e: Any) in ((e as? [String: Any])?["Type"] as? String) == "linked" }
+        let linkedCount = entries.filter(isLinked).count
+        let unread = entries.filter { WallpaperStoreReader.idleModule($0) == nil }.count
+        print("this Mac: \(entries.count) store entries, \(linkedCount) linked, \(unread) without a readable choice")
+        check(unread == 0, "every real entry (incl. \(linkedCount) linked) resolves to a choice")
+    }
 
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
