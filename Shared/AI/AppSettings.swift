@@ -94,7 +94,7 @@ enum AppSettings {
         ("music", "Music"),
         ("weather", "Weather"),
         ("wallpaper", "Live Wallpaper"),
-        ("displays", "Displays (per-display settings, saved setups; display.<key>.<field> sets one display)"),
+        ("displays", "Displays (per-display settings, saved setups, span groups; display.<key>.<field> sets one display, displays.span.* links displays)"),
         ("source", "Source (what Looks restyle)"),
         ("updates", "Updates"),
         ("ai", "AI (the user's own permissions)"),
@@ -236,8 +236,9 @@ enum AppSettings {
                    meaning: "Saved sets of displays (desks): plugging into a set seen before brings its settings back. Named from their displays unless the user renamed them.",
                    type: .readOnly, store: .library, howToChange: "Only in Settings ▸ Displays (rename, delete)."),
         SettingDef(key: "displays.spans", label: "Span groups", place: "Settings ▸ Displays",
-                   meaning: "Displays linked into one picture in the current setup: members, the spanned style, the member that shows music.",
-                   type: .readOnly, store: .library, howToChange: "Not over MCP yet: the user links displays in Settings ▸ Displays."),
+                   meaning: "Displays linked into one picture in the current setup: each group's id, number (1, 2…), members, style (\"default\" = the lineup), fill, bezelMM, screensaver and musicDisplay (\"automatic\" = the main display if it's in the group, else the largest). " + SpanEdit.help,
+                   type: .readOnly, store: .library,
+                   howToChange: "update_settings with displays.span.create = [2+ display keys] and displays.span.<group>.<field> (fields: " + SpanEdit.fields.joined(separator: ", ") + "); <group> = the group's id, its number or a member's display key"),
 
         // Source
         SettingDef(key: "source.kind", label: "Source", place: "Inspector ▸ Source (any Look)",
@@ -475,8 +476,8 @@ enum AppSettings {
         guard !patch.isEmpty else { return .failure(SettingsError("Pass at least one setting, e.g. {\"music.show\": \"corner\"}. get_settings lists them.")) }
         for key in patch.keys.sorted() {
             let v = patch[key]!
-            if key.hasPrefix("display.") {
-                switch displayChange(key, v, library) {
+            if key.hasPrefix("display.") || key.hasPrefix(SpanEdit.prefix) {
+                switch key.hasPrefix(SpanEdit.prefix) ? spanChange(key, v, library) : displayChange(key, v, library) {
                 case .success(let c): out.append(c)
                 case .failure(let e): problems.append("\(key): \(e.message)")
                 }
@@ -504,6 +505,12 @@ enum AppSettings {
         if patch["source.photos"] != nil && patch["source.mediaFile"] != nil {
             problems.append("Pass source.photos (a slideshow) or source.mediaFile (one image or video), not both.")
         }
+        // Span edits apply in a sensible order whatever their keys: a new group first (so its
+        // member keys address it in the same patch), removals last.
+        out = out.enumerated().sorted { a, b in
+            let ra = SpanEdit.rank(a.element.def.key), rb = SpanEdit.rank(b.element.def.key)
+            return ra != rb ? ra < rb : a.offset < b.offset
+        }.map(\.element)
         if !problems.isEmpty {
             return .failure(SettingsError("Nothing was changed:\n- " + problems.joined(separator: "\n- ") + "\nget_settings lists every setting with its allowed values."))
         }
@@ -642,7 +649,10 @@ enum AppSettings {
     static func describe(_ c: Change, library: Library) -> String {
         var v = c.value.display
         if let b = c.value.boolValue { v = b ? "on" : "off" }
-        if c.def.type == .style, let id = c.value.stringValue.flatMap(UUID.init) {
+        if c.def.key.hasPrefix(SpanEdit.prefix), c.value == .null {
+            v = c.def.key.hasSuffix(".style") ? "default" : "automatic"
+        }
+        if c.def.type == .style || c.def.key.hasPrefix(SpanEdit.prefix), let id = c.value.stringValue.flatMap(UUID.init) {
             v = "“\(library.presets.first { $0.id == id }?.name ?? id.uuidString)”"
         }
         if c.def.type == .photos, case .array(let a) = c.value { v = "\(a.count) photo\(a.count == 1 ? "" : "s")" }
@@ -667,7 +677,7 @@ enum AppSettings {
         if let pk = c.def.prefKey { s.prefs[pk] = v.boolValue; return }
         var lib = s.library
         defer { s.library = lib }
-        if c.def.group == "display" || c.def.key == "displays.mode" {
+        if c.def.group == "display" || c.def.key == "displays.mode" || c.def.key.hasPrefix(SpanEdit.prefix) {
             try applyDisplay(c, lib: &lib, state: &s)
             return
         }
@@ -875,20 +885,22 @@ extension AppSettings {
             .object(["name": .string(st.title), "current": .bool(st.id == setup?.id), "mode": .string(st.mode.rawValue),
                      "displays": .array(st.displays.map { .string(st.names[$0] ?? $0) })])
         })
-        o["displays.spans"] = .array((setup?.spans ?? []).map { g in
-            var e: [String: JSONValue] = [
-                "members": .array(g.members.map { m in .object(["key": .string(m.key), "name": .string(m.name ?? setup?.names[m.key] ?? "Display")]) }),
+        o["displays.spans"] = .array((setup?.spans ?? []).enumerated().map { i, g in
+            let members: [JSONValue] = g.members.map { m in
+                .object(["key": .string(m.key), "name": .string(m.name ?? setup?.names[m.key] ?? "Display")])
+            }
+            let e: [String: JSONValue] = [
+                "id": .string(g.id.uuidString),
+                "number": .integer(Int64(i + 1)),
+                "members": .array(members),
                 "style": g.style.map(name) ?? .string("default"),
+                "fill": .string(g.fill.rawValue),
+                "bezelMM": .number(g.bezelMM),
                 "screensaver": .bool(g.screensaver),
+                "musicDisplay": .string(g.musicDisplay ?? "automatic"),
             ]
-            if let m = spanMusicDisplay(g) { e["musicDisplay"] = .string(m) }
             return .object(e)
         })
-    }
-
-    /// The span member that shows the music, when the span engine stores one (#5).
-    static func spanMusicDisplay(_ g: SpanGroup) -> String? {
-        Mirror(reflecting: g).children.first { $0.label == "musicDisplay" }.flatMap { $0.value as? String }
     }
 
     /// `display.<key>.<field>`: one display's setting, checked like any other.
@@ -940,7 +952,9 @@ extension AppSettings {
             pins = (try? JSONDecoder().decode([String: DisplayPin].self, from: d)) ?? [:]
         }
         let v = c.value
-        if c.def.key == "displays.mode" {
+        if c.def.key.hasPrefix(SpanEdit.prefix) {
+            try applySpan(c, conn: conn, lib: &lib, pins: &pins)
+        } else if c.def.key == "displays.mode" {
             DisplaySetups.edit(&lib, wallpaperPins: &pins, connected: conn) { $0.mode = v.stringValue == "custom" ? .custom : .same }
         } else {
             let parts = c.def.key.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
@@ -967,6 +981,144 @@ extension AppSettings {
             s.wallpaper["displayStyles"] = nil
         } else if let d = try? JSONEncoder().encode(pins), let j = try? JSONDecoder().decode(JSONValue.self, from: d) {
             s.wallpaper["displayStyles"] = j
+        }
+    }
+}
+
+// MARK: - Span groups (issue #5)
+
+/// update_settings' span keys — the write side of displays.spans:
+///   displays.span.create               = ["<display key>", "<display key>", …]  (2+ connected displays)
+///   displays.span.<group>.style        = a style id or exact name; "default" (or null) = the lineup
+///   displays.span.<group>.musicDisplay = a member's display key; "automatic" (or null)
+///   displays.span.<group>.fill         = fill | fit | stretch
+///   displays.span.<group>.bezelMM      = 0…500 (mm; clamped)
+///   displays.span.<group>.screensaver  = true | false
+///   displays.span.<group>.remove       = true  (unlink: the members go back to the default)
+/// <group> = the group's id, its number in displays.spans (1, 2…) or any member's display key.
+enum SpanEdit {
+    static let prefix = "displays.span."
+    static let create = prefix + "create"
+    static let fields = ["style", "musicDisplay", "fill", "bezelMM", "screensaver", "remove"]
+    static let maxBezelMM = 500.0
+
+    static let help = "Link displays with update_settings {\"displays.span.create\": [\"<key>\", \"<key>\"]} (2+ connected displays; each leaves its own settings and any other group); "
+        + "then displays.span.<group>.<field>, <group> = the group's id, its number or a member's display key: "
+        + "style (a style id or exact name; \"default\" = the lineup), musicDisplay (a member's key; \"automatic\"), fill (fill|fit|stretch), "
+        + "bezelMM (0…500, the gap the frames hide), screensaver (true|false: span the screensaver too), remove (true: unlink; the members go back to the default)."
+
+    /// Apply order inside one patch: create, the field edits, then removals.
+    static func rank(_ key: String) -> Int {
+        guard key.hasPrefix(prefix) else { return 1 }
+        if key == create { return 0 }
+        return key.hasSuffix(".remove") ? 2 : 1
+    }
+
+    /// "<group>.<field>" of a span key.
+    static func parse(_ key: String) -> (group: String, field: String) {
+        let parts = key.dropFirst(prefix.count).split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        return (parts.dropLast().joined(separator: "."), parts.last ?? "")
+    }
+}
+
+extension AppSettings {
+    /// `displays.span.create` / `displays.span.<group>.<field>`: the value checked; the group and
+    /// the displays are resolved against the connected setup when applied (applySpan).
+    static func spanChange(_ key: String, _ v: JSONValue, _ lib: Library) -> Result<Change, SettingsError> {
+        func change(_ label: String, _ value: JSONValue) -> Result<Change, SettingsError> {
+            let def = SettingDef(key: key, label: label, place: "Settings ▸ Displays", meaning: "", type: .readOnly,
+                                 store: .library, gated: true)
+            return .success(Change(def: def, value: value))
+        }
+        if key == SpanEdit.create {
+            var keys: [String] = []
+            if case .array(let a) = v {
+                for e in a {
+                    guard let k = e.stringValue, !k.isEmpty else { keys = []; break }
+                    if !keys.contains(k) { keys.append(k) }
+                }
+            }
+            guard case .array = v, !keys.isEmpty else {
+                return .failure(SettingsError("expected an array of display keys, e.g. [\"<key>\", \"<key>\"] (list_displays or displays.perDisplay)"))
+            }
+            guard keys.count >= 2 else { return .failure(SettingsError("a span needs 2 or more different displays")) }
+            return change("New span", .array(keys.map { .string($0) }))
+        }
+        let (group, field) = SpanEdit.parse(key)
+        guard SpanEdit.fields.contains(field), key.dropFirst(SpanEdit.prefix.count).contains(".") else {
+            return .failure(SettingsError("expected displays.span.create or displays.span.<group>.<field>, field one of \(SpanEdit.fields.joined(separator: ", "))"))
+        }
+        guard !group.isEmpty else { return .failure(SettingsError("no group: its id, number or a member's display key (get_settings displays.spans)")) }
+        let label = "Span \(group) ▸ \(field)"
+        switch field {
+        case "style":
+            if v == .null || v.stringValue == "default" { return change(label, .null) }
+            guard let str = v.stringValue,
+                  let p = lib.presets.first(where: { $0.id.uuidString == str.uppercased() || $0.name == str }) else {
+                return .failure(SettingsError("no such style (pass an id or exact name from list_styles, or \"default\")"))
+            }
+            return change(label, .string(p.id.uuidString))
+        case "musicDisplay":
+            if v == .null || v.stringValue == "automatic" { return change(label, .null) }
+            guard let str = v.stringValue, !str.isEmpty else { return .failure(SettingsError("expected a member's display key or \"automatic\"")) }
+            return change(label, .string(str))
+        case "fill":
+            guard let str = v.stringValue, SpanGroup.Fill(rawValue: str) != nil else {
+                return .failure(SettingsError("\(v.display) isn't one of \(SpanGroup.Fill.allCases.map(\.rawValue).joined(separator: ", "))"))
+            }
+            return change(label, .string(str))
+        case "bezelMM":
+            guard let n = v.doubleValue, n.isFinite else {
+                return .failure(SettingsError("expected a number of millimetres, 0…\(fmt(SpanEdit.maxBezelMM))"))
+            }
+            return change(label, .number(min(max(n, 0), SpanEdit.maxBezelMM)))
+        case "screensaver":
+            guard let b = v.boolValue else { return .failure(SettingsError("expected true or false")) }
+            return change(label, .bool(b))
+        default: // remove
+            guard v.boolValue == true else { return .failure(SettingsError("pass true to unlink the group")) }
+            return change(label, .bool(true))
+        }
+    }
+
+    /// One span edit on the setup of the connected displays.
+    static func applySpan(_ c: Change, conn: [DisplaySetups.Connected], lib: inout Library,
+                          pins: inout [String: DisplayPin]) throws {
+        let v = c.value
+        let connected = conn.map(\.key)
+        if c.def.key == SpanEdit.create {
+            var keys: [String] = []
+            if case .array(let a) = v { keys = a.compactMap(\.stringValue) }
+            let unknown = keys.filter { !connected.contains($0) }
+            guard unknown.isEmpty else {
+                throw SettingsError("display \(unknown.joined(separator: ", ")) isn't connected (displays.perDisplay lists the connected ones: "
+                                    + connected.joined(separator: ", ") + ") — nothing was changed")
+            }
+            DisplaySetups.edit(&lib, wallpaperPins: &pins, connected: conn) { $0.span(keys) }
+            return
+        }
+        let (ref, field) = SpanEdit.parse(c.def.key)
+        let spans = lib.displaySetup(for: connected)?.spans ?? []
+        var found = spans.first { $0.id.uuidString == ref.uppercased() } ?? spans.first { $0.members.contains { $0.key == ref } }
+        if found == nil, let n = Int(ref), n >= 1, n <= spans.count { found = spans[n - 1] }
+        guard let group = found else {
+            let known = spans.isEmpty ? "there are none in the current setup" : "displays.spans lists \(spans.count)"
+            throw SettingsError("no span group “\(ref)” (\(known); name one by its id, its number or a member's display key) — nothing was changed")
+        }
+        if field == "musicDisplay", let k = v.stringValue, !group.members.contains(where: { $0.key == k }) {
+            throw SettingsError("\(k) isn't in that span (members: " + group.members.map(\.key).joined(separator: ", ")
+                                + ") — pass a member's key or \"automatic\"; nothing was changed")
+        }
+        DisplaySetups.edit(&lib, wallpaperPins: &pins, connected: conn) { setup in
+            guard let i = setup.spans.firstIndex(where: { $0.id == group.id }) else { return }
+            switch field {
+            case "style": setup.spans[i].style = v.stringValue.flatMap(UUID.init)
+            case "musicDisplay": setup.spans[i].musicDisplay = v.stringValue
+            case "fill": setup.spans[i].fill = v.stringValue.flatMap(SpanGroup.Fill.init) ?? .fill
+            case "bezelMM": setup.spans[i].bezelMM = v.doubleValue ?? 0
+            case "screensaver": setup.spans[i].screensaver = v.boolValue ?? true
+            default: for m in group.members { setup.removeFromSpan(m.key) }
+            }
         }
     }
 }

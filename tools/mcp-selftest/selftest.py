@@ -598,6 +598,148 @@ ok(upd({"weather.location": "auto"}), "  → and back to automatic")
 os.remove(os.path.join(T, "ai-settings.json"))
 err(tc.call("app_action", {"action": "show_setup_guide"}), "app_action needs the running app", "isn't running")
 err(tc.call("app_action", {"action": "format_disk"}), "unknown action", "isn't one of")
+
+# ---------------------------------------------------------------- span groups (#5) over update_settings
+print("== span groups (offline; a saved setup for three fake displays)")
+SP = new_store()
+seed = library(T)
+GH = next(p["id"] for p in seed["presets"] if p["name"] == "Golden Hour")
+AU = next(p["id"] for p in seed["presets"] if p["name"] == "Aurora")
+SETUP_ID = "5E7C0000-0000-4000-8000-000000000001"
+seed["displaySetups"] = [
+    {"id": SETUP_ID, "displays": ["DISPLAY-A", "DISPLAY-B", "DISPLAY-C"],
+     "names": {"DISPLAY-A": "Built-in Retina Display", "DISPLAY-B": "LG HDR 4K", "DISPLAY-C": "Studio Display"},
+     "mode": "custom", "custom": {"DISPLAY-C": {"screensaverStyle": AU}}, "spans": [], "seen": time.time() - 60},
+    {"id": "5E7C0000-0000-4000-8000-000000000002", "displays": ["DISPLAY-A"], "names": {"DISPLAY-A": "Built-in Retina Display"},
+     "mode": "same", "custom": {}, "spans": [], "seen": time.time() - 86400},
+]
+seed.pop("displayStyles", None)
+with open(os.path.join(SP, "library.json"), "w") as f:
+    json.dump(seed, f)
+sc_ = Client(SP, DOTSTUDIO_MCP_FAKE_DISPLAYS="DISPLAY-A=Built-in Retina Display,DISPLAY-B=LG HDR 4K,DISPLAY-C=Studio Display")
+sc_.init()
+
+
+def spupd(patch):
+    return sc_.call("update_settings", {"settings": patch})
+
+
+def cur_setup():
+    return next(s for s in library(SP)["displaySetups"] if s["id"] == SETUP_ID)
+
+
+def spans_read():
+    return settings_of(sc_.call("get_settings", {"group": "displays"}))
+
+
+st = spans_read()
+check(st["displays.spans"]["value"] == [] and "displays.span.create" in st["displays.spans"]["howToChange"]
+      and "displays.span.create" in st["displays.spans"]["meaning"], "displays.spans: none yet, and says how to make one")
+check(st["displays.perDisplay"]["value"]["DISPLAY-C"]["state"] == "custom", "  the seeded setup is the current one (DISPLAY-C custom)")
+
+# refusals before any group: nothing changes
+before = library(SP)
+err(spupd({"displays.span.create": ["DISPLAY-A"]}), "create: one display refused", "2 or more")
+err(spupd({"displays.span.create": ["DISPLAY-A", "DISPLAY-A"]}), "create: the same display twice refused", "2 or more")
+err(spupd({"displays.span.create": "DISPLAY-A"}), "create: not an array refused", "array")
+err(spupd({"displays.span.create": ["DISPLAY-A", 7]}), "create: a non-string key refused", "array")
+err(spupd({"displays.span.create": ["DISPLAY-A", "NOPE"]}), "create: an unknown display refused, naming it", "NOPE")
+err(spupd({"displays.span.1.fill": "fit"}), "a group that doesn't exist (no groups yet)", "no span group")
+err(spupd({"displays.span.create": ["DISPLAY-A", "DISPLAY-B"], "music.show": "huge"}), "create with a bad value elsewhere: whole patch refused", "isn't one of")
+check(library(SP) == before, "  → refused span patches changed nothing")
+
+# create
+r = spupd({"displays.span.create": ["DISPLAY-A", "DISPLAY-B"]})
+ok(r, "create a span of DISPLAY-A + DISPLAY-B")
+check("Displays" in text(r), "  → the change is described (" + text(r)[:80] + ")")
+g = cur_setup()["spans"]
+check(len(g) == 1 and [m["key"] for m in g[0]["members"]] == ["DISPLAY-A", "DISPLAY-B"] and g[0].get("style") is None,
+      "  → library.json: one group, A + B, the default style")
+GID = g[0]["id"]
+st = spans_read()
+sp = st["displays.spans"]["value"]
+check(len(sp) == 1 and sp[0]["id"] == GID and sp[0]["number"] == 1 and sp[0]["style"] == "default" and sp[0]["fill"] == "fill"
+      and sp[0]["bezelMM"] == 0 and sp[0]["screensaver"] is True and sp[0]["musicDisplay"] == "automatic"
+      and [m["key"] for m in sp[0]["members"]] == ["DISPLAY-A", "DISPLAY-B"] and sp[0]["members"][1]["name"] == "LG HDR 4K",
+      "get_settings displays.spans reads it back (id, number, members, style, fill, bezelMM, screensaver, musicDisplay)")
+check(st["displays.perDisplay"]["value"]["DISPLAY-A"]["state"] == "spanned" and st["displays.perDisplay"]["value"]["DISPLAY-B"]["state"] == "spanned"
+      and st["displays.perDisplay"]["value"]["DISPLAY-C"]["state"] == "custom", "  → A and B spanned, C keeps its own")
+
+# fields, addressed by member key, number and id
+ok(spupd({"displays.span.DISPLAY-A.style": "Golden Hour"}), "style by name, group by a member's key")
+check(cur_setup()["spans"][0]["style"] == GH and spans_read()["displays.spans"]["value"][0]["style"]["name"] == "Golden Hour",
+      "  → stored as the style's id, read back by name")
+ok(spupd({"displays.span.1.style": "default"}), "style back to default, group by number")
+check(cur_setup()["spans"][0].get("style") is None, "  → the lineup again")
+ok(spupd({f"displays.span.{GID.lower()}.style": AU}), "style by id, group by its id (any case)")
+check(cur_setup()["spans"][0]["style"] == AU, "  → Aurora")
+ok(spupd({"displays.span.1.style": None}), "style null = default")
+check(cur_setup()["spans"][0].get("style") is None, "  → default")
+ok(spupd({"displays.span.1.fill": "fit", "displays.span.1.bezelMM": 12.5, "displays.span.1.screensaver": False,
+          "displays.span.DISPLAY-B.musicDisplay": "DISPLAY-B"}), "fill, bezel, screensaver and music display in one patch")
+g = cur_setup()["spans"][0]
+check(g["fill"] == "fit" and g["bezelMM"] == 12.5 and g["screensaver"] is False and g["musicDisplay"] == "DISPLAY-B",
+      "  → stored (fit, 12.5 mm, screensaver per display, music on DISPLAY-B)")
+sp = spans_read()["displays.spans"]["value"][0]
+check(sp["fill"] == "fit" and sp["bezelMM"] == 12.5 and sp["screensaver"] is False and sp["musicDisplay"] == "DISPLAY-B", "  → and read back")
+ok(spupd({"displays.span.1.bezelMM": 9999}), "bezel past 500 mm is clamped")
+check(cur_setup()["spans"][0]["bezelMM"] == 500, "  → 500")
+ok(spupd({"displays.span.1.bezelMM": -3}), "a negative bezel is clamped")
+check(cur_setup()["spans"][0]["bezelMM"] == 0, "  → 0")
+ok(spupd({"displays.span.1.musicDisplay": "automatic", "displays.span.1.fill": "stretch"}), "music display back to automatic; stretch")
+g = cur_setup()["spans"][0]
+check(g.get("musicDisplay") is None and g["fill"] == "stretch", "  → automatic, stretch")
+
+# refusals on a group
+before = library(SP)
+err(spupd({"displays.span.1.musicDisplay": "DISPLAY-C"}), "music display that isn't a member refused", "isn't in that span")
+err(spupd({"displays.span.1.musicDisplay": "NOPE"}), "music display that isn't a display refused", "isn't in that span")
+err(spupd({"displays.span.1.fill": "zoom"}), "fill outside fill/fit/stretch refused", "isn't one of")
+err(spupd({"displays.span.1.style": "No Such Style"}), "unknown style refused", "no such style")
+err(spupd({"displays.span.1.bezelMM": "wide"}), "bezel not a number refused", "number")
+err(spupd({"displays.span.1.screensaver": "yes"}), "screensaver not a bool refused", "true or false")
+err(spupd({"displays.span.1.remove": False}), "remove false refused", "pass true")
+err(spupd({"displays.span.1.colour": "red"}), "unknown field refused, listing the fields", "musicDisplay")
+err(spupd({"displays.span.fill": "fit"}), "no group in the key refused", "displays.span.<group>.<field>")
+err(spupd({"displays.span.2.fill": "fit"}), "a group number past the list refused", "no span group")
+err(spupd({"displays.span.DISPLAY-C.fill": "fit"}), "a display that isn't spanned doesn't name a group", "no span group")
+err(spupd({"displays.span.NOPE.fill": "fit"}), "an unknown group refused", "no span group")
+err(spupd({"displays.spans": []}), "displays.spans itself is read-only, says how", "displays.span.create")
+err(spupd({"displays.span.1.fill": "fit", "displays.span.1.musicDisplay": "DISPLAY-C"}), "a good edit with a bad one: whole patch refused", "isn't in that span")
+check(library(SP) == before, "  → refused group edits changed nothing")
+
+# a new group takes its displays from the old one and from their own settings; addressed in the same patch
+ok(spupd({"displays.span.create": ["DISPLAY-B", "DISPLAY-C"], "displays.span.DISPLAY-C.style": "Golden Hour",
+          "displays.span.DISPLAY-C.musicDisplay": "DISPLAY-C"}), "create B + C and style it in the same patch")
+s = cur_setup()
+check(len(s["spans"]) == 1 and [m["key"] for m in s["spans"][0]["members"]] == ["DISPLAY-B", "DISPLAY-C"]
+      and s["spans"][0]["style"] == GH and s["spans"][0]["musicDisplay"] == "DISPLAY-C",
+      "  → B left A's group (which dissolved), the new group is styled, music on C")
+check("DISPLAY-C" not in s.get("custom", {}), "  → C's own settings were dropped (a display is in one state)")
+st = spans_read()["displays.perDisplay"]["value"]
+check(st["DISPLAY-A"]["state"] == "default" and st["DISPLAY-B"]["state"] == "spanned" and st["DISPLAY-C"]["state"] == "spanned",
+      "  → A default, B and C spanned")
+
+# the user's “Let AI change what plays” gates span edits
+with open(os.path.join(SP, "ai-settings.json"), "w") as f:
+    json.dump({"allowPlaybackChanges": False}, f)
+err(spupd({"displays.span.create": ["DISPLAY-A", "DISPLAY-B"]}), "create refused while playback changes are off", "turned off")
+err(spupd({"displays.span.1.remove": True}), "remove refused while playback changes are off", "turned off")
+os.remove(os.path.join(SP, "ai-settings.json"))
+
+# unlink
+ok(spupd({"displays.span.DISPLAY-B.remove": True}), "remove (unlink) the group by a member's key")
+s = cur_setup()
+check(s["spans"] == [] and spans_read()["displays.spans"]["value"] == [], "  → no groups left")
+st = spans_read()["displays.perDisplay"]["value"]
+check(all(st[k]["state"] == "default" for k in ("DISPLAY-A", "DISPLAY-B", "DISPLAY-C")), "  → every member back to the default")
+ok(spupd({"displays.span.create": ["DISPLAY-A", "DISPLAY-C"], "displays.span.DISPLAY-A.remove": True}), "create and remove in one patch: removal applies last")
+check(cur_setup()["spans"] == [], "  → nothing left linked")
+other = next(s for s in library(SP)["displaySetups"] if s["id"] != SETUP_ID)
+check(other["spans"] == [] and other["displays"] == ["DISPLAY-A"], "the other saved setup was left alone")
+sc_.close()
+shutil.rmtree(SP, ignore_errors=True)
+
 tc.close()
 shutil.rmtree(T, ignore_errors=True)
 
