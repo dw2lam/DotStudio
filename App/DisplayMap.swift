@@ -247,14 +247,17 @@ private struct DisplayMapCanvas: View {
         let isSelected = t.key == selected && setup?.play != .same
         let out = picture && !t.member
         let name = roster.display(t.key)?.name ?? "Display"
-        let own = setup?.play == .each && !center.ownSettings(t.key).isEmpty
+        // Own settings in effect here (Different on each, or beside / under a span on what it
+        // doesn't cover): the dot, and a mark for a surface that's Off, a colour or an image.
+        let own = setup.map { $0.ownSettingsApply && !center.effectiveOwn(t.key, in: $0).isEmpty } ?? false
+        let marks = setup.map { s in TileMark.marks(DisplaySurface.allCases.map { center.content(t.key, in: s, surface: $0) }) } ?? []
         let shape = RoundedRectangle(cornerRadius: console ? 3 : 6, style: .continuous)
         let fill: Color = console ? (isSelected ? ConsoleInk.surfaceHigh : ConsoleInk.surface)
                                   : (isSelected ? Color.accentColor.opacity(0.30) : Color.accentColor.opacity(0.13))
         let stroke: Color = isSelected ? (console ? ConsoleInk.signal : Color.accentColor)
                                        : (console ? ConsoleInk.outline : Color.accentColor.opacity(0.55))
-        return DisplayTileFace(number: number(t.key), name: name, own: own,
-                         estimated: picture && t.member && t.estimated, height: h)
+        return DisplayTileFace(number: number(t.key), name: name, own: own, marks: marks,
+                               estimated: picture && t.member && t.estimated, height: h)
             .frame(width: w, height: h)
             .background(shape.fill(fill))
             .overlay(shape.strokeBorder(stroke, style: StrokeStyle(lineWidth: isSelected ? 2 : 1, dash: out ? [4, 3] : [])))
@@ -265,7 +268,8 @@ private struct DisplayMapCanvas: View {
             .gesture(drag(t, k: f.k), including: picture && t.member ? .all : .subviews)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Display \(number(t.key)), \(name)\(out ? ", not in the picture" : "")"
-                                + (picture && t.member && t.estimated ? ", size estimated" : ""))
+                                + (picture && t.member && t.estimated ? ", size estimated" : "")
+                                + marks.map { ", " + $0.spoken }.joined())
             .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
             .accessibilityAction { center.select(t.key) }
     }
@@ -312,12 +316,67 @@ private struct DisplayMapCanvas: View {
     }
 }
 
+/// What a tile marks beside its number: a surface showing a colour (its swatch), an image or
+/// nothing (Off) — once per kind, the screensaver's first.
+enum TileMark: Hashable {
+    case color(String)
+    case image
+    case off
+
+    static func marks(_ contents: [DisplayContent]) -> [TileMark] {
+        var out: [TileMark] = []
+        for c in contents {
+            let m: TileMark?
+            switch c {
+            case .color(let hex): m = .color(hex)
+            case .image: m = .image
+            case .off: m = .off
+            case .style: m = nil
+            }
+            if let m, !out.contains(m) { out.append(m) }
+        }
+        return out
+    }
+
+    var spoken: String {
+        switch self {
+        case .color: return "a colour"
+        case .image: return "an image"
+        case .off: return "off"
+        }
+    }
+}
+
+/// One mark, as small as the dot beside it.
+private struct TileMarkView: View {
+    @Environment(\.consoleSettings) private var console
+    @ScaledLength(relativeTo: .caption2) private var size: CGFloat = 9
+    let mark: TileMark
+
+    var body: some View {
+        switch mark {
+        case .color(let hex):
+            let rgb = DisplayContent.color(hex).rgb ?? (0, 0, 0)
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(Color(.sRGB, red: rgb.r, green: rgb.g, blue: rgb.b))
+                .overlay(RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .strokeBorder(console ? ConsoleInk.hairline : Color.primary.opacity(0.35), lineWidth: 1))
+                .frame(width: size, height: size)
+        case .image:
+            Image(systemName: "photo").font(.system(size: size, weight: .semibold))
+        case .off:
+            Image(systemName: "circle.slash").font(.system(size: size, weight: .semibold))
+        }
+    }
+}
+
 /// A tile's face: the Identify number, the name, and flags — as much as its size allows.
 private struct DisplayTileFace: View {
     @Environment(\.consoleSettings) private var console
     let number: Int
     let name: String
     let own: Bool
+    var marks: [TileMark] = []
     let estimated: Bool
     let height: CGFloat
 
@@ -326,6 +385,7 @@ private struct DisplayTileFace: View {
             HStack(spacing: Space.xxs) {
                 Text("\(number)").textRole(.headline).monospacedDigit()
                 if own { OwnSettingsDot() }
+                ForEach(marks, id: \.self) { TileMarkView(mark: $0) }
             }
             if height > 40 {
                 Text(name).textRole(.caption2).lineLimit(1).minimumScaleFactor(0.7)

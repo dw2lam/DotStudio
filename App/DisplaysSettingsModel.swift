@@ -182,6 +182,69 @@ final class DisplaySetupCenter: ObservableObject {
     /// Every setting on a display back to the default.
     func reset(_ key: String) { setOverride(key) { $0 = DisplayOverrides() } }
 
+    /// What one surface shows on a display (its own settings): nil = the default.
+    func setContent(_ key: String, _ content: DisplayContent?, for surface: DisplaySurface) {
+        Breadcrumbs.note("displays: \(surface.rawValue) → \(Self.kind(content))")
+        setOverride(key) { $0.setContent(content, for: surface) }
+    }
+
+    private static func kind(_ c: DisplayContent?) -> String {
+        switch c {
+        case nil, .style(nil)?: return "default"
+        case .style?: return "style"
+        case .color?: return "colour"
+        case .image?: return "image"
+        case .off?: return "off"
+        }
+    }
+
+    /// A picture the user picked for a display: copied into the store's media folder (where the
+    /// sandboxed saver reads it, as the Source's own image is), then shown on `surface`, keeping
+    /// the fill it had. False when the copy failed (the alert says why).
+    @discardableResult
+    func importImage(_ url: URL, for key: String, surface: DisplaySurface) -> Bool {
+        guard let model else { return false }
+        let ok = url.startAccessingSecurityScopedResource()
+        defer { if ok { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let name = try model.store.importMedia(from: url)
+            var fill = SpanGroup.Fill.fill
+            if case .image(let i) = model.library.ownSettings(key).content(surface) { fill = i.fill }
+            setContent(key, .image(DisplayImage(file: name, fill: fill)), for: surface)
+            return true
+        } catch {
+            NSLog("DotStudio display image import failed: \(error)")
+            model.storeAlert = StoreAlert(title: "Couldn't Import Image",
+                                          message: "“\(url.lastPathComponent)” couldn't be copied into your library: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    /// Where music shows on this desk (nil or every display = as before). Goes through the
+    /// setup like the other desk-wide choices. Music put on a display that's in a span makes it
+    /// that span's music member too (SpanGroup.musicDisplay), so the span's presentation and the
+    /// desk's placement never name two different displays.
+    func setMusic(_ placement: MusicPlacement?) {
+        Breadcrumbs.note("displays: music \(placement.map { $0.isDefault ? "all" : "one, others \($0.others.rawValue)" } ?? "all")")
+        edit { s in
+            s.music = (placement?.isDefault ?? true) ? nil : placement
+            if case .one(let k?)? = placement?.target, let i = s.spans.firstIndex(where: { $0.members.contains { $0.key == k } }) {
+                s.spans[i].musicDisplay = k
+            }
+        }
+    }
+
+    /// A display's own settings in effect on this desk (empty: it plays the default or a span
+    /// covers everything it shows) — what the map marks.
+    func effectiveOwn(_ key: String, in setup: DisplaySetup) -> DisplayOverrides {
+        model?.library.effectiveOverrides(key, in: setup) ?? DisplayOverrides()
+    }
+
+    /// What a surface shows on a connected display now (a span's style, its own content, or the default).
+    func content(_ key: String, in setup: DisplaySetup, surface: DisplaySurface) -> DisplayContent {
+        model?.library.content(key, in: setup, surface: surface) ?? .style(nil)
+    }
+
     /// Forget a remembered display (never a connected one: it would only be remembered again).
     func forget(_ key: String) {
         guard let model, DisplayRoster.shared.display(key) == nil else { return }
