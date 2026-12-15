@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.7.2 — Every display, your way
+
+### New
+- **What each display shows.** In Settings › Displays, each display's screensaver and wallpaper
+  can each play a style, a solid colour, a picture (one of yours or a built-in photo) or nothing
+  at all. A colour or picture costs no power: it's drawn once and then left alone.
+- **Span what you want.** A span can cover the screensaver, the wallpaper or both. Spanning just
+  the wallpaper lets each display keep its own screensaver.
+- **Mix on one desk.** Span two displays and give the third its own style, a colour, a picture,
+  or turn it off.
+- **Music where you want it.** Show music on every display, or on one. While it plays, the
+  other displays can keep playing, continue the music's backdrop as one picture, spread the album
+  art across them, or go dark.
+
+### Fixed
+- The screensaver no longer stutters when several displays play at once. Each display now plays
+  at a rate its screen can show evenly, one display can no longer hold up another, and displays
+  playing the same style move in step.
+- A spanned screensaver no longer pauses on its first frame.
+- A light band under the menu bar over the live wallpaper is gone: each covered display's
+  desktop picture now matches what it plays, and your own picture comes back when the wallpaper
+  stops or is off on that display.
+- A display with its wallpaper off no longer gets a lock-screen still as its desktop picture.
+
 ## 1.7.1 — Every display
 
 ### New
