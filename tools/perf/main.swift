@@ -39,7 +39,8 @@ var fpsList: [Double] = [30, 120]
 var seconds = 4.0
 var only: [String] = []
 var W = 3024, H = 1964
-/// --power ac|battery|lowpower: run the real power policy instead of --fps. saver: pins the saver's
+/// --power ac|battery|lowpower: run the real power policy instead of --fps. Every saver mode (saver,
+/// multisaver, desk, deskmusic, …) pins the saver's
 /// power state (DOTSTUDIO_SAVER_FORCE) and paces frames at the interval it then asks for, at the
 /// drawable it sizes. wallpaper: WallpaperBudget with default settings (Balanced, Quality Balanced =
 /// 0.75 of --size, On Battery Efficient) picks fps and drawable; Low Power holds a still.
@@ -58,7 +59,9 @@ while !args.isEmpty {
     }
 }
 
-if let power, mode == "saver" { setenv("DOTSTUDIO_SAVER_FORCE", power, 1) }   // before any DotSaverView
+// Every mode that runs DotSaverViews (saver, multisaver, desk, deskmusic, …) — before any view.
+// The wallpaper reads `power` itself (WallpaperBudget).
+if let power, mode != "wallpaper" { setenv("DOTSTUDIO_SAVER_FORCE", power, 1) }
 
 guard let storeDir = ProcessInfo.processInfo.environment["DOTSTUDIO_STORE_DIR"] else {
     print("set DOTSTUDIO_STORE_DIR to a temp dir"); exit(2)
@@ -984,6 +987,21 @@ case "desk", "deskmusic":
         teardown(fitHosts)
     } else {
         print("deskmusic: music placed on A (Full Screen, Album Art), the others' parts — \(Int(seconds)) s each")
+        /// Draws at the rate the view asks for (battery: 20/24, AC: the refresh), whatever that is.
+        func plays(_ m: Measured) -> Bool { m.asks > 1.5 && Double(m.drawn) >= m.asks * seconds * 0.8 }
+        /// The picture changes over time: a second offscreen frame 0.5 s later differs from `first`.
+        func moves(_ first: CGImage?, _ h: Host, _ name: String) -> Bool {
+            guard let a = first, let r = h.view.perfRenderer else { return false }
+            r.timeBaseEpochOverride = epoch + 2
+            defer { r.timeBaseEpochOverride = epoch }
+            guard let b = r.renderFrame(width: a.width, height: a.height, settled: true) else { return false }
+            let pa = rgba(a), pb = rgba(b)
+            var sum = 0.0
+            for i in pa.indices where i % 4 != 3 { sum += abs(Double(pa[i]) - Double(pb[i])) }
+            let d = sum / Double(a.width * a.height * 3)
+            print(String(format: "      %@: mean change over 2 s of picture time %.2f levels", name, d))
+            return d > 0.05
+        }
         let full = musicSpec(full: .albumArt)
         for others in [MusicPlacement.Others.backdrop, .artwork, .off, .keepPlaying] {
             let l = deskLibrary(3, music: full, placement: MusicPlacement(target: .one(keys[0]), others: others), own: [:])
@@ -996,13 +1014,16 @@ case "desk", "deskmusic":
             let imgs = hosts.indices.map { still(hosts[$0], "deskmusic-\(others.rawValue)-\(keys[$0])") }
             switch others {
             case .backdrop:
-                expect(m[1].drawn > Int(seconds * 20) && m[2].drawn > Int(seconds * 20), "backdrop: the others animate the living art")
+                expect(plays(m[1]) && plays(m[2]) && moves(imgs[1], hosts[1], "B") && moves(imgs[2], hosts[2], "C"),
+                       String(format: "backdrop: the others animate the living art (%.0f / %.0f fps, asking %.0f)",
+                              Double(m[1].drawn) / seconds, Double(m[2].drawn) / seconds, m[1].asks))
                 if let a = imgs[0], let b = imgs[1], let c = imgs[2] {
                     seam(a, b, "backdrop A|B (music display | backdrop)")
                     seam(b, c, "backdrop B|C")
                 }
             case .artwork:
-                expect(m[1].drawn > Int(seconds * 20), "artwork: the others draw the album art (it drifts)")
+                expect(plays(m[1]) && moves(imgs[1], hosts[1], "B"),
+                       String(format: "artwork: the others draw the album art (it drifts; %.0f fps, asking %.0f)", Double(m[1].drawn) / seconds, m[1].asks))
                 if let b = imgs[1], let c = imgs[2] { seam(b, c, "artwork B|C") }
             case .off:
                 expect(m[1].drawn == 0 && m[2].drawn == 0 && m[1].asks <= 1.01 && hosts[1].view.perfHolding,
@@ -1012,7 +1033,10 @@ case "desk", "deskmusic":
                     expect(r + g + bl == 0, "off: the frame is black (\(r),\(g),\(bl))")
                 }
             case .keepPlaying:
-                expect(m[1].drawn > Int(seconds * 40), "keepPlaying: Bounce plays on, no music")
+                let r = hosts[1].view.perfRenderer
+                expect(plays(m[1]) && r?.musicBackdrop == MusicBackdrop.none && r?.musicSpan == nil
+                       && hosts[1].view.perfRenderer?.preset?.name == "Bounce",
+                       String(format: "keepPlaying: Bounce plays on, no music (%.0f fps, asking %.0f)", Double(m[1].drawn) / seconds, m[1].asks))
             }
             teardown(hosts)
         }

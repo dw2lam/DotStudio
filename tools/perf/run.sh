@@ -5,7 +5,8 @@
 #
 # usage: tools/perf/run.sh <renderer|saver|wallpaper|idle|multisaver|spanready|desk|deskmusic|wallstill> [--fps 30,120] [--seconds 4]
 #                          [--only chrome,zen] [--size 3024x1964] [--power ac|battery|lowpower]
-#   --power (saver, wallpaper): the real power policy picks fps and drawable (see main.swift)
+#   --power (every saver mode, wallpaper): the real power policy picks fps and drawable (see main.swift);
+#           without it the saver modes follow this Mac's real power state (battery: 20/24 fps)
 #   PERF_BUILD=dir   build directory (default .dd/perf)      PERF_DEBUG=1   -Onone build
 set -e
 ROOT="${0:A:h:h:h}"
