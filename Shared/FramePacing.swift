@@ -54,6 +54,91 @@ enum FramePacing {
         let n = max((refresh / max(target, 1)).rounded(), 1)
         return refresh / n
     }
+
+    /// The fastest exact divisor of `refresh` at or under `target`: 60 for 120 on a 60 Hz panel
+    /// (the refresh itself is the most it can show), 60 for 90 or 100 on 120 Hz (90 would hold
+    /// frames for 1 and 2 refreshes in turn), 20 for 24 on 60 Hz, 30 for 50 on 60 Hz.
+    static func divisorAtMost(target: Double, refresh: Double) -> Double {
+        guard refresh > 0, target > 0, target.isFinite else { return refresh > 0 ? refresh : target }
+        let n = max((refresh / target - 1e-6).rounded(.up), 1)
+        return refresh / n
+    }
+
+    /// The screensaver's frame rate on a `refresh` Hz display: the style's `target` (Auto: the
+    /// Power Saving limit) within the power `budget`, ALWAYS snapped to an exact divisor of THIS
+    /// display's refresh — never above it (`divisorAtMost`), whether or not a budget applies.
+    /// Unsnapped, an Auto style asked the host for 120 fps on a 60 Hz panel: the frames queued up,
+    /// the layer ran out of drawables, and nextDrawable blocked the one main thread every
+    /// display's saver draws on, stalling all of them; and 50 on 60 Hz judders.
+    /// A stepped style (Bloom's 24 fps) follows `rate` (24 on 120 Hz, 30 on 60 Hz, 12 under 15).
+    static func saverRate(target: Double, budget: Double, step: Double?, refresh: Double) -> Double {
+        let capped = min(max(target, 1), budget)
+        if let step { return rate(target: capped, step: step, refresh: refresh) }
+        return divisorAtMost(target: capped, refresh: refresh)
+    }
+}
+
+/// The screensaver's frame clock: each frame's presentation time on a grid of the frame
+/// interval, so the scene time advances by exactly one interval a frame however late the host's
+/// timer fires or however long the displays drawn before it on the shared main thread took.
+///
+/// The grid is host time / interval from host time zero, the same for every view in the process.
+/// A tick maps to a grid point by the view's phase — where its least-late ticks fall between grid
+/// points (a timer is late, never early): a tick up to 0.9 of an interval late keeps its own point,
+/// so timer jitter never flips a frame between two; a fire the timer skipped advances two. A tick
+/// that would land on or before the last frame's point (the view's first tick was a late one)
+/// takes the next and moves the phase there. Should the points ever run more than two intervals
+/// ahead of the clock, one frame keeps the last point (a held frame, not a backward step).
+/// A new view starts on the point another view at the same rate just drew, when one ticked within
+/// half an interval (the host fires every display's timer in the same pass): displays at the same
+/// rate draw the same t at the same frame (lockstep). The time handed out is one interval ahead
+/// (the frame reaches the screen at the next refresh, as a display link's targetTimestamp).
+/// Main thread only (the saver's): `peers` is shared by every view in the process.
+struct FrameGrid {
+    private var index: Int64?
+    private var phase: Double = 0
+    private var interval: Double = 0
+    /// Ticks moved onto the next point (bunched up behind a late one): diagnostics.
+    private(set) var resyncs = 0
+    /// The last point drawn at each rate, and when (host time): for a new view's first point.
+    private static var peers: [Double: (index: Int64, at: Double)] = [:]
+
+    mutating func reset() { index = nil }
+
+    /// The presentation time for a frame drawn at host time `now`, paced every `interval` seconds.
+    mutating func time(now: Double, interval iv: Double) -> Double {
+        guard iv > 0, iv.isFinite, now.isFinite else { return now }
+        if iv != interval { interval = iv; index = nil }
+        let x = now / iv
+        var k: Int64
+        if let last = index {
+            k = Int64((x - phase + 0.1).rounded(.down))
+            if Double(last) - x > 2 {
+                k = last                                   // far ahead of the clock: hold one
+                phase += 1
+                resyncs += 1
+            } else if k <= last {
+                k = last + 1
+                phase = min(phase, x - Double(k))
+                resyncs += 1
+            } else {
+                // Follow the least-late ticks: down at once, up slowly (a host that re-arms its
+                // timer after each frame drifts later; a one-off late tick barely moves it).
+                let p = x - Double(k)
+                phase = p < phase ? p : phase + 0.02 * (p - phase)
+            }
+        } else {
+            if let peer = Self.peers[iv], abs(now - peer.at) < iv / 2 {
+                k = peer.index
+            } else {
+                k = Int64(x.rounded(.down))
+            }
+            phase = x - Double(k)
+        }
+        index = k
+        Self.peers[iv] = (k, now)
+        return Double(k + 1) * iv
+    }
 }
 
 /// The scene time a stepped style (FramePacing.steppedFPS) is drawn at, so its steps land evenly

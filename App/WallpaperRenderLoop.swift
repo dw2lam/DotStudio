@@ -259,6 +259,8 @@ final class WallpaperRenderLoop {
         var mediaPaused = false
         /// Its part of a span (nil: its own picture).
         var span: SpanSlice?
+        /// The renderer's skippedFrames at the last stats line.
+        var skippedLogged = 0
 
         init(id: CGDirectDisplayID, token: UInt64, layer: CAMetalLayer, link: CADisplayLink,
              renderer: MetalRenderer, config: WallpaperSurfaceConfig) {
@@ -492,34 +494,46 @@ final class WallpaperRenderLoop {
         guard let s = surfaces[id] else { return }
         guard state.canDraw, state.visible.contains(id) else { pauseLink(s); return }
         if debug { s.pacing.tick() }
-        draw(s, fromLink: true, presentAt: presentAt)
+        let drawn = draw(s, fromLink: true, presentAt: presentAt)
         noteStats()
-        // A clock only animates around a change; hand back to the 1 Hz timer after.
-        if case .clock = state.pacing(id).profile, plan(for: s) != s.plan { setPlans() }
+        // A clock only animates around a change; hand back to the 1 Hz timer after — with the
+        // frame it holds actually drawn (a link frame may have been skipped, see `draw`).
+        if case .clock = state.pacing(id).profile, plan(for: s) != s.plan {
+            if !drawn { draw(s, fromLink: false, settled: !plan(for: s).isContinuous) }
+            setPlans()
+        }
     }
 
     /// - settled: the frame will be held (no display link runs after it), so it must show
     ///   the end state of any crossfade rather than its first frame.
-    /// - presentAt: the display link's targetTimestamp: a stepped style (Bloom) times its steps
-    ///   by when the frame is shown rather than when it is encoded (MetalRenderer's StepClock).
-    private func draw(_ s: Surface, fromLink: Bool, settled: Bool = false, presentAt: CFTimeInterval? = nil) {
+    /// - presentAt: the display link's targetTimestamp: every style's time is when the frame is
+    ///   shown rather than when it is encoded (MetalRenderer.encodeFrame; a stepped style's
+    ///   StepClock), so motion stays even whatever the other displays' frames cost this thread.
+    /// A link frame never blocks this thread, which draws every display: with no in-flight slot
+    /// or drawable free for this display it is skipped (counted, see noteStats) and the next link
+    /// frame draws — one display falling behind can't hold up the others. A frame that will be
+    /// held (settled, a clock tick, a first frame) still waits: it must reach the screen.
+    @discardableResult
+    private func draw(_ s: Surface, fromLink: Bool, settled: Bool = false, presentAt: CFTimeInterval? = nil) -> Bool {
         let pacing = s.pacing
         s.renderer.onPresented = (debug && fromLink) ? { pacing.presented($0) } : nil
         // Held once a minute (Still / Low Power / hot): a clock shows the new minute settled.
         s.renderer.settlesClocks = state.still
-        let drawn = s.warming ? boosted { s.renderer.draw(to: s.layer, settled: settled, presentAt: presentAt) }
-                              : s.renderer.draw(to: s.layer, settled: settled, presentAt: presentAt)
-        guard drawn else { return }
+        let waits = !fromLink || settled || !s.hasDrawn
+        let drawn = s.warming ? boosted { s.renderer.draw(to: s.layer, settled: settled, presentAt: presentAt, waits: waits) }
+                              : s.renderer.draw(to: s.layer, settled: settled, presentAt: presentAt, waits: waits)
+        guard drawn else { return false }
         s.warming = false
         framesDrawn += 1
         framesDrawnTotal += 1
         if debugCounts { framesDrawnPerDisplay[s.id, default: 0] += 1 }
-        guard !s.hasDrawn else { return }
+        guard !s.hasDrawn else { return true }
         s.hasDrawn = true
         let id = s.id, token = s.token
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in   // let the GPU land it
             self?.onFirstFrame?(id, token)
         }
+        return true
     }
 
     // Clock ticks: one run-loop timer on this thread, re-armed for each second. The
@@ -586,7 +600,9 @@ final class WallpaperRenderLoop {
         let gpu = surfaces.values.reduce(0) { $0 + $1.renderer.takeGPUSeconds() }
         let pacing = surfaces.values.map {
             let px = $0.layer.drawableSize
-            return "[\(Int(px.width))x\(Int(px.height))] "
+            let skipped = $0.renderer.skippedFrames - $0.skippedLogged
+            $0.skippedLogged = $0.renderer.skippedFrames
+            return "[\(Int(px.width))x\(Int(px.height)) skipped \(skipped)] "
                 + $0.pacing.take(slot: $0.linkRate > 0 ? 1 / $0.linkRate : 0, refresh: $0.config.refreshRate)
         }.joined(separator: " ")
         let span = now - statsSince

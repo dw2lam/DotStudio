@@ -94,6 +94,19 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     private let inFlight: DispatchSemaphore
     /// Every frame's completion block, made once (init): it releases the frame's in-flight slot.
     private let signalInFlight: MTLCommandBufferHandler
+    /// A non-blocking draw(to:)'s drawables, taken from the layer off the drawing thread
+    /// (DrawablePrefetcher): nextDrawable blocks until the layer has one free, and on the thread
+    /// every display draws on that stalled all of them.
+    private var prefetcher: DrawablePrefetcher?
+    /// Frames a non-blocking draw(to:) skipped — no in-flight slot or drawable free, or a span
+    /// copy still compiling after the first frame — for the hosts' diagnostics (never reset).
+    private(set) var skippedFrames = 0
+    /// The animation time t the last frame was drawn at (diagnostics, tools/perf).
+    private(set) var lastFrameTime: Double = 0
+#if DOTSTUDIO_PERF
+    /// tools/perf: seconds the drawing thread spent getting drawables (total, longest).
+    var perfDrawableWait = 0.0, perfDrawableWaitMax = 0.0
+#endif
     /// Zen Garden's planned cart paths and data textures, per configuration on screen (SandGarden in Studio2.swift).
     let sandGardens = SandGarden.Cache()
 
@@ -136,7 +149,11 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     /// on the thread that draws. Custom Scenes and films draw per display (they don't know about
     /// spans); see `spanSupport`.
     var span: SpanSlice? {
-        didSet { if span != nil, oldValue == nil, let preset { prewarmSpan(preset) } }
+        didSet {
+            guard span != oldValue else { return }
+            pipelineConfig &+= 1                    // framePipelinesReady: the span copies it needs
+            if span != nil, oldValue == nil, let preset { prewarmSpan(preset) }
+        }
     }
 
     /// Spanning: start compiling, off this thread, the span copies (SpanEntries.metal) of
@@ -487,9 +504,52 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             // until compiled — a style change never freezes the screen on a compile).
             if !customLink.pipelinesReady(for: preset, device: device, format: pixelFormat) { ready = false }
         }
+        if !spanPipelinesReady(presets) { ready = false }
         if ready { readyConfig = pipelineConfig }
         return ready
     }
+
+    /// Spanning: a pass draws with its span copy (spanPipeline), which has no stand-in — the
+    /// single-display function would draw the wrong part of the picture. So every frame (not only
+    /// the first) waits for the copies its styles need: the saver holds its last frame (or black)
+    /// meanwhile instead of compiling one on the thread every display draws on. The pipeline
+    /// archive doesn't hold span copies (see prewarmSpan), so after each FXPipelines.purge() the
+    /// first spanned frame used to block on a compile here. A weather copy that is still pending
+    /// after `spanWeatherGiveUp` is drawn without (its state can't tell a failure from a build).
+    private func spanPipelinesReady(_ presets: [Preset]) -> Bool {
+        guard let sl = span, let current = preset else { spanWaitSince = nil; return true }
+        if case .perDisplay = MetalRenderer.spanSupport(current) { spanWaitSince = nil; return true }
+        var ready = true, weatherPending = false
+        for p in presets {
+            var names = ScenePipelines.ids(for: p).compactMap(ScenePipelines.functionName)
+            if sl.music != nil, p.effects.contains(where: { $0.enabled && $0.kind == .nowPlaying }) {
+                names.append(FXPipelines.spanMusicFunction)
+            }
+            for name in names where pipelines.spanCopy(of: name, wait: false) == nil {
+                if pipelines.spanState(of: name) != .failed { ready = false }
+            }
+            for name in WeatherLink.functionNames(for: p)
+            where WeatherLink.pipeline(named: name + FXPipelines.spanSuffix, device: device, format: pixelFormat,
+                                       wait: false) == nil {
+                weatherPending = true
+            }
+        }
+        if musicBackdropTarget != .none || musicBackdropKind != .none,
+           pipelines.spanCopy(of: FXPipelines.spanVeilFunction, wait: false) == nil,
+           pipelines.spanState(of: FXPipelines.spanVeilFunction) != .failed {
+            ready = false
+        }
+        if weatherPending {
+            let now = CACurrentMediaTime()
+            let since = spanWaitSince ?? now
+            spanWaitSince = since
+            if now - since < Self.spanWeatherGiveUp { ready = false }
+        }
+        if ready { spanWaitSince = nil }
+        return ready
+    }
+    private var spanWaitSince: CFTimeInterval?
+    static let spanWeatherGiveUp: CFTimeInterval = 5
     /// What framePipelinesReady() checks: bumped whenever the set of styles or backdrops a frame
     /// may draw changes; `readyConfig` = the last one found complete.
     private var pipelineConfig = 0
@@ -770,7 +830,8 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         let down = inU.p0.w > 0.5
         // (spanning: the composite's span copy — the picture's vignette and the music falloff)
         let spanned = !down && inSpan.frame.z > 0
-        let veilSpan = spanned ? pipelines.spanCopy(of: FXPipelines.spanVeilFunction, wait: true) : nil
+        // (fastStart: framePipelinesReady held the frame until it was built — never compile here)
+        let veilSpan = spanned ? pipelines.spanCopy(of: FXPipelines.spanVeilFunction, wait: pipelineMode == .blocking) : nil
         guard let pso = veilSpan ?? veilPipeline(down: down),
               let enc = makeEncoder(cmd, target) else { return }
         var u = inU
@@ -989,24 +1050,72 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     ///   one shortly: finish any crossfade in progress (style, time-base wrap, track change)
     ///   and show the end state, instead of a first fade frame that would stay on screen.
     /// - Returns: whether a frame was encoded and committed.
-    /// - presentAt: when the frame will be on screen (a display link's targetTimestamp), if the
-    ///   host knows it: a stepped style's steps then land on the draws exactly (StepClock).
+    /// - presentAt: when the frame will be on screen (a display link's targetTimestamp, the
+    ///   saver's frame grid — FrameGrid), if the host knows it: every style's time is then taken
+    ///   from it rather than from when the frame happens to be encoded, so motion advances by
+    ///   exactly the frame interval (and a stepped style's steps land on the draws: StepClock).
+    /// - waits: false never blocks the calling thread — the screensaver host draws every
+    ///   display on its one main thread, where a wait for one display's in-flight slot or drawable
+    ///   stalled all of them. With no slot or drawable free the frame is skipped (counted in
+    ///   `skippedFrames`): the previous one stays on screen, and the next tick draws.
     @discardableResult
-    func draw(to layer: CAMetalLayer, settled: Bool = false, presentAt: CFTimeInterval? = nil) -> Bool {
+    func draw(to layer: CAMetalLayer, settled: Bool = false, presentAt: CFTimeInterval? = nil,
+              waits: Bool = true) -> Bool {
         autoreleasepool {
             let ds = layer.drawableSize
             // fastStart (the saver): nothing, not even a drawable, until this frame's pipelines exist.
-            guard preset != nil, ds.width > 0, ds.height > 0, framePipelinesReady() else { return false }
+            guard preset != nil, ds.width > 0, ds.height > 0 else { return false }
+            guard framePipelinesReady() else {
+                if drewOnce { skippedFrames += 1 }     // (a span copy compiling: the last frame holds)
+                return false
+            }
             if texA == nil || texB == nil || drawableSize != ds {
                 drawableSize = ds
                 (texA, texB) = makeOffscreen(width: Int(ds.width), height: Int(ds.height), format: layer.pixelFormat)
             }
-            guard let drawable = layer.nextDrawable() else { return false }
+#if DOTSTUDIO_PERF
+            let w0 = CACurrentMediaTime()
+#endif
+            var slotHeld = false
+            let drawable: CAMetalDrawable
+            if waits {
+                // (a drawable already fetched for this layer first: it would otherwise sit unused)
+                guard let d = prefetcher(for: layer)?.take(size: ds, refill: false) ?? layer.nextDrawable() else { return false }
+                drawable = d
+            } else {
+                guard inFlight.wait(timeout: .now()) == .success else { skippedFrames += 1; return false }
+                slotHeld = true
+                // The drawable fetched in the background since the last frame (and the next one
+                // asked for); none yet: skip. The very first frame takes one here — a fresh
+                // layer has them all free, so that never waits.
+                let fetcher = prefetcher(for: layer, make: true)
+                guard let d = fetcher?.take(size: ds, refill: true) ?? (drewOnce ? nil : layer.nextDrawable()) else {
+                    inFlight.signal()
+                    skippedFrames += 1
+                    return false
+                }
+                drawable = d
+            }
+#if DOTSTUDIO_PERF
+            let w = CACurrentMediaTime() - w0
+            perfDrawableWait += w
+            perfDrawableWaitMax = max(perfDrawableWaitMax, w)
+#endif
             // Every pass writes every pixel (fullscreen triangle, no blending), so the old
             // contents never need loading or clearing (a `.texture` target's actions).
             return encodeFrame(final: .texture(drawable.texture), drawable: drawable, size: ds,
-                               format: layer.pixelFormat, settled: settled, presentAt: presentAt) != nil
+                               format: layer.pixelFormat, settled: settled, presentAt: presentAt,
+                               slotHeld: slotHeld) != nil
         }
+    }
+
+    /// The prefetcher for `layer` (nil unless one was made: `make`). A renderer draws to one
+    /// layer; a new one replaces it.
+    private func prefetcher(for layer: CAMetalLayer, make: Bool = false) -> DrawablePrefetcher? {
+        if let p = prefetcher, p.layer === layer { return p }
+        guard make else { return nil }
+        prefetcher = DrawablePrefetcher(layer: layer)
+        return prefetcher
     }
 
     /// One live frame — the same path as `draw(to:)`: time base, crossfades, slideshow
@@ -1031,15 +1140,17 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
 
     /// Encode and commit one frame of the current preset into `final` (presenting
     /// `drawable` when there is one). Returns the committed command buffer.
+    /// - slotHeld: the caller already took this frame's in-flight slot (a non-blocking draw).
     @discardableResult
     private func encodeFrame(final: PassTarget, drawable: MTLDrawable?, size ds: CGSize, format: MTLPixelFormat,
-                             settled: Bool = false, presentAt: CFTimeInterval? = nil) -> MTLCommandBuffer? {
-        guard framePipelinesReady() else { return nil }
+                             settled: Bool = false, presentAt: CFTimeInterval? = nil,
+                             slotHeld: Bool = false) -> MTLCommandBuffer? {
+        guard framePipelinesReady() else { if slotHeld { inFlight.signal() }; return nil }
         startPendingTransition(CACurrentMediaTime(), settled: settled)
-        guard let preset = preset, let texA = texA, let texB = texB else { return nil }
+        guard let preset = preset, let texA = texA, let texB = texB else { if slotHeld { inFlight.signal() }; return nil }
 
         // Throttle frames-in-flight; released in the command buffer's completion handler.
-        inFlight.wait()
+        if !slotHeld { inFlight.wait() }
         guard let cmd = queue.makeCommandBuffer() else { inFlight.signal(); return nil }
         // (blocks made once: a Swift closure handed to addCompletedHandler is a new block per frame)
         cmd.addCompletedHandler(signalInFlight)
@@ -1055,18 +1166,20 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         if timeBase == .wallClock { syncWallClockOrigin(now, allowWrapFade: drewOnce && !settled) }
         else { wrapInstanceOrigin(now, allowFade: drewOnce && !settled) }
         drewOnce = true
-        let tFree = Float(now - startTime)       // (the Album Art backdrop's own motion: never stepped)
+        // Every style's time is the frame's presentation time when the host knows it (a display
+        // link's target; the saver's frame grid), not `now`: `now` moves with how long the frames
+        // encoded before this one took — on the saver's shared thread, the other displays' — so
+        // a constant-speed scene (Bounce) advanced unevenly and judders. Two displays at the same
+        // rate are handed the same grid times, so they draw the same t; a span's slices on displays
+        // with different refresh rates each show the moment they reach the screen. Kept within
+        // ¼ s of now (a late or stale timestamp never moves the time base far).
+        let at = presentAt.map { min(max($0, now - 0.25), now + 0.25) } ?? now
+        let tFree = Float(at - startTime)        // (the Album Art backdrop's own motion: never stepped)
         var t = tFree
         if let rate = stepRate {
-            // (the presentation time, else now; never behind now: a late link callback)
-            let at = max(presentAt ?? now, now)
             t = Float(stepClock.time(at - startTime, rate: rate, at: at))
         }
-        // A span's slices on displays with different refresh rates each show the moment they
-        // reach the screen (the display link's target), so the seam agrees at every vsync.
-        if span != nil, timeBase == .wallClock, stepRate == nil, let p = presentAt, p > now {
-            t = Float(Double(t) + min(p - now, 0.25))
-        }
+        lastFrameTime = Double(t)
         frameSpan = makeFrameSpan(ds, preset: preset)
         defer { frameSpan = nil }
         let lapse = lapseClock(at: now)
@@ -1174,7 +1287,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
                 if let fo = fadeOld, let fn = fadeNew {
                     // Outgoing chain → fadeOld (its own time base keeps its motion coherent).
                     encodePasses(cmd, final: .texture(fo), pingA: texA, pingB: texB,
-                                 size: drawableSize, time: Float(now - out.startTime),
+                                 size: drawableSize, time: Float(at - out.startTime),
                                  preset: out.preset, source: source,
                                  sourceTex: media?.currentTexture() ?? outSlides?.texA,
                                  slides: outSlides, effects: out.effects, packedUniforms: out.packed,
@@ -1926,9 +2039,14 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         guard let base = name else { return nil }
         let key = base + "/\(format.rawValue)"
         if let p = spanPSO[key] { return p }
+        // fastStart (the saver) never compiles here, on the thread every display draws on:
+        // framePipelinesReady held the frame until the copy was built. One still pending (a weather
+        // copy past spanWeatherGiveUp) draws without it this frame and is asked for again next.
+        let waits = pipelineMode == .blocking
         let p = weather
-            ? WeatherLink.pipeline(named: base + FXPipelines.spanSuffix, device: device, format: format)
-            : pipelines.spanCopy(of: base, wait: true)
+            ? WeatherLink.pipeline(named: base + FXPipelines.spanSuffix, device: device, format: format, wait: waits)
+            : pipelines.spanCopy(of: base, wait: waits)
+        if p == nil, !waits, weather || pipelines.spanState(of: base) != .failed { return nil }
         spanPSO[key] = p
         return p
     }
@@ -2165,5 +2283,47 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
                        bytesPerRow: bytesPerRow, space: cs, bitmapInfo: info,
                        provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    }
+}
+
+/// Takes a layer's next drawable on a background queue, so the thread that draws never waits
+/// in nextDrawable (which blocks until the layer has a drawable free — up to a second with
+/// allowsNextDrawableTimeout). The drawing thread `take`s what was fetched since its last frame,
+/// or nothing yet (it skips the frame), and asks for the next. One drawable at most is parked
+/// here; with the layer's pool of 3 that leaves one on screen and one in flight. A parked
+/// drawable of an old size (the drawable was resized since) is dropped, back to the pool.
+final class DrawablePrefetcher {
+    let layer: CAMetalLayer
+    private let queue = DispatchQueue(label: "DotStudio drawables", qos: .userInteractive)
+    private let lock = NSLock()
+    private var parked: CAMetalDrawable?
+    private var fetching = false
+
+    init(layer: CAMetalLayer) { self.layer = layer }
+
+    /// The drawable fetched for the next frame if there is one of `size`; `refill` asks for the
+    /// next one at once (unless a fetch is already under way).
+    func take(size: CGSize, refill: Bool) -> CAMetalDrawable? {
+        lock.lock()
+        var d = parked
+        parked = nil
+        let start = refill && !fetching
+        if start { fetching = true }
+        lock.unlock()
+        if let t = d?.texture, t.width != Int(size.width) || t.height != Int(size.height) { d = nil }
+        if start {
+            queue.async { [weak self] in
+                // (its own pool: a drawable, its IOSurface and texture never outlive the fetch)
+                autoreleasepool {
+                    guard let self else { return }
+                    let next = self.layer.nextDrawable()
+                    self.lock.lock()
+                    self.parked = next
+                    self.fetching = false
+                    self.lock.unlock()
+                }
+            }
+        }
+        return d
     }
 }
