@@ -4,19 +4,64 @@
 //
 //    • Library.knownDisplays — every display DotStudio has seen, remembered by its stable key
 //      (DisplayIdentity.key — CGDisplayCreateUUIDFromDisplayID, "#2"/"#3" for identical
-//      monitors) and its last-seen name, with ITS OWN settings (DisplayOverrides: screensaver
-//      style, wallpaper on / style, frame rate, quality, music, lock picture). The settings
-//      belong to the display, not to a desk: they come back on any desk it's plugged into. A
-//      display back under a new UUID is matched again by name (one-to-one, unambiguous).
+//      monitors) and its last-seen name, with ITS OWN settings (DisplayOverrides: what its
+//      screensaver and its wallpaper show — DisplayContent: a style, a colour, an image or off —
+//      frame rate, quality, music, lock picture). The settings belong to the display, not to a
+//      desk: they come back on any desk it's plugged into. A display back under a new UUID is
+//      matched again by name (one-to-one, unambiguous).
 //
 //    • Library.displaySetups — each COMBINATION of displays used together (a desk). A setup
-//      keeps only what's about the combination: how its displays play —
-//        Same on all   (mode .same, no span)  every display plays the default;
-//        Each its own  (mode .custom)         each display plays its own settings;
-//        One picture   (spans not empty)      one picture across the span group's displays,
-//                                             each member placed where it sits on the desk —
-//      and the span groups with each member's placement (keyed by display key + name).
-//      Plugging into a set seen before brings that back.
+//      keeps only what's about the combination: `mode` (Same on all / Each its own), its span
+//      groups (one picture across some of its displays, each member placed where it sits on the
+//      desk; each group spans the screensaver, the wallpaper or both — SpanGroup.covers), and
+//      where music shows (MusicPlacement, Shared/MusicPlacement.swift). Plugging into a set seen
+//      before brings that back.
+//
+//  ── API for the UI and the renderers (all pure; `connected` = the connected display keys) ──
+//
+//    What a surface shows on a display — the ONE resolution (app, saver, dotstudio-mcp):
+//      Library.screensaverContent(display:connected:) -> DisplayContent
+//      Library.wallpaperContent(display:connected:)   -> DisplayContent   (.off = no wallpaper)
+//      Library.content(_:in:surface:)                 -> DisplayContent   (a given setup)
+//      Library.spanForScreensaver(display:connected:) / spanForWallpaper(…) -> SpanGroup?
+//      SpanHosting.plan(lib, displays:, editing:, surface: .wallpaper) / SpanHosting.saverSpan(lib, key:, displays:)
+//      Library.effectiveOverrides(_:in:surface:) / (display:connected:surface:) — the own
+//        settings in effect (frame rate, quality, music, lock picture too)
+//      Library.musicSpec(display:connected:surface:) and Library.musicRole(display:displays:surface:)
+//      Library.setupScreensaverStyle / pinnedPreset — 1.7.1's style-only answers, still right
+//        for styles (a colour / image / off answers "the default" there)
+//    Rules:
+//      1. A span group covering that surface and containing the display → the group's style
+//         (`.style(group.style)`, nil = the default). A group covers both, the screensaver only or
+//         the wallpaper only.
+//      2. Else the display's own content, where own settings apply on this desk:
+//         `DisplaySetup.ownSettingsApply` = mode == .custom (Each its own) OR any span group plays.
+//         So "two displays span, the third is off / an image / a colour / its own style" needs
+//         no second switch, and a member of a wallpaper-only span keeps its own screensaver.
+//      3. Else the default (`.style(nil)`).
+//      No setup for the connected set yet: the screensaver's old pin (Library.displayStyles),
+//      the wallpaper's default (its pins in wallpaper.json decide, as before).
+//    Editing (mirror the pins after every change — these do):
+//      DisplaySetups.editDisplay(&lib, wallpaperPins:, connected:, key:, takeEffect:) { $0.screensaver = .color("#000000") }
+//      DisplaySetups.edit(&lib, …) { setup in setup.setSpanning(true, order:) / setup.mode = .custom /
+//        setup.span(keys, covers: .wallpaper) / setup.spans[i].covers = … / setup.music = MusicPlacement(…) }
+//      DisplaySetup.setPlay(.same | .each | .picture) — the three-way question: picture spans and
+//        KEEPS mode (the same / each choice underneath, back when the picture ends); same / each
+//        keep the groups for later (spansOff) and set mode. setSpanning(_:order:) = spans only.
+//      DisplaySetups.takeOwn — a card pin or an assistant's display.<key>.<field>: stored on the
+//        display, the desk plays Each its own; a display STAYS in its span (no longer unspanned).
+//
+//  Compatibility (1.7.1 reads what this build writes):
+//    • DisplayOverrides writes screensaverStyle / wallpaperStyle / wallpaperOn = false for a
+//      style / off; a colour or an image only under the new keys `screensaver` / `wallpaper`
+//      (1.7.1 plays the default there). Older data is read into the content fields.
+//    • SpanGroup writes `covers` and 1.7.1's `screensaver` Bool (covers != .wallpaper): 1.7.1
+//      spans a screensaver-only group on the wallpaper too (it can't say screensaver-only).
+//    • 1.7.1 applies own settings only in mode .custom and never to a span member; this build
+//      also applies them beside a span (rule 2). setPlay(.picture) no longer forces mode .same.
+//    • DisplaySetup.music is new (1.7.1 shows music on every display).
+//    • The pins (Library.displayStyles, WallpaperSettings.displayStyles) mirror what plays as a
+//      style: a surface a span covers, a colour, an image or off has no pin.
 //
 //  Older libraries kept the overrides per setup (DisplaySetup.custom): they're moved into the
 //  per-display store when the library is read (Library.adoptSetupOverrides), the most recently
@@ -51,6 +96,9 @@ struct DisplaySetup: Codable, Equatable, Identifiable {
     var spansOff: [SpanGroup]?
     /// Last time this exact set was connected (seconds since 1970), for capping old setups.
     var seen: Double?
+    /// Where music shows on this desk (one display, and what the others do); nil = on every
+    /// display, as before (MusicPlacement). Older builds ignore it.
+    var music: MusicPlacement?
 
     enum Mode: String, Codable, CaseIterable {
         /// Same on every display (the default).
@@ -73,7 +121,14 @@ struct DisplaySetup: Codable, Equatable, Identifiable {
         case picture
     }
 
+    /// The three-way summary older UI asks about: One picture while any span group plays (the
+    /// same / each choice is kept underneath it — `mode`), else Same on all / Each its own.
     var play: Play { !spans.isEmpty ? .picture : mode == .custom ? .each : .same }
+
+    /// The displays' own settings apply on this desk (to the surfaces no span covers): while it
+    /// plays Each its own, or while any span group plays (so "two displays span, the third shows
+    /// a picture / is off / plays its own style" needs no second switch).
+    var ownSettingsApply: Bool { mode == .custom || !spans.isEmpty }
 
     init(id: UUID = UUID(), name: String? = nil, displays: [String], names: [String: String] = [:], mode: Mode = .same,
          spans: [SpanGroup] = [], seen: Double? = nil) {
@@ -86,7 +141,7 @@ struct DisplaySetup: Codable, Equatable, Identifiable {
         self.seen = seen
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, displays, names, mode, custom, spans, spansOff, seen }
+    private enum CodingKeys: String, CodingKey { case id, name, displays, names, mode, custom, spans, spansOff, seen, music }
 
     // Lenient: a missing field is its default; a group that won't decode never costs the setup.
     init(from decoder: Decoder) throws {
@@ -100,6 +155,7 @@ struct DisplaySetup: Codable, Equatable, Identifiable {
         spans = (try? c.decodeIfPresent([SpanGroup].self, forKey: .spans)) ?? []
         spansOff = (try? c.decodeIfPresent([SpanGroup].self, forKey: .spansOff)) ?? nil
         seen = (try? c.decodeIfPresent(Double.self, forKey: .seen)) ?? nil
+        music = (try? c.decodeIfPresent(MusicPlacement.self, forKey: .music)) ?? nil
     }
 
     func encode(to encoder: Encoder) throws {
@@ -113,17 +169,25 @@ struct DisplaySetup: Codable, Equatable, Identifiable {
         try c.encode(spans, forKey: .spans)
         if let off = spansOff, !off.isEmpty { try c.encode(off, forKey: .spansOff) }
         try c.encodeIfPresent(seen, forKey: .seen)
+        if let music, !music.isDefault { try c.encode(music, forKey: .music) }
     }
 
-    /// The span group a display belongs to, if any.
+    /// The span group a display belongs to, if any (whatever it covers).
     func span(containing key: String) -> SpanGroup? {
         spans.first { $0.members.contains { $0.key == key } }
     }
 
-    /// A display's state in this setup, given its own settings (Library.ownSettings).
+    /// The span group that draws `surface` on a display, if any (a group covering only the other
+    /// surface leaves this one to the display's own settings).
+    func span(containing key: String, on surface: DisplaySurface) -> SpanGroup? {
+        spans.first { $0.covers(surface) && $0.members.contains { $0.key == key } }
+    }
+
+    /// A display's state in this setup, given its own settings (Library.ownSettings): spanned
+    /// (in a group, whatever it covers), custom (settings of its own in effect), or default.
     func state(of key: String, own: DisplayOverrides) -> DisplayState {
         if let g = span(containing: key) { return .spanned(g.id) }
-        if mode == .custom, !own.isEmpty { return .custom }
+        if ownSettingsApply, !own.isEmpty { return .custom }
         return .default
     }
 }
@@ -136,13 +200,18 @@ enum DisplayState: Equatable {
 
 /// One display's own settings. Every field nil = "Uses the default"; only settings that change
 /// that display's output (owner rule: show only real settings).
-struct DisplayOverrides: Codable, Equatable {
-    /// Screensaver style on this display (replaces the old Library.displayStyles pin).
-    var screensaverStyle: UUID?
-    /// Live wallpaper style on this display (replaces WallpaperSettings.displayStyles).
-    var wallpaperStyle: UUID?
-    /// Live wallpaper on this display at all (off on a projector or a TV).
-    var wallpaperOn: Bool?
+///
+/// What the display shows is `screensaver` / `wallpaper` (DisplayContent: a style, a colour, an
+/// image or off). The 1.7.1 fields `screensaverStyle`, `wallpaperStyle` and `wallpaperOn` are
+/// views of them (get and set) and are still WRITTEN for older builds: a style → *Style, the
+/// wallpaper off → wallpaperOn false, a colour, an image or the screensaver off → nothing (older
+/// builds play the default there). A library from an older build is read into the new fields.
+struct DisplayOverrides: Equatable {
+    /// What the screensaver shows on this display; nil = the default (Library.screensaverContent).
+    var screensaver: DisplayContent? { didSet { if screensaver == .style(nil) { screensaver = nil } } }
+    /// What the live wallpaper shows on this display; nil = the default; .off = no wallpaper
+    /// here (its own desktop picture shows — a projector, a TV).
+    var wallpaper: DisplayContent? { didSet { if wallpaper == .style(nil) { wallpaper = nil } } }
     /// Frame rate limit (frames a second; 0 = the display's own rate).
     var frameRateLimit: Double?
     /// Music: off / compact / full screen on this display.
@@ -152,7 +221,259 @@ struct DisplayOverrides: Codable, Equatable {
     /// Use this display's wallpaper as its lock & login screen picture.
     var lockPicture: Bool?
 
+    init(screensaver: DisplayContent? = nil, wallpaper: DisplayContent? = nil,
+         screensaverStyle: UUID? = nil, wallpaperStyle: UUID? = nil, wallpaperOn: Bool? = nil,
+         frameRateLimit: Double? = nil, music: MusicSpec.Display? = nil, quality: String? = nil, lockPicture: Bool? = nil) {
+        self.screensaver = screensaver == .style(nil) ? nil : screensaver
+        self.wallpaper = wallpaper == .style(nil) ? nil : wallpaper
+        self.frameRateLimit = frameRateLimit
+        self.music = music
+        self.quality = quality
+        self.lockPicture = lockPicture
+        if let screensaverStyle { self.screensaverStyle = screensaverStyle }
+        if let wallpaperStyle { self.wallpaperStyle = wallpaperStyle }
+        if let wallpaperOn { self.wallpaperOn = wallpaperOn }
+    }
+
     var isEmpty: Bool { self == DisplayOverrides() }
+
+    /// What the screensaver shows here, always answered (nil = `.style(nil)`, the default).
+    var screensaverContent: DisplayContent { screensaver ?? .style(nil) }
+    /// What the wallpaper shows here, always answered. `.off` ⇔ `wallpaperOn == false`.
+    var wallpaperContent: DisplayContent { wallpaper ?? .style(nil) }
+
+    func content(_ surface: DisplaySurface) -> DisplayContent {
+        surface == .screensaver ? screensaverContent : wallpaperContent
+    }
+
+    /// Set one surface's content (nil or `.style(nil)` = back to the default).
+    mutating func setContent(_ c: DisplayContent?, for surface: DisplaySurface) {
+        switch surface {
+        case .screensaver: screensaver = c
+        case .wallpaper: wallpaper = c
+        }
+    }
+
+    // MARK: 1.7.1's fields, as views of the content
+
+    /// The screensaver's style when it shows one of its own (nil: the default, a colour, an image
+    /// or off). Setting a style shows it; setting nil puts the default back.
+    var screensaverStyle: UUID? {
+        get { if case .style(let id) = screensaver { return id }; return nil }
+        set { screensaver = newValue.map { .style($0) } }
+    }
+
+    /// The wallpaper's style when it shows one of its own. Setting a style shows it (the
+    /// wallpaper on); setting nil puts the default back unless the wallpaper is a colour, an
+    /// image or off (1.7.1 kept "on" and "style" apart: clearing the style never turned it on).
+    var wallpaperStyle: UUID? {
+        get { if case .style(let id) = wallpaper { return id }; return nil }
+        set {
+            if let newValue { wallpaper = .style(newValue) } else if case .style = wallpaper { wallpaper = nil }
+        }
+    }
+
+    /// The live wallpaper plays here: false = `.off`; nil = anything else (1.7.1's `true` was
+    /// "on", the same as no override). Setting true (or nil) turns an `.off` back to the default.
+    var wallpaperOn: Bool? {
+        get { wallpaper == .off ? false : nil }
+        set {
+            if newValue == false { wallpaper = .off } else if wallpaper == .off { wallpaper = nil }
+        }
+    }
+}
+
+extension DisplayOverrides: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case screensaver, wallpaper, screensaverStyle, wallpaperStyle, wallpaperOn, frameRateLimit, music, quality, lockPicture
+    }
+
+    // Lenient, field by field: one bad value never costs the display its other settings. The new
+    // content wins when present and readable; else the 1.7.1 fields are read into it.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init()
+        var ss = (try? c.decodeIfPresent(DisplayContent.self, forKey: .screensaver)) ?? nil
+        if ss == nil || ss == .style(nil), let id = (try? c.decodeIfPresent(UUID.self, forKey: .screensaverStyle)) ?? nil {
+            ss = .style(id)
+        }
+        var wp = (try? c.decodeIfPresent(DisplayContent.self, forKey: .wallpaper)) ?? nil
+        if wp == nil || wp == .style(nil) {
+            if (try? c.decodeIfPresent(Bool.self, forKey: .wallpaperOn)) == false {
+                wp = .off
+            } else if let id = (try? c.decodeIfPresent(UUID.self, forKey: .wallpaperStyle)) ?? nil {
+                wp = .style(id)
+            }
+        }
+        screensaver = ss
+        wallpaper = wp
+        frameRateLimit = (try? c.decodeIfPresent(Double.self, forKey: .frameRateLimit)) ?? nil
+        music = (try? c.decodeIfPresent(MusicSpec.Display.self, forKey: .music)) ?? nil
+        quality = (try? c.decodeIfPresent(String.self, forKey: .quality)) ?? nil
+        lockPicture = (try? c.decodeIfPresent(Bool.self, forKey: .lockPicture)) ?? nil
+    }
+
+    // The new keys only for what 1.7.1 can't say (a colour, an image, the screensaver off); a
+    // style and the wallpaper off are written the 1.7.1 way, so an unchanged library reads the same in both builds.
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        if let s = screensaver, !s.isLegacy(on: .screensaver) { try c.encode(s, forKey: .screensaver) }
+        if let w = wallpaper, !w.isLegacy(on: .wallpaper) { try c.encode(w, forKey: .wallpaper) }
+        try c.encodeIfPresent(screensaverStyle, forKey: .screensaverStyle)
+        try c.encodeIfPresent(wallpaperStyle, forKey: .wallpaperStyle)
+        try c.encodeIfPresent(wallpaperOn, forKey: .wallpaperOn)
+        try c.encodeIfPresent(frameRateLimit, forKey: .frameRateLimit)
+        try c.encodeIfPresent(music, forKey: .music)
+        try c.encodeIfPresent(quality, forKey: .quality)
+        try c.encodeIfPresent(lockPicture, forKey: .lockPicture)
+    }
+}
+
+/// The two things DotStudio draws on a display.
+enum DisplaySurface: String, Codable, CaseIterable {
+    case screensaver
+    case wallpaper
+}
+
+/// What one surface (screensaver or wallpaper) shows on one display.
+///
+/// JSON (library.json and dotstudio-mcp's display.<key>.screensaver / .wallpaper, the same):
+///   {"style": "<style id>"}   a style            {"style": null}  the default (what the others play)
+///   {"color": "#112233"}      a solid colour (sRGB, lower-case on the way out)
+///   {"image": "<file>", "fill": "fill"|"fit"|"stretch"}     a file in <store>/media/
+///   {"builtIn": "<photo>", "fill": …}                        a built-in photo ("01-calahonda-cliff.jpg")
+///   "off"                                                    nothing (screensaver: black; wallpaper: none)
+/// Anything else doesn't decode (DisplayOverrides then ignores the field).
+enum DisplayContent: Equatable, Hashable {
+    /// A style; nil = the default (the lineup / the wallpaper's shared pick).
+    case style(UUID?)
+    /// A solid colour, "#rrggbb".
+    case color(String)
+    /// A still picture.
+    case image(DisplayImage)
+    /// Nothing.
+    case off
+
+    /// 1.7.1 can say it on that surface: a style; off only for the wallpaper (wallpaperOn).
+    func isLegacy(on surface: DisplaySurface) -> Bool {
+        switch self {
+        case .style: return true
+        case .off: return surface == .wallpaper
+        case .color, .image: return false
+        }
+    }
+
+    /// The style it names, if any.
+    var styleID: UUID? { if case .style(let id) = self { return id }; return nil }
+
+    /// "#RRGGBB" / "#rrggbb" → "#rrggbb"; nil for anything else.
+    static func normalizedHex(_ s: String) -> String? {
+        let t = s.trimmingCharacters(in: .whitespaces).lowercased()
+        guard t.count == 7, t.first == "#", t.dropFirst().allSatisfy({ $0.isHexDigit }) else { return nil }
+        return t
+    }
+
+    /// A colour's components, 0…1 sRGB (nil when it isn't a colour).
+    var rgb: (r: Double, g: Double, b: Double)? {
+        guard case .color(let hex) = self, let h = Self.normalizedHex(hex), let v = UInt32(h.dropFirst(), radix: 16) else { return nil }
+        return (Double((v >> 16) & 0xFF) / 255, Double((v >> 8) & 0xFF) / 255, Double(v & 0xFF) / 255)
+    }
+}
+
+/// A still picture on one display: a file the user picked (copied into <store>/media/, which the
+/// sandboxed saver can read) or one of the built-in photos (their file names, as the saver
+/// bundles them: CollectionSource.builtInPhotoURLs).
+struct DisplayImage: Equatable, Hashable {
+    /// The file's name in media/, or the built-in photo's file name.
+    var file: String
+    var builtIn: Bool = false
+    /// How it fills the display (the span's fill / fit / stretch).
+    var fill: SpanGroup.Fill = .fill
+
+    init(file: String, builtIn: Bool = false, fill: SpanGroup.Fill = .fill) {
+        self.file = file
+        self.builtIn = builtIn
+        self.fill = fill
+    }
+
+    /// A bare file name (no folders, not hidden): never reaches outside media/.
+    static func isSafeName(_ f: String) -> Bool {
+        !f.isEmpty && f.count <= 255 && !f.contains("/") && !f.contains("\\") && !f.hasPrefix(".") && !f.contains("\0")
+    }
+
+    /// The built-in photos' names (empty where the bundle can't be found).
+    static func builtInNames() -> [String] { CollectionSource.builtInPhotoURLs().map(\.lastPathComponent) }
+
+    /// A built-in photo named by its file name or its stem ("01-calahonda-cliff"), as stored.
+    static func builtInName(_ s: String, among names: [String] = builtInNames()) -> String? {
+        names.first { $0 == s } ?? names.first { ($0 as NSString).deletingPathExtension == s }
+    }
+
+    /// Where to read it: <store>/media/<file>, or the bundled photo. nil = a built-in photo this
+    /// build doesn't carry (or an unsafe name). A missing media file still answers (the caller
+    /// checks; never pruned).
+    func url(mediaDir: URL) -> URL? {
+        guard Self.isSafeName(file) else { return nil }
+        if builtIn { return CollectionSource.builtInPhotoURLs().first { $0.lastPathComponent == file } }
+        return mediaDir.appendingPathComponent(file)
+    }
+
+    func url(in store: SharedStore) -> URL? { url(mediaDir: store.mediaDir) }
+}
+
+extension DisplayContent: Codable {
+    private enum Keys: String, CodingKey { case style, color, image, builtIn, fill }
+
+    init(from decoder: Decoder) throws {
+        if let s = try? decoder.singleValueContainer().decode(String.self) {
+            guard s == "off" else {
+                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "unknown content \(s)"))
+            }
+            self = .off
+            return
+        }
+        let c = try decoder.container(keyedBy: Keys.self)
+        if c.contains(.style) {
+            if (try? c.decodeNil(forKey: .style)) == true { self = .style(nil); return }
+            self = .style(try c.decode(UUID.self, forKey: .style))
+            return
+        }
+        if c.contains(.color) {
+            guard let hex = Self.normalizedHex(try c.decode(String.self, forKey: .color)) else {
+                throw DecodingError.dataCorruptedError(forKey: .color, in: c, debugDescription: "not #rrggbb")
+            }
+            self = .color(hex)
+            return
+        }
+        let fill = (try? c.decode(String.self, forKey: .fill)).flatMap(SpanGroup.Fill.init(rawValue:)) ?? .fill
+        for (key, builtIn) in [(Keys.image, false), (Keys.builtIn, true)] where c.contains(key) {
+            let f = try c.decode(String.self, forKey: key)
+            guard DisplayImage.isSafeName(f) else {
+                throw DecodingError.dataCorruptedError(forKey: key, in: c, debugDescription: "not a file name")
+            }
+            self = .image(DisplayImage(file: f, builtIn: builtIn, fill: fill))
+            return
+        }
+        throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "unknown content"))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        switch self {
+        case .off:
+            var c = encoder.singleValueContainer()
+            try c.encode("off")
+        case .style(let id):
+            var c = encoder.container(keyedBy: Keys.self)
+            if let id { try c.encode(id, forKey: .style) } else { try c.encodeNil(forKey: .style) }
+        case .color(let hex):
+            var c = encoder.container(keyedBy: Keys.self)
+            try c.encode(Self.normalizedHex(hex) ?? hex, forKey: .color)
+        case .image(let i):
+            var c = encoder.container(keyedBy: Keys.self)
+            try c.encode(i.file, forKey: i.builtIn ? .builtIn : .image)
+            try c.encode(i.fill.rawValue, forKey: .fill)
+        }
+    }
 }
 
 /// A display DotStudio has seen (#7), and its own settings: they belong to the display and come
@@ -214,9 +535,11 @@ struct SpanGroup: Codable, Equatable, Identifiable {
     var bezelMM: Double = 0
     /// How the style fills the combined canvas when its aspect differs.
     var fill: Fill = .fill
-    /// Also span the screensaver (each saver instance draws its display's slice); otherwise the
-    /// screensaver plays per display.
-    var screensaver: Bool = true
+    /// The surfaces the group spans: both (the default), the screensaver only, or the live
+    /// wallpaper only. A member's own settings apply to the surface the group doesn't cover.
+    /// Written as `covers`, and as 1.7.1's `screensaver` Bool (covers != .wallpaper) — 1.7.1
+    /// can't span the screensaver alone: it spans both there.
+    var covers: Covers = .both
     /// The member that carries music's foreground (Full Screen's artwork and type, Compact's card
     /// in the centre) and where Full Screen's backdrop is strongest (it fades across the others).
     /// nil = macOS's main display if it's in the group, else the largest member
@@ -230,6 +553,52 @@ struct SpanGroup: Codable, Equatable, Identifiable {
         case fit
         /// Stretch to it.
         case stretch
+    }
+
+    enum Covers: String, Codable, CaseIterable {
+        case both
+        case screensaver
+        case wallpaper
+    }
+
+    init(id: UUID = UUID(), members: [SpanMember], style: UUID? = nil, bezelMM: Double = 0, fill: Fill = .fill,
+         covers: Covers = .both, musicDisplay: String? = nil) {
+        self.id = id
+        self.members = members
+        self.style = style
+        self.bezelMM = bezelMM
+        self.fill = fill
+        self.covers = covers
+        self.musicDisplay = musicDisplay
+    }
+
+    /// The group spans this surface.
+    func covers(_ surface: DisplaySurface) -> Bool {
+        covers == .both || covers.rawValue == surface.rawValue
+    }
+
+    /// 1.7.1's switch, "also span the screensaver": covers != .wallpaper. Setting true from
+    /// wallpaper-only spans both; false spans the wallpaper only. The saver's check
+    /// (`group.screensaver`) keeps meaning "this group draws the screensaver".
+    var screensaver: Bool {
+        get { covers != .wallpaper }
+        set {
+            if newValue { if covers == .wallpaper { covers = .both } } else { covers = .wallpaper }
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, members, style, bezelMM, fill, covers, screensaver, musicDisplay }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(members, forKey: .members)
+        try c.encodeIfPresent(style, forKey: .style)
+        try c.encode(bezelMM, forKey: .bezelMM)
+        try c.encode(fill, forKey: .fill)
+        try c.encode(covers, forKey: .covers)
+        try c.encode(screensaver, forKey: .screensaver)
+        try c.encodeIfPresent(musicDisplay, forKey: .musicDisplay)
     }
 }
 
@@ -259,7 +628,11 @@ extension SpanGroup {
         style = (try? c.decodeIfPresent(UUID.self, forKey: .style)) ?? nil
         bezelMM = (try? c.decode(Double.self, forKey: .bezelMM)) ?? 0
         fill = (try? c.decode(String.self, forKey: .fill)).flatMap(Fill.init(rawValue:)) ?? .fill
-        screensaver = (try? c.decode(Bool.self, forKey: .screensaver)) ?? true
+        if let v = (try? c.decode(String.self, forKey: .covers)).flatMap(Covers.init(rawValue:)) {
+            covers = v
+        } else {
+            covers = (try? c.decode(Bool.self, forKey: .screensaver)) == false ? .wallpaper : .both
+        }
         musicDisplay = (try? c.decodeIfPresent(String.self, forKey: .musicDisplay)) ?? nil
     }
 }
@@ -317,19 +690,31 @@ extension Library {
         knownDisplays = list.isEmpty ? nil : list
     }
 
-    /// What a display plays with in `setup`: its own settings while the setup plays Each its own
-    /// and the display isn't in a span group; nothing (the default) otherwise.
-    func effectiveOverrides(_ key: String, in setup: DisplaySetup) -> DisplayOverrides {
-        guard setup.mode == .custom, setup.displays.contains(key), setup.span(containing: key) == nil else {
-            return DisplayOverrides()
+    /// The display's own settings in effect in `setup` (empty = it plays the default):
+    ///   • none unless the setup applies own settings (`DisplaySetup.ownSettingsApply`: it plays
+    ///     Each its own, or a span group plays) and the display is one of its displays;
+    ///   • a surface a span group covers on this display is the group's: its content is left
+    ///     out, and asking for that `surface` answers empty (the span decides everything there);
+    ///   • `surface` nil = both: empty only when a group covers both.
+    func effectiveOverrides(_ key: String, in setup: DisplaySetup, surface: DisplaySurface? = nil) -> DisplayOverrides {
+        guard setup.ownSettingsApply, setup.displays.contains(key) else { return DisplayOverrides() }
+        let ss = setup.span(containing: key, on: .screensaver) != nil
+        let wp = setup.span(containing: key, on: .wallpaper) != nil
+        switch surface {
+        case .screensaver?: if ss { return DisplayOverrides() }
+        case .wallpaper?: if wp { return DisplayOverrides() }
+        case nil: if ss && wp { return DisplayOverrides() }
         }
-        return ownSettings(key)
+        var o = ownSettings(key)
+        if ss { o.screensaver = nil }
+        if wp { o.wallpaper = nil }
+        return o
     }
 
     /// The same for the setup of the connected set (none = the default).
-    func effectiveOverrides(display key: String, connected: [String]) -> DisplayOverrides {
+    func effectiveOverrides(display key: String, connected: [String], surface: DisplaySurface? = nil) -> DisplayOverrides {
         guard let s = displaySetup(for: connected) else { return DisplayOverrides() }
-        return effectiveOverrides(key, in: s)
+        return effectiveOverrides(key, in: s, surface: surface)
     }
 
     /// A display's state in `setup` (default / custom / spanned).
@@ -454,20 +839,26 @@ extension Library {
 
 extension DisplayOverrides {
     /// The fields an assistant names (update_settings `display.<key>.<field>`).
-    static let fields = ["screensaverStyle", "wallpaperStyle", "wallpaperOn", "frameRateLimit", "music", "quality", "lockPicture"]
+    /// (`screensaver` / `wallpaper` take DisplayContent JSON; the three 1.7.1 fields after them
+    /// are views of the same two settings.)
+    static let fields = ["screensaver", "wallpaper", "screensaverStyle", "wallpaperStyle", "wallpaperOn", "frameRateLimit",
+                         "music", "quality", "lockPicture"]
 
-    /// How many settings are overridden.
+    /// How many settings are overridden (the screensaver's and the wallpaper's content count once
+    /// each, whatever they show).
     var count: Int {
-        [screensaverStyle != nil, wallpaperStyle != nil, wallpaperOn != nil, frameRateLimit != nil, music != nil,
-         quality != nil, lockPicture != nil].filter { $0 }.count
+        [screensaver != nil, wallpaper != nil, frameRateLimit != nil, music != nil, quality != nil, lockPicture != nil]
+            .filter { $0 }.count
     }
 
-    /// Styles that no longer exist dropped (`alive`). Returns whether anything changed.
+    /// Styles that no longer exist dropped (`alive`): that surface plays the default. An image
+    /// whose file is missing is NOT dropped here (the renderer shows the default meanwhile; the
+    /// file may come back with a restored store). Returns whether anything changed.
     @discardableResult
     mutating func prune(alive: (UUID) -> Bool) -> Bool {
         var changed = false
-        if let s = screensaverStyle, !alive(s) { screensaverStyle = nil; changed = true }
-        if let s = wallpaperStyle, !alive(s) { wallpaperStyle = nil; changed = true }
+        if let s = screensaver?.styleID, !alive(s) { screensaver = nil; changed = true }
+        if let s = wallpaper?.styleID, !alive(s) { wallpaper = nil; changed = true }
         return changed
     }
 }
@@ -491,37 +882,46 @@ extension DisplaySetup {
     /// The user's name, else the automatic one.
     var title: String { (name?.isEmpty == false ? name : nil) ?? autoName }
 
-    /// Switch how the setup's displays play. One picture brings back the groups kept from last
-    /// time (`spansOff`, trimmed to this setup's displays), else spans every display in `order`
-    /// (the connected displays, roster order; needs two); the displays left out of the picture
-    /// play the default. Same on all / Each its own keep the playing groups for later.
+    /// Switch how the setup's displays play (the three-way question): One picture spans
+    /// (`setSpanning(true)`) and leaves `mode` as it was — the same / each choice stays underneath
+    /// for when the picture ends, and while it plays every display's own settings apply to what
+    /// no span covers (`ownSettingsApply`). Same on all / Each its own keep the playing groups
+    /// for later (`setSpanning(false)`) and set `mode`.
     mutating func setPlay(_ p: Play, order: [String]) {
         switch p {
         case .picture:
-            if spans.isEmpty {
-                var back: [SpanGroup] = []
-                for var g in spansOff ?? [] {
-                    g.members.removeAll { m in !displays.contains(m.key) || back.contains { $0.members.contains { $0.key == m.key } } }
-                    if let m = g.musicDisplay, !g.members.contains(where: { $0.key == m }) { g.musicDisplay = nil }
-                    if g.members.count >= 2 { back.append(g) }
-                }
-                if back.isEmpty {
-                    var keys: [String] = []
-                    for k in order where displays.contains(k) && !keys.contains(k) { keys.append(k) }
-                    for k in displays where !keys.contains(k) { keys.append(k) }
-                    guard keys.count >= 2 else { return }
-                    back = [SpanGroup(members: keys.map { SpanMember(key: $0, name: names[$0]) })]
-                }
-                spans = back
-                spansOff = nil
-            }
-            mode = .same
+            setSpanning(true, order: order)
         case .same, .each:
-            if !spans.isEmpty {
-                spansOff = spans
-                spans = []
-            }
+            setSpanning(false, order: order)
             mode = p == .each ? .custom : .same
+        }
+    }
+
+    /// Span groups on or off, `mode` untouched. On brings back the groups kept from last time
+    /// (`spansOff`, trimmed to this setup's displays), else spans every display in `order` (the
+    /// connected displays, roster order; needs two — fewer: nothing changes). Off keeps the
+    /// playing groups in `spansOff` for later.
+    mutating func setSpanning(_ on: Bool, order: [String]) {
+        if on {
+            guard spans.isEmpty else { return }
+            var back: [SpanGroup] = []
+            for var g in spansOff ?? [] {
+                g.members.removeAll { m in !displays.contains(m.key) || back.contains { $0.members.contains { $0.key == m.key } } }
+                if let m = g.musicDisplay, !g.members.contains(where: { $0.key == m }) { g.musicDisplay = nil }
+                if g.members.count >= 2 { back.append(g) }
+            }
+            if back.isEmpty {
+                var keys: [String] = []
+                for k in order where displays.contains(k) && !keys.contains(k) { keys.append(k) }
+                for k in displays where !keys.contains(k) { keys.append(k) }
+                guard keys.count >= 2 else { return }
+                back = [SpanGroup(members: keys.map { SpanMember(key: $0, name: names[$0]) })]
+            }
+            spans = back
+            spansOff = nil
+        } else if !spans.isEmpty {
+            spansOff = spans
+            spans = []
         }
     }
 
@@ -538,12 +938,12 @@ extension DisplaySetup {
     /// Link displays into one span group (#5): each leaves any other group. Returns the group's
     /// id, or nil for fewer than two displays of this setup.
     @discardableResult
-    mutating func span(_ keys: [String], style: UUID? = nil) -> UUID? {
+    mutating func span(_ keys: [String], style: UUID? = nil, covers: SpanGroup.Covers = .both) -> UUID? {
         var members: [String] = []
         for k in keys where displays.contains(k) && !members.contains(k) { members.append(k) }
         guard members.count >= 2 else { return nil }
         for k in members { removeFromSpan(k) }
-        let g = SpanGroup(members: members.map { SpanMember(key: $0, name: names[$0]) }, style: style)
+        let g = SpanGroup(members: members.map { SpanMember(key: $0, name: names[$0]) }, style: style, covers: covers)
         spans.append(g)
         return g.id
     }
@@ -777,13 +1177,21 @@ enum DisplaySetups {
         var setup = setups[i]
         lib.knownDisplays = known.isEmpty ? nil : known
 
-        // 2. Pins changed since they were mirrored.
+        // 2. Pins changed since they were mirrored: a pin set (a card, an older build) becomes
+        // the display's own style for that surface — also on a surface a span covers, where it
+        // waits (stored) until the span doesn't; a pin taken away puts a style of its own back
+        // to the default (a colour, an image or off has no pin, and stays).
         if precedence == .pins || (precedence == .auto && !report.switched) {
-            for k in keys where setup.span(containing: k) == nil {
-                let eff = lib.effectiveOverrides(k, in: setup)
-                let ss = lib.displayStyles?[k]?.presetID, wp = wallpaperPins[k]?.presetID
-                if ss != eff.screensaverStyle { takeOwn(&lib, &setup, k) { $0.screensaverStyle = ss } }
-                if wp != eff.wallpaperStyle { takeOwn(&lib, &setup, k) { $0.wallpaperStyle = wp } }
+            for k in keys {
+                for surface in DisplaySurface.allCases {
+                    let pin = surface == .screensaver ? lib.displayStyles?[k]?.presetID : wallpaperPins[k]?.presetID
+                    guard pin != mirroredStyle(lib, setup, k, surface) else { continue }
+                    if let pin {
+                        takeOwn(&lib, &setup, k) { $0.setContent(.style(pin), for: surface) }
+                    } else if case .style(.some) = lib.ownSettings(k).content(surface) {
+                        takeOwn(&lib, &setup, k) { $0.setContent(nil, for: surface) }
+                    }
+                }
             }
         }
 
@@ -831,14 +1239,20 @@ enum DisplaySetups {
 
     /// A display's own setting changed where it should take effect (a pin set from a card, an
     /// assistant's display.<key>.<field>): stored on the display; when it now has settings of its
-    /// own, it leaves its span and the setup plays Each its own — as before settings moved to
-    /// the displays.
+    /// own, the setup plays Each its own. A display in a span STAYS in it: its own settings take
+    /// effect on the surfaces the span doesn't cover (and on all of them once it leaves).
     static func takeOwn(_ lib: inout Library, _ setup: inout DisplaySetup, _ key: String, name: String? = nil,
                         _ change: (inout DisplayOverrides) -> Void) {
         lib.updateOwnSettings(key, name: name ?? setup.names[key], change)
         guard setup.displays.contains(key), !lib.ownSettings(key).isEmpty else { return }
-        if setup.span(containing: key) != nil { setup.removeFromSpan(key) }
         setup.mode = .custom
+    }
+
+    /// The style a display's pin for `surface` should name: its own style where that's what
+    /// plays there (own settings in effect, no span covering it); nil for the default, a colour,
+    /// an image, off, or a surface a span covers (a span has no pins).
+    static func mirroredStyle(_ lib: Library, _ setup: DisplaySetup, _ key: String, _ surface: DisplaySurface) -> UUID? {
+        lib.effectiveOverrides(key, in: setup, surface: surface).content(surface).styleID
     }
 
     /// The connected displays' pins = the setup's styles (a pin keeps its `seen` and name while
@@ -847,9 +1261,8 @@ enum DisplaySetups {
                        wallpaperPins: inout [String: DisplayPin]) {
         var ss = lib.displayStyles ?? [:]
         for d in connected {
-            let e = lib.effectiveOverrides(d.key, in: setup)
-            ss[d.key] = pin(e.screensaverStyle, old: ss[d.key], name: d.name)
-            wallpaperPins[d.key] = pin(e.wallpaperStyle, old: wallpaperPins[d.key], name: d.name)
+            ss[d.key] = pin(mirroredStyle(lib, setup, d.key, .screensaver), old: ss[d.key], name: d.name)
+            wallpaperPins[d.key] = pin(mirroredStyle(lib, setup, d.key, .wallpaper), old: wallpaperPins[d.key], name: d.name)
         }
         let next = ss.isEmpty ? nil : ss
         if next != lib.displayStyles { lib.displayStyles = next }
@@ -885,8 +1298,8 @@ enum DisplaySetups {
 
     /// Change one display's own settings — connected or remembered — then mirror the pins.
     /// `takeEffect`: as an assistant's display.<key>.<field> always has: a connected display with
-    /// settings of its own leaves its span and its desk plays Each its own. Settings › Displays
-    /// passes false (it edits a display's settings without changing how the desk plays).
+    /// settings of its own makes its desk play Each its own (takeOwn; a span stays). Settings ›
+    /// Displays passes false (it edits a display's settings without changing how the desk plays).
     static func editDisplay(_ lib: inout Library, wallpaperPins: inout [String: DisplayPin], connected: [Connected],
                             key: String, takeEffect: Bool = true, now: Date = Date(),
                             _ change: (inout DisplayOverrides) -> Void) {
@@ -905,24 +1318,63 @@ enum DisplaySetups {
     }
 }
 
+// MARK: - What each display shows (one resolution for the app, the saver and dotstudio-mcp)
+
 extension Library {
-    /// The screensaver style the setup of the connected set decides for `display`: nil when no
-    /// setup covers this set (then the old pin decides), `.some(nil)` for the default.
-    func setupScreensaverStyle(display: String, connected: [String]) -> UUID?? {
-        guard let s = displaySetup(for: connected), s.displays.contains(display) else { return nil }
-        if let g = s.span(containing: display) { return .some(g.screensaver ? g.style : nil) }
-        return .some(effectiveOverrides(display, in: s).screensaverStyle)
+    /// What `surface` shows on `key` in `setup`: a span group covering that surface → its style
+    /// (`.style(group.style)`, nil = the default); else the display's own content where own
+    /// settings apply (effectiveOverrides); else the default `.style(nil)`.
+    func content(_ key: String, in setup: DisplaySetup, surface: DisplaySurface) -> DisplayContent {
+        guard setup.displays.contains(key) else { return .style(nil) }
+        if let g = setup.span(containing: key, on: surface) { return .style(g.style) }
+        return effectiveOverrides(key, in: setup, surface: surface).content(surface)
     }
 
-    /// The music settings on `display` (#7): its own Off / Compact / Full Screen while the setup of
-    /// the connected set plays Each its own, else the shared ones. A spanned display has none
-    /// (`effectiveOverrides`): a span shows music's foreground on one display
-    /// (SpanGeometry.presentation). The screensaver's; the live wallpaper's adds "on the
-    /// wallpaper" (WallpaperController).
-    func musicSpec(display: String?, connected: [String]) -> MusicSpec {
+    /// What the screensaver shows on `display` with `connected` plugged in. No setup for this set
+    /// yet (an older library, the app not run since): the old pin's style, else the default.
+    func screensaverContent(display: String, connected: [String]) -> DisplayContent {
+        guard displaySetups?.isEmpty == false, let s = displaySetup(for: connected), s.displays.contains(display) else {
+            return .style(displayStyles?[display]?.presetID)
+        }
+        return content(display, in: s, surface: .screensaver)
+    }
+
+    /// What the live wallpaper shows on `display`. No setup for this set yet: the default (the
+    /// wallpaper's own pins in wallpaper.json decide, as before). `.off` = no wallpaper there.
+    func wallpaperContent(display: String, connected: [String]) -> DisplayContent {
+        guard displaySetups?.isEmpty == false, let s = displaySetup(for: connected), s.displays.contains(display) else {
+            return .style(nil)
+        }
+        return content(display, in: s, surface: .wallpaper)
+    }
+
+    /// The span group drawing the screensaver on `display` now (covers both or screensaver).
+    func spanForScreensaver(display: String, connected: [String]) -> SpanGroup? {
+        displaySetup(for: connected)?.span(containing: display, on: .screensaver)
+    }
+
+    /// The span group drawing the live wallpaper on `display` now (covers both or wallpaper).
+    func spanForWallpaper(display: String, connected: [String]) -> SpanGroup? {
+        displaySetup(for: connected)?.span(containing: display, on: .wallpaper)
+    }
+
+    /// The screensaver style the setup of the connected set decides for `display`: nil when no
+    /// setup covers this set (then the old pin decides), `.some(nil)` for the default — and for a
+    /// colour, an image or off, which only screensaverContent tells apart.
+    func setupScreensaverStyle(display: String, connected: [String]) -> UUID?? {
+        guard let s = displaySetup(for: connected), s.displays.contains(display) else { return nil }
+        return .some(content(display, in: s, surface: .screensaver).styleID)
+    }
+
+    /// The music settings on `display` (#7): its own Off / Compact / Full Screen where its own
+    /// settings apply on that surface (effectiveOverrides — not on a surface a span covers: a span
+    /// shows music's foreground on one display, SpanGeometry.presentation), else the shared ones.
+    /// Says nothing about WHICH display shows music on a desk that places it on one: musicRole.
+    /// The live wallpaper's adds "on the wallpaper" (WallpaperController).
+    func musicSpec(display: String?, connected: [String], surface: DisplaySurface = .screensaver) -> MusicSpec {
         var ms = musicSettings
         guard let display, displaySetups?.isEmpty == false, let s = displaySetup(for: connected),
-              let m = effectiveOverrides(display, in: s).music else { return ms }
+              let m = effectiveOverrides(display, in: s, surface: surface).music else { return ms }
         ms.setDisplay(m)
         return ms
     }

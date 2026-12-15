@@ -124,8 +124,8 @@ do {
         check(written.count == 2 && written.allSatisfy { $0["custom"] == nil } && (out["knownDisplays"] as? [Any])?.count == 3,
               "written back without per-setup overrides, with the known displays")
         check(lib.effectiveOverrides(display: B, connected: [A, B]).frameRateLimit == 60
-              && lib.effectiveOverrides(display: B, connected: [A, B, C]).isEmpty,
-              "Home plays the LG's own settings; Office (Same on all) doesn't")
+              && lib.effectiveOverrides(display: B, connected: [A, B, C]).frameRateLimit == 60,
+              "Home plays the LG's own settings; so does Office (Same on all, but A + C span: a display left out of a picture plays its own)")
         let back = try! JSONDecoder().decode(Library.self, from: JSONEncoder().encode(lib))
         check(back == lib, "…and reads back the same")
     }
@@ -370,8 +370,11 @@ do {
     s.setState(C, .spanned(g2))
     check(s.span(containing: C)?.members.count == 3, "joining a group")
     DisplaySetups.takeOwn(&lib, &s, C) { $0.quality = "full" }
-    check(lib.displayState(C, in: s) == .custom && s.span(containing: C) == nil && s.spans.count == 1,
-          "an assistant's setting takes a display out of its span")
+    check(lib.displayState(C, in: s) == .spanned(g2) && s.span(containing: C)?.members.count == 3 && lib.ownSettings(C).quality == "full",
+          "an assistant's setting is stored on the display; it STAYS in its span")
+    s.setState(C, .default)
+    check(s.span(containing: C) == nil && lib.displayState(C, in: s) == .custom && lib.effectiveOverrides(C, in: s).quality == "full",
+          "out of the span: its own settings play (a span still plays beside it)")
     s.setState(A, .default)
     check(s.spans.isEmpty && lib.displayState(A, in: s) == .default && lib.displayState(B, in: s) == .custom,
           "default: out of the span; the span of one dissolves")
@@ -499,6 +502,444 @@ do {
     if case .failure = AppSettings.validate(["displays.mode": .string("mirror")], library: lib) {
         check(true, "an unknown mode is refused")
     } else { check(false, "an unknown mode is refused") }
+}
+
+// MARK: What each surface shows (DisplayContent), covers, the 1.7.1 compatibility
+
+func jsonString<T: Encodable>(_ v: T) -> String {
+    let e = JSONEncoder()
+    e.outputFormatting = [.sortedKeys]
+    return String(data: try! e.encode(v), encoding: .utf8)!
+}
+func decodeJSON<T: Decodable>(_ t: T.Type, _ s: String) -> T? { try? JSONDecoder().decode(t, from: Data(s.utf8)) }
+
+/// What 1.7.1 decodes (its synthesized Codable): the fields it knows, nothing else.
+struct Old171Overrides: Codable, Equatable {
+    var screensaverStyle: UUID?
+    var wallpaperStyle: UUID?
+    var wallpaperOn: Bool?
+    var frameRateLimit: Double?
+    var music: MusicSpec.Display?
+    var quality: String?
+    var lockPicture: Bool?
+}
+struct Old171Span: Codable {
+    var id: UUID
+    var members: [SpanMember]
+    var style: UUID?
+    var bezelMM: Double
+    var fill: SpanGroup.Fill
+    var screensaver: Bool
+    var musicDisplay: String?
+}
+
+print("display content: JSON")
+do {
+    let img = DisplayContent.image(DisplayImage(file: "AB12.jpg", fill: .fit))
+    let photo = DisplayContent.image(DisplayImage(file: "01-calahonda-cliff.jpg", builtIn: true))
+    check(jsonString(DisplayContent.style(aurora)) == "{\"style\":\"\(aurora.uuidString)\"}", "a style: {\"style\":\"<id>\"}")
+    check(jsonString(DisplayContent.style(nil)) == "{\"style\":null}", "the default: {\"style\":null}")
+    check(jsonString(DisplayContent.color("#AABBCC")) == "{\"color\":\"#aabbcc\"}", "a colour: {\"color\":\"#aabbcc\"} (lower-cased)")
+    check(jsonString(img) == "{\"fill\":\"fit\",\"image\":\"AB12.jpg\"}", "an image: {\"image\":…,\"fill\":…}")
+    check(jsonString(photo) == "{\"builtIn\":\"01-calahonda-cliff.jpg\",\"fill\":\"fill\"}", "a built-in photo: {\"builtIn\":…}")
+    check(jsonString(DisplayContent.off) == "\"off\"", "off: \"off\"")
+    let all: [DisplayContent] = [.style(aurora), .style(nil), .color("#aabbcc"), img, photo, .off]
+    check(all.allSatisfy { decodeJSON(DisplayContent.self, jsonString($0)) == $0 }, "every kind round-trips")
+    check(decodeJSON(DisplayContent.self, "{\"color\":\"#ABCDEF\"}") == .color("#abcdef")
+          && decodeJSON(DisplayContent.self, "{\"image\":\"x.png\"}") == .image(DisplayImage(file: "x.png"))
+          && decodeJSON(DisplayContent.self, "{\"image\":\"x.png\",\"fill\":\"zoom\"}") == .image(DisplayImage(file: "x.png")),
+          "lenient where it's safe: upper-case hex, a missing or unknown fill = fill")
+    let junk = ["{\"weird\":1}", "\"on\"", "{\"color\":\"red\"}", "{\"color\":\"#12345\"}", "{\"image\":\"../secret.jpg\"}",
+                "{\"image\":\"a/b.jpg\"}", "{\"builtIn\":\".hidden\"}", "5", "{\"style\":\"not-a-uuid\"}", "{}"]
+    check(junk.allSatisfy { decodeJSON(DisplayContent.self, $0) == nil }, "junk doesn't decode (\(junk.count) kinds)")
+    check(DisplayContent.color("#ff8000").rgb.map { $0.r == 1 && abs($0.g - 128.0 / 255) < 1e-9 && $0.b == 0 } == true
+          && DisplayContent.off.rgb == nil, "a colour's components for the renderer")
+    let o = decodeJSON(DisplayOverrides.self, "{\"screensaver\":{\"weird\":1},\"wallpaper\":\"sideways\",\"music\":\"off\",\"quality\":7,\"lockPicture\":true}")
+    check(o == DisplayOverrides(music: .off, lockPicture: true), "junk fields are ignored one by one, the rest of the display's settings kept")
+    let ko = decodeJSON(KnownDisplay.self, "{\"key\":\"K\",\"own\":{\"screensaver\":{\"color\":\"nope\"},\"frameRateLimit\":30}}")
+    check(ko?.own == DisplayOverrides(frameRateLimit: 30), "…inside a remembered display too")
+    check(DisplayImage.isSafeName("photo.jpg") && !DisplayImage.isSafeName("../x") && !DisplayImage.isSafeName("a/b")
+          && !DisplayImage.isSafeName(".x") && !DisplayImage.isSafeName(""), "only bare file names reach media/")
+    let media = URL(fileURLWithPath: "/tmp/store/media")
+    check(DisplayImage(file: "x.jpg").url(mediaDir: media)?.path == "/tmp/store/media/x.jpg"
+          && DisplayImage(file: "../x.jpg").url(mediaDir: media) == nil, "an image resolves inside media/")
+}
+
+print("display content: old data, new data, what 1.7.1 reads")
+do {
+    check(decodeJSON(DisplayOverrides.self, "{\"wallpaperOn\":false}")?.wallpaper == .off, "1.7.1 wallpaperOn false → wallpaper off")
+    check(decodeJSON(DisplayOverrides.self, "{\"wallpaperOn\":false,\"wallpaperStyle\":\"\(aurora)\"}")?.wallpaperContent == .off,
+          "…off wins over a style kept beside it")
+    check(decodeJSON(DisplayOverrides.self, "{\"wallpaperOn\":true}")?.isEmpty == true, "wallpaperOn true = no override")
+    let old = decodeJSON(DisplayOverrides.self, "{\"screensaverStyle\":\"\(aurora)\",\"wallpaperStyle\":\"\(chrome)\",\"frameRateLimit\":60}")
+    check(old?.screensaverContent == .style(aurora) && old?.wallpaperContent == .style(chrome) && old?.frameRateLimit == 60,
+          "1.7.1 styles → style content")
+    check(decodeJSON(DisplayOverrides.self, "{\"screensaver\":{\"color\":\"#000000\"},\"screensaverStyle\":\"\(aurora)\"}")?.screensaver == .color("#000000"),
+          "the new field wins over the old one")
+    check(DisplayOverrides().screensaverContent == .style(nil) && DisplayOverrides().wallpaperContent == .style(nil),
+          "the accessors always answer (the default)")
+
+    // Writing: a colour / an image only under the new keys; a style and off the 1.7.1 way.
+    var n = DisplayOverrides(screensaver: .color("#112233"), wallpaper: .off, music: .corner)
+    var j = jsonString(n)
+    check(j.contains("\"screensaver\":{\"color\":\"#112233\"}") && j.contains("\"wallpaperOn\":false") && !j.contains("\"wallpaper\":")
+          && !j.contains("screensaverStyle"), "colour + off written: \(j)")
+    check(decodeJSON(DisplayOverrides.self, j) == n, "…and read back the same")
+    var o171 = decodeJSON(Old171Overrides.self, j)
+    check(o171 == Old171Overrides(wallpaperOn: false, music: .corner), "1.7.1 reads it: the wallpaper off, the screensaver default (no colour)")
+    n = DisplayOverrides(screensaver: .style(aurora), wallpaper: .image(DisplayImage(file: "p.heic")))
+    j = jsonString(n)
+    o171 = decodeJSON(Old171Overrides.self, j)
+    check(o171 == Old171Overrides(screensaverStyle: aurora) && decodeJSON(DisplayOverrides.self, j) == n,
+          "a style is written for 1.7.1; an image only for this build (\(j))")
+    check(!jsonString(DisplayOverrides(screensaverStyle: aurora)).contains("\"screensaver\":"),
+          "a 1.7.1-shaped setting writes exactly what 1.7.1 wrote")
+    j = jsonString(DisplayOverrides(screensaver: .off))
+    check(j == "{\"screensaver\":\"off\"}" && decodeJSON(Old171Overrides.self, j) == Old171Overrides()
+          && decodeJSON(DisplayOverrides.self, j)?.screensaver == .off, "the screensaver off (1.7.1 can't say it): only the new key; 1.7.1 plays the default")
+
+    // The 1.7.1 fields are views of the content.
+    var v = DisplayOverrides()
+    v.wallpaperOn = false
+    check(v.wallpaper == .off && v.wallpaperOn == false, "wallpaperOn = false ⇔ wallpaper off")
+    v.wallpaperStyle = nil
+    check(v.wallpaper == .off, "clearing the wallpaper style leaves it off (1.7.1 kept them apart)")
+    v.wallpaperStyle = chrome
+    check(v.wallpaper == .style(chrome) && v.wallpaperOn == nil, "a wallpaper style turns it on")
+    v.wallpaperOn = false
+    v.wallpaperOn = true
+    check(v.wallpaper == nil, "on again: the default")
+    v.screensaver = .style(nil)
+    check(v.screensaver == nil && v.isEmpty, "{\"style\":null} = no override")
+    v.screensaver = .color("#ffffff")
+    v.screensaverStyle = nil
+    check(v.screensaver == nil, "the old reset (screensaverStyle = nil) puts any content back to the default")
+    check(DisplayOverrides(screensaver: .off, wallpaper: .color("#000000"), quality: "full").count == 3, "count: content counts once a surface")
+    check(DisplayOverrides.fields.prefix(2) == ["screensaver", "wallpaper"], "the MCP fields include screensaver and wallpaper")
+
+    // Spans: covers, and 1.7.1's screensaver Bool.
+    let mem = "[{\"key\":\"\(A)\"},{\"key\":\"\(B)\"}]"
+    check(decodeJSON(SpanGroup.self, "{\"members\":\(mem),\"screensaver\":false}")?.covers == .wallpaper
+          && decodeJSON(SpanGroup.self, "{\"members\":\(mem),\"screensaver\":true}")?.covers == .both
+          && decodeJSON(SpanGroup.self, "{\"members\":\(mem)}")?.covers == .both, "1.7.1 groups: screensaver false → wallpaper only, else both")
+    check(decodeJSON(SpanGroup.self, "{\"members\":\(mem),\"covers\":\"screensaver\",\"screensaver\":true}")?.covers == .screensaver
+          && decodeJSON(SpanGroup.self, "{\"members\":\(mem),\"covers\":\"sideways\",\"screensaver\":false}")?.covers == .wallpaper,
+          "covers wins; an unknown one falls back to the Bool")
+    for c in SpanGroup.Covers.allCases {
+        let g = SpanGroup(members: [SpanMember(key: A), SpanMember(key: B)], covers: c)
+        let gj = jsonString(g)
+        let back = decodeJSON(SpanGroup.self, gj)
+        let old = decodeJSON(Old171Span.self, gj)
+        check(back == g && old?.screensaver == (c != .wallpaper) && gj.contains("\"covers\":\"\(c.rawValue)\""),
+              "covers \(c.rawValue): round-trips; 1.7.1 reads screensaver = \(c != .wallpaper)")
+    }
+    var g = SpanGroup(members: [SpanMember(key: A), SpanMember(key: B)])
+    g.screensaver = false
+    check(g.covers == .wallpaper && !g.covers(.screensaver) && g.covers(.wallpaper), "the old switch off: wallpaper only")
+    g.covers = .screensaver
+    g.screensaver = true
+    check(g.covers == .screensaver, "the old switch on keeps screensaver-only")
+    g.screensaver = false
+    g.screensaver = true
+    check(g.covers == .both, "…and turns wallpaper-only into both")
+}
+
+print("display content: resolution (span + own settings on one desk)")
+do {
+    let dA = SpanDisplay(key: A, frame: CGRect(x: 0, y: 0, width: 1512, height: 982), pixels: CGSize(width: 3024, height: 1964), isMain: true)
+    let dB = SpanDisplay(key: B, frame: CGRect(x: 1512, y: 0, width: 2560, height: 1440), pixels: CGSize(width: 5120, height: 2880))
+    let dC = SpanDisplay(key: C, frame: CGRect(x: 4072, y: 0, width: 1920, height: 1080), pixels: CGSize(width: 1920, height: 1080))
+    let three = [dA, dB, dC], keys = [A, B, C].sorted()
+    let pic = DisplayContent.image(DisplayImage(file: "logo.png", fill: .fit))
+    var lib = lib0
+    var wall: [String: DisplayPin] = [:]
+    let conn = [builtIn, lg, proj]
+    DisplaySetups.sync(&lib, wallpaperPins: &wall, connected: conn, now: t0)
+    // Two span, the third is off on the screensaver and shows a picture as its wallpaper.
+    DisplaySetups.edit(&lib, wallpaperPins: &wall, connected: conn, now: t0) { $0.span([A, B], style: universe) }
+    DisplaySetups.editDisplay(&lib, wallpaperPins: &wall, connected: conn, key: C, takeEffect: false, now: t0) {
+        $0.screensaver = .off; $0.wallpaper = pic
+    }
+    var s = lib.displaySetup(for: keys)!
+    check(s.mode == .same && s.play == .picture && s.ownSettingsApply, "Same on all + a span: own settings apply beside it")
+    check(lib.screensaverContent(display: A, connected: keys) == .style(universe) && lib.wallpaperContent(display: B, connected: keys) == .style(universe),
+          "members: the span's style on both surfaces")
+    check(lib.screensaverContent(display: C, connected: keys) == .off && lib.wallpaperContent(display: C, connected: keys) == pic,
+          "the third: off on the screensaver, its picture on the wallpaper")
+    check(lib.setupScreensaverStyle(display: C, connected: keys) == .some(nil) && lib.pinnedPreset(display: C, connected: keys) == nil,
+          "1.7.1's style answer for off: the default (screensaverContent tells them apart)")
+    check(lib.effectiveOverrides(display: C, connected: keys).wallpaperOn == nil && lib.effectiveOverrides(C, in: s, surface: .screensaver).screensaver == .off,
+          "effectiveOverrides carries the content")
+    check(lib.displayStyles?[C] == nil && wall[C] == nil && lib.displayStyles?[A] == nil, "no pins: off, an image and a span have none")
+    check(lib.spanForScreensaver(display: A, connected: keys) != nil && lib.spanForWallpaper(display: A, connected: keys) != nil
+          && lib.spanForScreensaver(display: C, connected: keys) == nil, "span queries")
+
+    // A member's own settings play the surface its span doesn't cover.
+    DisplaySetups.editDisplay(&lib, wallpaperPins: &wall, connected: conn, key: A, takeEffect: false, now: t0) {
+        $0.screensaver = .style(aurora); $0.wallpaper = .color("#102030")
+    }
+    check(lib.screensaverContent(display: A, connected: keys) == .style(universe) && lib.wallpaperContent(display: A, connected: keys) == .style(universe),
+          "covers both: a member's own content waits")
+    DisplaySetups.edit(&lib, wallpaperPins: &wall, connected: conn, now: t0) { $0.spans[0].covers = .wallpaper }
+    check(lib.screensaverContent(display: A, connected: keys) == .style(aurora) && lib.wallpaperContent(display: A, connected: keys) == .style(universe)
+          && lib.screensaverContent(display: B, connected: keys) == .style(nil),
+          "wallpaper-only span: A's own screensaver plays; B (nothing of its own) the default")
+    check(lib.displayStyles?[A]?.presetID == aurora && wall[A] == nil, "…its screensaver style is mirrored to the pin; the spanned wallpaper has none")
+    check(lib.spanForScreensaver(display: A, connected: keys) == nil && lib.spanForWallpaper(display: A, connected: keys) != nil,
+          "spanForScreensaver / spanForWallpaper honour covers")
+    check(SpanHosting.plan(lib, displays: three).keys.sorted() == [A, B].sorted() && SpanHosting.saverSpan(lib, key: A, displays: three) == nil,
+          "the wallpaper hosts the span; the saver doesn't")
+    DisplaySetups.edit(&lib, wallpaperPins: &wall, connected: conn, now: t0) { $0.spans[0].covers = .screensaver }
+    check(lib.screensaverContent(display: A, connected: keys) == .style(universe) && lib.wallpaperContent(display: A, connected: keys) == .color("#102030")
+          && lib.spanForWallpaper(display: A, connected: keys) == nil && lib.spanForScreensaver(display: A, connected: keys) != nil,
+          "screensaver-only span: A's own wallpaper (a colour) plays")
+    check(SpanHosting.plan(lib, displays: three).isEmpty && SpanHosting.saverSpan(lib, key: B, displays: three)?.slice != nil
+          && SpanHosting.plan(lib, displays: three, surface: .screensaver).count == 2, "the saver spans; the wallpaper doesn't")
+    check(lib.displayStyles?[A] == nil && lib.effectiveOverrides(A, in: lib.displaySetup(for: keys)!, surface: .screensaver).isEmpty
+          && lib.effectiveOverrides(A, in: lib.displaySetup(for: keys)!, surface: .wallpaper).wallpaper == .color("#102030"),
+          "effectiveOverrides per surface")
+    check(lib.displaySetup(for: keys)!.spans[0].screensaver, "the saver's existing check (group.screensaver) is true for screensaver-only")
+
+    // setPlay round-trips: the span and the third display's own settings coexist throughout.
+    DisplaySetups.edit(&lib, wallpaperPins: &wall, connected: conn, now: t0) { $0.spans[0].covers = .both }
+    DisplaySetups.edit(&lib, wallpaperPins: &wall, connected: conn, now: t0) { $0.setPlay(.each, order: keys) }
+    s = lib.displaySetup(for: keys)!
+    check(s.mode == .custom && s.spans.isEmpty && lib.screensaverContent(display: C, connected: keys) == .off
+          && lib.screensaverContent(display: A, connected: keys) == .style(aurora), "Each its own: no span; everyone's own settings")
+    DisplaySetups.edit(&lib, wallpaperPins: &wall, connected: conn, now: t0) { $0.setPlay(.picture, order: keys) }
+    s = lib.displaySetup(for: keys)!
+    check(s.mode == .custom && s.spans.first?.members.map(\.key) == [A, B] && s.spans.first?.style == universe
+          && lib.wallpaperContent(display: C, connected: keys) == pic && lib.screensaverContent(display: A, connected: keys) == .style(universe),
+          "One picture again: the span comes back, mode kept (custom), C keeps its own")
+    DisplaySetups.edit(&lib, wallpaperPins: &wall, connected: conn, now: t0) { $0.setPlay(.same, order: keys) }
+    check(lib.screensaverContent(display: C, connected: keys) == .style(nil) && lib.wallpaperContent(display: C, connected: keys) == .style(nil),
+          "Same on all: everyone the default")
+    DisplaySetups.edit(&lib, wallpaperPins: &wall, connected: conn, now: t0) { $0.setPlay(.picture, order: keys) }
+    s = lib.displaySetup(for: keys)!
+    check(s.mode == .same && s.play == .picture && lib.screensaverContent(display: C, connected: keys) == .off,
+          "picture from Same on all: mode stays same, C still plays its own beside the span")
+    DisplaySetups.edit(&lib, wallpaperPins: &wall, connected: conn, now: t0) { $0.setSpanning(false, order: keys) }
+    s = lib.displaySetup(for: keys)!
+    check(s.mode == .same && s.spans.isEmpty && s.spansOff?.count == 1 && lib.screensaverContent(display: C, connected: keys) == .style(nil),
+          "setSpanning(false): back to exactly Same on all")
+    DisplaySetups.edit(&lib, wallpaperPins: &wall, connected: conn, now: t0) { $0.setSpanning(true, order: keys) }
+    check(lib.displaySetup(for: keys)!.spans.first?.style == universe, "setSpanning(true): the kept span is back")
+
+    // A card pins a spanned display: stored as its own (it stays spanned); no pin while the span covers it.
+    lib.displayStyles = (lib.displayStyles ?? [:]).merging([B: DisplayPin(presetID: standby, name: "LG HDR 4K")]) { _, n in n }
+    DisplaySetups.sync(&lib, wallpaperPins: &wall, connected: conn, previous: keys, now: at(1))
+    s = lib.displaySetup(for: keys)!
+    check(lib.ownSettings(B).screensaver == .style(standby) && s.span(containing: B) != nil && s.mode == .custom,
+          "a card's pin on a spanned display is stored as its own screensaver (not dropped); it stays in the span")
+    check(lib.displayStyles?[B] == nil && lib.screensaverContent(display: B, connected: keys) == .style(universe),
+          "…the span still plays there, so no pin")
+    DisplaySetups.edit(&lib, wallpaperPins: &wall, connected: conn, now: t0) { $0.spans[0].covers = .wallpaper }
+    check(lib.screensaverContent(display: B, connected: keys) == .style(standby) && lib.displayStyles?[B]?.presetID == standby,
+          "the span on the wallpaper only: B's own screensaver plays, its pin is back")
+    // A colour on a screensaver isn't undone by a sync (no pin is expected).
+    DisplaySetups.editDisplay(&lib, wallpaperPins: &wall, connected: conn, key: B, takeEffect: false, now: t0) { $0.screensaver = .color("#000000") }
+    DisplaySetups.sync(&lib, wallpaperPins: &wall, connected: conn, previous: keys, now: at(2))
+    check(lib.ownSettings(B).screensaver == .color("#000000") && lib.displayStyles?[B] == nil, "a colour survives a sync (no pin, nothing to take in)")
+    // An unpinned style goes back to the default.
+    DisplaySetups.editDisplay(&lib, wallpaperPins: &wall, connected: conn, key: B, takeEffect: false, now: t0) { $0.screensaver = .style(chrome) }
+    check(lib.displayStyles?[B]?.presetID == chrome, "a style of its own is pinned")
+    lib.displayStyles?[B] = nil
+    DisplaySetups.sync(&lib, wallpaperPins: &wall, connected: conn, previous: keys, now: at(3))
+    check(lib.ownSettings(B).screensaver == nil, "a pin taken away (a card's Same on all) puts it back to the default")
+    // Wallpaper off: one source of truth.
+    DisplaySetups.editDisplay(&lib, wallpaperPins: &wall, connected: conn, key: C, takeEffect: false, now: t0) { $0.wallpaperOn = false }
+    check(lib.wallpaperContent(display: C, connected: keys) == .off && lib.effectiveOverrides(display: C, connected: keys).wallpaperOn == false
+          && wall[C] == nil, "wallpaperOn false ⇔ .off (the controller's check and the content agree)")
+
+    // Prune: a style that's gone → the default; a missing image file stays.
+    var p = lib0
+    p.knownDisplays = [KnownDisplay(key: A, name: "A", own: DisplayOverrides(screensaver: .style(UUID()), wallpaper: pic)),
+                       KnownDisplay(key: B, name: "B", own: DisplayOverrides(screensaver: .style(aurora), wallpaper: .style(UUID())))]
+    check(p.pruneDisplayStyles() && p.ownSettings(A) == DisplayOverrides(wallpaper: pic)
+          && p.ownSettings(B) == DisplayOverrides(screensaver: .style(aurora)), "prune: deleted styles go back to the default; images stay")
+    check(!p.pruneDisplayStyles(), "…and once is enough")
+
+    // No setup for the set yet: the old pin (screensaver), the default (wallpaper).
+    var bare = lib0
+    bare.displayStyles = [B: DisplayPin(presetID: aurora, name: "LG")]
+    check(bare.screensaverContent(display: B, connected: [A, B]) == .style(aurora) && bare.wallpaperContent(display: B, connected: [A, B]) == .style(nil),
+          "no setups yet: the old pin decides the screensaver")
+
+    // Round trip of the whole library.
+    let back = try! JSONDecoder().decode(Library.self, from: JSONEncoder().encode(lib))
+    check(back == lib, "spans with covers and colour / image / off content round-trip through library.json")
+}
+
+print("music placement")
+do {
+    let dA = SpanDisplay(key: A, frame: CGRect(x: 0, y: 0, width: 1512, height: 982), pixels: CGSize(width: 3024, height: 1964), isMain: true)
+    let dB = SpanDisplay(key: B, frame: CGRect(x: 1512, y: 0, width: 2560, height: 1440), pixels: CGSize(width: 5120, height: 2880))
+    let dC = SpanDisplay(key: C, frame: CGRect(x: 4072, y: 0, width: 1920, height: 1080), pixels: CGSize(width: 1920, height: 1080))
+    let three = [dA, dB, dC], keys = [A, B, C].sorted()
+    let conn = [builtIn, lg, proj]
+    var lib = lib0
+    lib.music = { var m = MusicSpec(); m.setDisplay(.corner); return m }()
+    var wall: [String: DisplayPin] = [:]
+    DisplaySetups.sync(&lib, wallpaperPins: &wall, connected: conn, now: t0)
+    func role(_ k: String, _ ds: [SpanDisplay] = three) -> MusicRole { lib.musicRole(display: k, displays: ds) }
+    func isFG(_ r: MusicRole, span: Bool? = nil) -> Bool {
+        if case .foreground(_, let s) = r { return span.map { $0 == (s != nil) } ?? true }
+        return false
+    }
+
+    check([A, B, C].allSatisfy { isFG(role($0), span: false) } && lib.musicDisplayKey(displays: three) == nil,
+          "no placement: music on every display, as before")
+    func place(_ p: MusicPlacement?) { DisplaySetups.edit(&lib, wallpaperPins: &wall, connected: conn, now: t0) { $0.music = p } }
+
+    place(MusicPlacement(target: .one(B), others: .keepPlaying))
+    check(isFG(role(B), span: false) && role(A) == .keepPlaying && role(C) == .keepPlaying, "on B, the others keep playing")
+    place(MusicPlacement(target: .one(B), others: .off))
+    check(isFG(role(B), span: false) && role(A) == .off && role(C) == .off, "on B, the others off (black)")
+    place(MusicPlacement(target: .one(B), others: .backdrop))
+    if case .foreground(let spec, let sp?) = role(B), case .backdrop(let sa) = role(A), case .backdrop(let sc) = role(C) {
+        check(spec.displayMode == .corner && sp.musicKey == B && sa.musicKey == B && sp.layout == sa.layout && sa.layout == sc.layout
+              && sp.layout.members.count == 3 && sa.slice.rect.maxX <= sp.slice.rect.minX + 1e-6 && sc.slice.rect.minX >= sp.slice.rect.maxX - 1e-6,
+              "backdrop: one picture over all three, spanning from B (A left of it, C right)")
+    } else { check(false, "backdrop: one picture over all three") }
+    place(MusicPlacement(target: .one(B), others: .artwork))
+    if case .artwork(let sa) = role(A), case .foreground(_, let sp?) = role(B) {
+        check(sa.layout == sp.layout && sa.musicKey == B, "artwork: the album art spans the others")
+    } else { check(false, "artwork: the album art spans the others") }
+    place(MusicPlacement(target: .one(nil), others: .keepPlaying))
+    check(lib.musicDisplayKey(displays: three) == A && isFG(role(A)) && role(B) == .keepPlaying, "main: macOS's main display (A)")
+    let noMain = three.map { d -> SpanDisplay in var d = d; d.isMain = false; return d }
+    check(lib.musicDisplayKey(displays: noMain) == B, "no main among them: the largest (B)")
+    place(MusicPlacement(target: .one("GONE"), others: .off))
+    check(lib.musicDisplayKey(displays: three) == A && role(B) == .off, "a named display that isn't here: the automatic pick")
+    place(MusicPlacement(target: .one(B), others: .backdrop))
+    check(isFG(role(A, [dA]), span: false), "one display only: plain foreground")
+
+    // Precedence: the music display's mode; its Off = no music anywhere; another display's own Off is left alone.
+    DisplaySetups.editDisplay(&lib, wallpaperPins: &wall, connected: conn, key: B, now: t0) { $0.music = .fullScreen }
+    DisplaySetups.editDisplay(&lib, wallpaperPins: &wall, connected: conn, key: C, now: t0) { $0.music = .off }
+    if case .foreground(let spec, _) = role(B) { check(spec.displayMode == .fullScreen, "the music display's own Full Screen sets the mode") }
+    else { check(false, "the music display's own Full Screen sets the mode") }
+    check(role(C) == .keepPlaying, "a display whose own music is Off isn't touched (keepPlaying, not backdrop)")
+    if case .backdrop = role(A) { check(true, "the others still get the backdrop") } else { check(false, "the others still get the backdrop") }
+    DisplaySetups.editDisplay(&lib, wallpaperPins: &wall, connected: conn, key: B, now: t0) { $0.music = .off }
+    check(role(A) == .keepPlaying && role(C) == .keepPlaying, "the music display's music Off: no music anywhere (the others keep playing)")
+    DisplaySetups.editDisplay(&lib, wallpaperPins: &wall, connected: conn, key: B, now: t0) { $0.music = nil }
+
+    // The implicit picture reuses the desk's span placement.
+    DisplaySetups.edit(&lib, wallpaperPins: &wall, connected: conn, now: t0) { s in
+        s.span([A, B]); s.spans[0].members[1].originMM = CGPoint(x: 400, y: 50); s.spans[0].bezelMM = 8
+    }
+    if case .backdrop(let sa) = role(A) {
+        check(sa.layout.member(B)?.tunedOrigin == true && sa.layout.member(C)?.tunedOrigin == false,
+              "the music picture places B where the span has it (hand-tuned), C from macOS")
+    } else { check(false, "the music picture reuses the span's placement") }
+
+    // JSON.
+    check(jsonString(MusicPlacement()) == "{\"where\":\"all\"}" && jsonString(MusicPlacement(target: .one(nil), others: .backdrop)) == "{\"others\":\"backdrop\",\"where\":\"main\"}"
+          && jsonString(MusicPlacement(target: .one(B), others: .off)) == "{\"others\":\"off\",\"where\":\"\(B)\"}", "placement JSON")
+    for p in [MusicPlacement(), MusicPlacement(target: .one(nil)), MusicPlacement(target: .one(C), others: .artwork)] {
+        check(decodeJSON(MusicPlacement.self, jsonString(p)) == p, "round-trips: \(jsonString(p))")
+    }
+    check(decodeJSON(MusicPlacement.self, "{\"where\":\"main\",\"others\":\"confetti\"}") == MusicPlacement(target: .one(nil))
+          && decodeJSON(MusicPlacement.self, "{}") == MusicPlacement(), "lenient: unknown others = keepPlaying, no where = all")
+    let sj = "{\"displays\":[\"\(A)\"],\"music\":\"loud\"}"
+    check(decodeJSON(DisplaySetup.self, sj)?.music == nil, "junk placement: the setup still decodes, music everywhere")
+    var plain = DisplaySetup(displays: [A, B])
+    plain.music = MusicPlacement()
+    check(!jsonString(plain).contains("\"music\""), "the default placement isn't written")
+    plain.music = MusicPlacement(target: .one(A), others: .backdrop)
+    check(decodeJSON(DisplaySetup.self, jsonString(plain)) == plain, "a placement round-trips in its setup")
+    let back = try! JSONDecoder().decode(Library.self, from: JSONEncoder().encode(lib))
+    check(back == lib, "…and in library.json")
+}
+
+print("MCP: content, covers, music placement")
+do {
+    var lib = lib0
+    var wall: [String: DisplayPin] = [:]
+    let conn = [builtIn, lg, proj]
+    DisplaySetups.sync(&lib, wallpaperPins: &wall, connected: conn, now: t0)
+    let store = FileManager.default.temporaryDirectory.appendingPathComponent("displays-selftest-\(UUID().uuidString)")
+    try! FileManager.default.createDirectory(at: store.appendingPathComponent("media"), withIntermediateDirectories: true)
+    try! Data([0]).write(to: store.appendingPathComponent("media/have.jpg"))
+    let src = store.appendingPathComponent("pick.png")
+    try! Data([0]).write(to: src)
+    defer { try? FileManager.default.removeItem(at: store) }
+    var state = AppSettings.State(library: lib, wallpaper: [:], prefs: [:], ai: AISettings(), store: store)
+    state.displays = conn.map { DisplayEntry(key: $0.key, name: $0.name, builtIn: $0.builtIn) }
+    var imported: [String] = []
+    func apply(_ patch: [String: JSONValue]) -> String? {
+        switch AppSettings.validate(patch, library: state.library) {
+        case .failure(let e): return e.message
+        case .success(let c):
+            do { try AppSettings.apply(c, to: &state, importMedia: { u in imported.append(u.path); return "COPIED.png" }) }
+            catch let e as SettingsError { return e.message } catch { return "\(error)" }
+            return nil
+        }
+    }
+    func refused(_ patch: [String: JSONValue], _ words: String) -> Bool { apply(patch)?.contains(words) == true }
+
+    check(apply(["displays.span.create": .array([.string(A), .string(B)]), "displays.span.1.covers": .string("wallpaper")]) == nil
+          && state.library.displaySetup(for: [A, B, C].sorted())?.spans.first?.covers == .wallpaper, "span covers set over update_settings")
+    check(apply(["display.\(C).screensaver": .string("off"), "display.\(C).wallpaper": .object(["color": .string("#AABBCC")]),
+                 "display.\(A).screensaver": .object(["style": .string("Aurora")])]) == nil, "content values apply")
+    var o = state.library.ownSettings(C)
+    check(o.screensaver == .off && o.wallpaper == .color("#aabbcc") && state.library.ownSettings(A).screensaver == .style(aurora),
+          "stored as content (a style name resolved, the colour lower-cased)")
+    check(state.library.displaySetup(for: [A, B, C].sorted())?.span(containing: A) != nil, "A stays in its span")
+    check(apply(["display.\(B).wallpaper": .object(["image": .string(src.path), "fill": .string("fit")])]) == nil
+          && imported == [src.path] && state.library.ownSettings(B).wallpaper == .image(DisplayImage(file: "COPIED.png", fill: .fit)),
+          "an image path is copied into media/ and stored by its new name")
+    check(apply(["display.\(B).screensaver": .object(["image": .string("have.jpg")])]) == nil
+          && state.library.ownSettings(B).screensaver == .image(DisplayImage(file: "have.jpg")), "a file already in media/ by name")
+    check(refused(["display.\(B).screensaver": .object(["image": .string("missing.jpg")])], "media folder"), "a name that isn't in media/: refused")
+    check(apply(["display.\(B).screensaver": .object(["builtIn": .string("01-calahonda-cliff.jpg")])]) == nil
+          && state.library.ownSettings(B).screensaver == .image(DisplayImage(file: "01-calahonda-cliff.jpg", builtIn: true)), "a built-in photo")
+    check(refused(["display.\(B).screensaver": .object(["color": .string("red")])], "#1a2b3c"), "a colour that isn't #rrggbb: refused")
+    check(refused(["display.\(B).screensaver": .object(["style": .string("No Such")])], "no such style"), "an unknown style: refused")
+    check(refused(["display.\(B).screensaver": .object(["image": .string("a/b.jpg")])], "isn't an absolute path"), "a path-ish name: refused")
+    check(refused(["display.\(B).screensaver": .object(["image": .string("/nope/x.jpg")])], "can't read"), "an unreadable path: refused")
+    check(refused(["display.\(B).screensaver": .object(["color": .string("#000000"), "style": .null])], "exactly one"), "two kinds at once: refused")
+    check(refused(["display.\(B).screensaver": .object(["image": .string("have.jpg"), "fill": .string("zoom")])], "fill"), "a bad fill: refused")
+    check(refused(["display.\(B).wallpaper": .string("on")], "isn't “off”"), "a bad word: refused")
+    check(apply(["display.\(B).screensaver": .object(["style": .null])]) == nil && state.library.ownSettings(B).screensaver == nil,
+          "{\"style\": null} = the default")
+    check(apply(["display.\(C).wallpaperOn": .bool(true)]) == nil && state.library.ownSettings(C).wallpaper == .color("#aabbcc"),
+          "the old wallpaperOn true leaves a colour alone")
+    check(apply(["display.\(C).wallpaperOn": .bool(false)]) == nil && state.library.ownSettings(C).wallpaper == .off, "wallpaperOn false = off")
+    var read = AppSettings.read(state)
+    if case .object(let per)? = read["displays.perDisplay"], case .object(let e)? = per[C], case .object(let ov)? = e["overrides"],
+       case .object(let ea)? = per[A] {
+        check(ov["screensaver"] == .string("off") && ov["wallpaper"] == .string("off") && ov["wallpaperOn"] == .bool(false)
+              && e["state"]?.stringValue == "custom" && ea["note"]?.stringValue?.contains("screensaver") == true,
+              "get_settings reads content back; a wallpaper-only span's member: its own settings play the screensaver")
+    } else { check(false, "get_settings reads content back") }
+    if case .array(let spans)? = read["displays.spans"], case .object(let g)? = spans.first {
+        check(g["covers"] == .string("wallpaper") && g["screensaver"] == .bool(false), "displays.spans reads covers (and the old Bool)")
+    } else { check(false, "displays.spans reads covers") }
+    check(refused(["displays.span.1.covers": .string("sideways")], "isn't one of"), "an unknown covers: refused")
+    check(apply(["displays.span.1.screensaver": .bool(true)]) == nil
+          && state.library.displaySetup(for: [A, B, C].sorted())?.spans.first?.covers == .both, "the old screensaver true still works (both)")
+
+    // displays.music
+    check(read["displays.music"] == .object(["where": .string("all")]), "displays.music reads the default")
+    check(apply(["displays.music": .object(["where": .string(B), "others": .string("backdrop")])]) == nil
+          && state.library.displaySetup(for: [A, B, C].sorted())?.music == MusicPlacement(target: .one(B), others: .backdrop),
+          "displays.music on one display, the backdrop across the others")
+    read = AppSettings.read(state)
+    check(read["displays.music"] == .object(["where": .string(B), "others": .string("backdrop")]), "…read back")
+    check(apply(["displays.music": .object(["where": .string("main")])]) == nil
+          && state.library.displaySetup(for: [A, B, C].sorted())?.music == MusicPlacement(target: .one(nil)), "main, others default keepPlaying")
+    check(refused(["displays.music": .object(["where": .string("NOPE"), "others": .string("off")])], "isn't connected"), "a display that isn't connected: refused")
+    check(refused(["displays.music": .object(["where": .string(B), "others": .string("confetti")])], "isn't one of"), "unknown others: refused")
+    check(refused(["displays.music": .object(["where": .string("all"), "others": .string("off")])], "only goes with one"), "others with all: refused")
+    check(refused(["displays.music": .object(["others": .string("off")])], "expected"), "no where: refused")
+    check(refused(["displays.music": .string("everywhere")], "expected"), "a bad value: refused")
+    if case .success(let c) = AppSettings.validate(["displays.music": .object(["where": .string("all")])], library: state.library) {
+        check(AppSettings.gatedKeys(c) == ["displays.music"], "displays.music changes what plays (gated)")
+    } else { check(false, "displays.music validates") }
+    check(apply(["displays.music": .object(["where": .string("all")])]) == nil
+          && state.library.displaySetup(for: [A, B, C].sorted())?.music == nil, "all: back to the default (not written)")
 }
 
 // MARK: Names

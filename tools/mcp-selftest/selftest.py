@@ -758,6 +758,86 @@ check(cur_setup()["spans"][0]["bezelMM"] == 7 and "spansOff" not in cur_setup(),
 ok(spupd({"displays.mode": "same"}), "displays.mode same")
 err(spupd({"displays.mode": "mirror"}), "an unknown mode is refused", "isn't one of")
 
+# what a surface shows on one display (DisplayContent), covers, and where music shows
+def own(key):
+    return {d["key"]: d for d in library(SP).get("knownDisplays", [])}.get(key, {}).get("own", {})
+
+
+ok(spupd({"display.DISPLAY-C.screensaver": {"color": "#AABBCC"}, "display.DISPLAY-C.wallpaper": "off"}),
+   "display.<key>.screensaver colour + wallpaper off")
+check(own("DISPLAY-C").get("screensaver") == {"color": "#aabbcc"} and own("DISPLAY-C").get("wallpaperOn") is False
+      and "wallpaper" not in own("DISPLAY-C"),
+      "  → stored as content (colour lower-cased); off written the 1.7.1 way (wallpaperOn false)")
+pv = spans_read()["displays.perDisplay"]["value"]["DISPLAY-C"]["overrides"]
+check(pv.get("screensaver") == {"color": "#aabbcc"} and pv.get("wallpaper") == "off", "  → get_settings reads the content back")
+ok(spupd({"display.DISPLAY-C.screensaver": {"style": "Golden Hour"}}), "screensaver {style: name}")
+check(own("DISPLAY-C").get("screensaverStyle") == GH and "screensaver" not in own("DISPLAY-C"),
+      "  → a style is written as 1.7.1's screensaverStyle")
+ok(spupd({"display.DISPLAY-C.screensaver": {"style": None}}), "screensaver {style: null} = the default")
+check("screensaverStyle" not in own("DISPLAY-C") and "screensaver" not in own("DISPLAY-C"), "  → nothing of its own on the screensaver")
+IMG_DIR = tempfile.mkdtemp(prefix="dsmcp-img-")
+IMG = os.path.join(IMG_DIR, "pick.png")
+with open(IMG, "wb") as f:
+    f.write(b"\x89PNG\r\n\x1a\n")
+ok(spupd({"display.DISPLAY-C.wallpaper": {"image": IMG, "fill": "fit"}}), "wallpaper {image: <absolute path>}")
+wpc = own("DISPLAY-C").get("wallpaper", {})
+check(isinstance(wpc, dict) and wpc.get("fill") == "fit" and wpc.get("image", "").endswith(".png") and wpc.get("image") != "pick.png"
+      and os.path.isfile(os.path.join(SP, "media", wpc.get("image", "-"))) and "wallpaperOn" not in own("DISPLAY-C"),
+      "  → copied into <store>/media under a new name; the image replaces off")
+ok(spupd({"display.DISPLAY-B.screensaver": {"image": wpc.get("image", "-")}}), "screensaver {image: a file already in media/}")
+err(spupd({"display.DISPLAY-B.screensaver": {"image": "missing.jpg"}}), "a media file that isn't there is refused", "media folder")
+err(spupd({"display.DISPLAY-B.screensaver": {"image": "../escape.jpg"}}), "a path-ish image name is refused", "isn't an absolute path")
+err(spupd({"display.DISPLAY-B.screensaver": {"image": "/nope/missing.png"}}), "an unreadable image path is refused", "can't read")
+err(spupd({"display.DISPLAY-B.screensaver": {"color": "red"}}), "a colour that isn't #rrggbb is refused", "#1a2b3c")
+err(spupd({"display.DISPLAY-B.screensaver": {"color": "#000000", "style": None}}), "two kinds at once are refused", "exactly one")
+err(spupd({"display.DISPLAY-B.screensaver": {"style": "No Such Style"}}), "an unknown style is refused", "no such style")
+err(spupd({"display.DISPLAY-B.screensaver": "on"}), "a bad word is refused", "off")
+ok(spupd({"display.DISPLAY-B.screensaver": {"builtIn": "01-calahonda-cliff"}}), "screensaver {builtIn: a photo's stem}")
+check(own("DISPLAY-B").get("screensaver") == {"builtIn": "01-calahonda-cliff.jpg", "fill": "fill"},
+      "  → stored by the bundled photo's file name (this build sees its photos)")
+err(spupd({"display.DISPLAY-B.screensaver": {"builtIn": "99-nowhere.jpg"}}), "a built-in photo that doesn't exist is refused", "isn't a built-in photo")
+ok(spupd({"display.DISPLAY-B.screensaver": "default"}), "  back to the default")
+
+ok(spupd({"displays.mode": "picture"}), "a picture again (A + B + C)")
+ok(spupd({"displays.span.1.covers": "wallpaper"}), "displays.span.<group>.covers wallpaper")
+g = cur_setup()["spans"][0]
+check(g.get("covers") == "wallpaper" and g.get("screensaver") is False, "  → covers written, and 1.7.1's screensaver false")
+check(spans_read()["displays.spans"]["value"][0]["covers"] == "wallpaper", "  → read back")
+ok(spupd({"displays.span.1.covers": "screensaver"}), "covers screensaver")
+g = cur_setup()["spans"][0]
+check(g.get("covers") == "screensaver" and g.get("screensaver") is True, "  → 1.7.1 reads screensaver true (it spans both there)")
+check("its own settings" in spans_read()["displays.perDisplay"]["value"]["DISPLAY-C"].get("note", "")
+      and "wallpaper" in spans_read()["displays.perDisplay"]["value"]["DISPLAY-C"].get("note", ""),
+      "  → a member's own settings play the surface the span doesn't cover (noted)")
+ok(spupd({"display.DISPLAY-A.quality": "efficient"}), "a spanned display's own setting")
+check(any(m["key"] == "DISPLAY-A" for m in cur_setup()["spans"][0]["members"]), "  → it stays in its span (no longer unspanned)")
+err(spupd({"displays.span.1.covers": "sideways"}), "an unknown covers is refused", "isn't one of")
+ok(spupd({"displays.span.1.screensaver": True}), "the older screensaver true on a screensaver-only group")
+check(cur_setup()["spans"][0]["covers"] == "screensaver", "  → stays screensaver-only (it already spans the screensaver)")
+ok(spupd({"displays.span.1.screensaver": False}), "the older screensaver false")
+check(cur_setup()["spans"][0]["covers"] == "wallpaper", "  → wallpaper only")
+ok(spupd({"displays.span.1.screensaver": True}), "the older screensaver true again")
+check(cur_setup()["spans"][0]["covers"] == "both", "  → both")
+
+check(spans_read()["displays.music"]["value"] == {"where": "all"}, "displays.music reads the default")
+ok(spupd({"displays.music": {"where": "DISPLAY-B", "others": "backdrop"}}), "displays.music on one display, backdrop on the others")
+check(cur_setup().get("music") == {"where": "DISPLAY-B", "others": "backdrop"}
+      and spans_read()["displays.music"]["value"] == {"where": "DISPLAY-B", "others": "backdrop"}, "  → stored on the setup and read back")
+ok(spupd({"displays.music": {"where": "main"}}), "displays.music main (others default)")
+check(cur_setup().get("music") == {"where": "main", "others": "keepPlaying"}, "  → main, the others keep playing")
+err(spupd({"displays.music": {"where": "NOPE", "others": "off"}}), "a display that isn't connected is refused", "isn't connected")
+err(spupd({"displays.music": {"where": "DISPLAY-B", "others": "confetti"}}), "unknown others refused", "isn't one of")
+err(spupd({"displays.music": {"where": "all", "others": "off"}}), "others with all refused", "only goes with one")
+err(spupd({"displays.music": "everywhere"}), "a bad value refused", "expected")
+with open(os.path.join(SP, "ai-settings.json"), "w") as f:
+    json.dump({"allowPlaybackChanges": False}, f)
+err(spupd({"displays.music": {"where": "all"}}), "displays.music refused while playback changes are off", "turned off")
+os.remove(os.path.join(SP, "ai-settings.json"))
+ok(spupd({"displays.music": {"where": "all"}}), "displays.music all")
+check("music" not in cur_setup(), "  → the default isn't written")
+ok(spupd({"displays.mode": "same"}), "back to same")
+shutil.rmtree(IMG_DIR, ignore_errors=True)
+
 # a display's own settings belong to the display: set on a remembered one, read back
 lib_ = library(SP)
 lib_["knownDisplays"] = lib_.get("knownDisplays", []) + [{"key": "DISPLAY-P", "name": "Epson Projector", "seen": time.time() - 86400}]

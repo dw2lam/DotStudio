@@ -141,6 +141,11 @@ extension Toolbox {
         case .photos: return ["description": desc, "anyOf": [S.str("\"builtIn\"", enum: ["builtIn"]),
                                                              S.arr(S.str("Absolute path to an image.", pattern: "^/"), "Image files.", min: 1, max: 200)]]
         case .mediaFile: return S.str(desc, pattern: "^/")
+        case .musicPlacement:
+            return S.obj(["where": S.str("\"all\" (every display), \"main\" (macOS's main display, else the largest) or a connected display's key."),
+                          "others": S.str("While music plays on that one display, the others: keepPlaying, backdrop, artwork or off.",
+                                          enum: MusicPlacement.Others.allCases.map(\.rawValue))],
+                         required: ["where"]).merging(["description": desc]) { _, new in new }
         case .location:
             return ["description": desc, "anyOf": [
                 S.str("\"auto\": from the internet connection", enum: ["auto"]),
@@ -160,7 +165,7 @@ extension Toolbox {
                                "keys": S.arr(S.str("A setting key, e.g. music.show"), "Only these settings.", min: 1, max: 80)]),
                  readOnly: true, idempotent: true) { [unowned self] a in try self.getSettings(a) },
             Tool(name: "update_settings", title: "Change DotStudio's settings",
-                 description: "CHANGES THE USER'S DOTSTUDIO SETTINGS: a patch of setting keys → values from get_settings, e.g. {\"settings\": {\"music.show\": \"fullScreen\", \"music.layout\": \"stage\", \"wallpaper.quality\": \"efficient\"}}. Checked as a whole: an unknown key, a read-only one or a bad value refuses the whole patch with the reason. Settings marked changesWhatPlays (playlist interval/shuffle, Show music, wallpaper on/same-as-screensaver/style/lock screen) are refused while the user has turned off “Let AI change what plays”. With DotStudio open the change is live in its Settings window, with a notice and Undo; otherwise it's written to its files for next launch. Per display: display.<key>.<field>; span groups (one picture across displays): displays.span.create = [2+ display keys], then displays.span.<group>.<field> (style, musicDisplay, fill, bezelMM, screensaver, remove) — get_settings displays.perDisplay / displays.spans explain both. Only change what the user asked for.",
+                 description: "CHANGES THE USER'S DOTSTUDIO SETTINGS: a patch of setting keys → values from get_settings, e.g. {\"settings\": {\"music.show\": \"fullScreen\", \"music.layout\": \"stage\", \"wallpaper.quality\": \"efficient\"}}. Checked as a whole: an unknown key, a read-only one or a bad value refuses the whole patch with the reason. Settings marked changesWhatPlays (playlist interval/shuffle, Show music, wallpaper on/same-as-screensaver/style/lock screen) are refused while the user has turned off “Let AI change what plays”. With DotStudio open the change is live in its Settings window, with a notice and Undo; otherwise it's written to its files for next launch. Per display: display.<key>.<field>; span groups (one picture across displays): displays.span.create = [2+ display keys], then displays.span.<group>.<field> (style, musicDisplay, fill, bezelMM, covers, screensaver, remove); where music shows: displays.music — get_settings displays.perDisplay / displays.spans explain both. Only change what the user asked for.",
                  input: S.obj(["settings": ["type": "object", "description": "Setting key → new value (see get_settings for keys and allowed values).",
                                             "properties": Dictionary(uniqueKeysWithValues: AppSettings.settable.map { ($0.key, Self.schema($0)) }),
                                             "additionalProperties": true]],
@@ -233,6 +238,7 @@ extension Toolbox {
         case .photos: return "\"builtIn\" | [image paths]"
         case .mediaFile: return "image/video path"
         case .location: return "\"auto\" | {name?, lat, lon}"
+        case .musicPlacement: return "{where: all} | {where: main|<display key>, others?: keepPlaying|backdrop|artwork|off}"
         case .readOnly: return nil
         }
     }

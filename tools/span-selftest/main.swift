@@ -309,6 +309,31 @@ func hostingChecks() {
     check(SpanHosting.style(SpanHosting.plan(noStyle, displays: [A, B, C])["A"]!, in: noStyle, fallback: lib.presets[0]).id
           == lib.presets[0].id, "…and the default pick when the group has none (never a pin)")
 
+    // What a group covers: the wallpaper's plan (the default surface) and the saver's.
+    for covers in SpanGroup.Covers.allCases {
+        var c = lib
+        c.displaySetups![0].spans[0].covers = covers
+        let wallPlan = SpanHosting.plan(c, displays: [A, B, C])
+        let saverPlan = SpanHosting.plan(c, displays: [A, B, C], surface: .screensaver)
+        let saverB = SpanHosting.saverSpan(c, key: "B", displays: [A, B, C])
+        check(wallPlan.isEmpty == (covers == .screensaver) && saverPlan.isEmpty == (covers == .wallpaper)
+              && (saverB == nil) == (covers == .wallpaper) && c.displaySetups![0].spans[0].screensaver == (covers != .wallpaper),
+              "covers \(covers.rawValue): wallpaper plan \(wallPlan.count), saver plan \(saverPlan.count) (the saver's group.screensaver agrees)")
+        if covers != .wallpaper, covers != .screensaver {
+            check(saverB?.slice == plan["B"]!.slice && saverPlan["C"]?.slice == plan["C"]!.slice,
+                  "…the saver's parts are the wallpaper's (one solver)")
+        }
+    }
+    var mixed = lib
+    mixed.displaySetups![0].spans[0].covers = .wallpaper
+    mixed.displaySetups![0].spans[0].members.removeAll { $0.key == "C" }
+    check(Set(SpanHosting.plan(mixed, displays: [A, B, C]).keys) == ["A", "B"] && SpanHosting.plan(mixed, displays: [A, B, C], surface: .screensaver).isEmpty,
+          "A + B span the wallpaper only: C has no part; nobody spans the screensaver")
+    var editingSS = lib.displaySetups![0].spans[0]
+    editingSS.covers = .screensaver
+    check(SpanHosting.plan(lib, displays: [A, B, C], editing: editingSS).count == 3,
+          "the editor's unsaved group is drawn whatever it covers (the arrangement preview)")
+
     // A display not in the set's setup: no plan (it plays normally).
     check(SpanHosting.plan(lib, displays: [A, B]).isEmpty, "no setup for exactly these displays: nobody spans (sync makes it first)")
 
