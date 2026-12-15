@@ -445,6 +445,10 @@ enum UIShots {
         // DELL selected in the three (its estimated size); the alignment windows built, never
         // ordered in. Plus the remembered projector selected, and One picture with the built-in
         // left out. Normal sheet (900×700, and tall to see everything) and the smallest (760×540).
+        // Per-surface content: each-content (the LG: a colour screensaver, a photo wallpaper; music
+        // on the LG, backdrop continuing), each-off (the DELL: both Off); picture-mixed (a
+        // wallpaper-only span of two, the DELL left out with its own rows), picture-member (the
+        // LG in it: its own Screensaver row under "The span covers its wallpaper").
         // Then the new-display card, "Switched to …", "Not set on …" and the menu-bar items.
         let lgD = DisplayRoster.demoDisplay, dell = DisplayRoster.demoDisplay2
         let displaysBase: (Int) -> (Stage) -> Void = { n in { st in
@@ -475,6 +479,33 @@ enum UIShots {
                 if n == 3 { c.setOverride(dell.key) { $0.wallpaperOn = false } }
                 c.setPlay(.each)
                 c.select(tag == "remembered" ? "DEMO-PROJECTOR" : lgD.key)
+            case "each-content", "each-off":
+                // What a display shows, each surface separately: the LG a colour screensaver and a
+                // built-in photo wallpaper; the DELL's screensaver and wallpaper Off. Music on the
+                // LG, the backdrop continuing onto the others.
+                let photo = DisplayImage.builtInNames().first ?? "01-calahonda-cliff.jpg"
+                c.setOverride(lgD.key) {
+                    $0.screensaver = .color("#1d3557")
+                    $0.wallpaper = .image(DisplayImage(file: photo, builtIn: true, fill: .fit))
+                }
+                if n == 3 { c.setOverride(dell.key) { $0.screensaver = .off; $0.wallpaper = .off } }
+                c.setPlay(.each)
+                c.setMusic(MusicPlacement(target: .one(lgD.key), others: .backdrop))
+                c.select(tag == "each-off" && n == 3 ? dell.key : lgD.key)
+            case "picture-mixed", "picture-member":
+                // Two span the wallpaper, the third plays on its own: the DELL left out with a
+                // colour screensaver and its own style on the wallpaper; the LG (a member) keeps
+                // its own screensaver (the span covers only the wallpaper). Music on every
+                // display: which member carries it inside the span.
+                c.setPlay(.picture)
+                if let id = c.current?.spans.first?.id {
+                    c.updateSpan(id) { $0.bezelMM = 8; $0.style = st.scene; $0.covers = .wallpaper }
+                    if n == 3 { c.setInPicture(dell.key, false) }
+                    c.openArrangement(id)
+                }
+                if n == 3 { c.setOverride(dell.key) { $0.screensaver = .color("#e63946"); $0.wallpaper = .style(st.night) } }
+                c.setOverride(lgD.key) { $0.screensaver = .style(st.night) }
+                c.select(tag == "picture-member" || n < 3 ? lgD.key : dell.key)
             case "picture", "picture-out":
                 c.setPlay(.picture)
                 if let id = c.current?.spans.first?.id {
@@ -491,7 +522,8 @@ enum UIShots {
                 + "alignment windows \(c.alignmentWindowCount) \(c.alignmentSummary)\n").utf8))
         } }
         let displayShots: [(Int, String)] = [(1, "same"), (2, "same"), (2, "each"), (2, "picture"), (3, "same"), (3, "each"), (3, "picture"),
-                                             (3, "picture-out"), (3, "remembered")]
+                                             (3, "picture-out"), (3, "remembered"), (3, "each-content"), (3, "each-off"),
+                                             (3, "picture-mixed"), (3, "picture-member")]
         for (n, tag) in displayShots {
             s.append(Screen(name: "displays-\(n)-\(tag)", frame: .fit(width: 900, minHeight: 700), prepare: displaysPrep(n, tag),
                             view: { _ in AnyView(SettingsView().frame(width: 900, height: 700)) }))
