@@ -16,6 +16,7 @@
 //  Every action that shows a window goes through AppPresence, which brings the Dock icon
 //  back and activates first.
 
+import AppKit
 import SwiftUI
 
 struct DotStudioMenu: View {
@@ -131,7 +132,7 @@ struct DotStudioMenuLabel: View {
     var body: some View {
         let _ = Perf.body("DotStudioMenuLabel")
         let live = wallpaper.isActive && !wallpaper.userPaused
-        Image(systemName: icon.symbol(live: live))
+        Image(nsImage: icon.menuBarImage(live: live))
             .accessibilityLabel("DotStudio")
             .accessibilityValue(live ? "Live wallpaper playing" : "")
             .onAppear {
@@ -173,8 +174,48 @@ enum MenuBarIcon: String, CaseIterable, Identifiable {
         case .screen: return live ? "sparkles.tv.fill" : "sparkles.tv"
         case .night: return live ? "moon.stars.fill" : "moon.stars"
         case .horizon: return live ? "sun.horizon.fill" : "sun.horizon"
-        case .frame: return live ? "photo.artframe.circle.fill" : "photo.artframe"
+        case .frame: return "photo.artframe"   // the round .circle.fill form read as a different, smaller icon
         case .sparkles: return "sparkles"
         }
+    }
+
+    // MARK: The menu-bar image
+
+    /// The box every icon sits in (points). Symbols differ a lot in natural size — Sparkles is
+    /// small, Screen wide, the round Picture Frame big — so drawn as plain symbols they sat at
+    /// different scales and shifted sideways as the filled form came and went. Here each is
+    /// drawn into the same box, sized to the system's own menu-bar icons (~16 pt tall).
+    static let box = CGSize(width: 20, height: 16)
+    private static let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
+    private static var cache: [String: NSImage] = [:]
+
+    /// A template image for the status item: the symbol scaled to fit `box`, the outline and filled
+    /// forms at the SAME scale (so playing/stopped never changes its size), centred.
+    func menuBarImage(live: Bool) -> NSImage {
+        let key = "\(rawValue).\(live)"
+        if let img = Self.cache[key] { return img }
+        let names = [symbol(live: false), symbol(live: true)]
+        let symbols = names.compactMap {
+            NSImage(systemSymbolName: $0, accessibilityDescription: "DotStudio")?.withSymbolConfiguration(Self.config)
+        }
+        guard let this = NSImage(systemSymbolName: symbol(live: live), accessibilityDescription: "DotStudio")?
+            .withSymbolConfiguration(Self.config) else { return NSImage() }
+        // One scale for both forms: the larger of the two fits the box.
+        let w = symbols.map(\.size.width).max() ?? this.size.width
+        let h = symbols.map(\.size.height).max() ?? this.size.height
+        let box = Self.box
+        let s = min(box.width / max(w, 1), box.height / max(h, 1), 1.15)
+        let size = CGSize(width: this.size.width * s, height: this.size.height * s)
+        let img = NSImage(size: box, flipped: false) { _ in
+            let r = CGRect(x: ((box.width - size.width) / 2).rounded(),
+                           y: ((box.height - size.height) / 2).rounded(),
+                           width: size.width, height: size.height)
+            this.draw(in: r)
+            return true
+        }
+        img.isTemplate = true
+        img.accessibilityDescription = "DotStudio"
+        Self.cache[key] = img
+        return img
     }
 }

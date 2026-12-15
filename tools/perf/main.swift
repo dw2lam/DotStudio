@@ -173,6 +173,7 @@ let customPreset = customScenePreset()
 
 var scenarios: [Scenario] = [
     Scenario(name: "Liquid Chrome", preset: preset("Liquid Chrome")),
+    Scenario(name: "Currents", preset: preset("Currents")),
     Scenario(name: "Tidewater (live wx)", preset: preset("Tidewater"), weather: true),
     // the saver's cost cap (a smaller drawable under the rain) and stepped pacing (24 fps steps)
     Scenario(name: "Meadow (live wx)", preset: preset("Meadow"), weather: true),
