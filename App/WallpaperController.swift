@@ -185,8 +185,8 @@ final class WallpaperController: ObservableObject {
     private var hosts: [CGDirectDisplayID: WallpaperHost] = [:]
     private let power = WallpaperPowerMonitor()
     private var observers: [NSObjectProtocol] = []
-    /// NSWorkspace's own notification center's observers (Space switches).
-    private var workspaceObservers: [NSObjectProtocol] = []
+    /// Space switches (NSWorkspace's own notification center), observed for the app's lifetime.
+    private var spaceObserver: NSObjectProtocol?
     /// A wallpaper session is up: the power monitor, the screen/occlusion observers and the
     /// slot timer belong to it. Tracked apart from `hosts`, which can be empty while running
     /// (no GPU for a display yet, every surface failed) — tearDown must still end the session.
@@ -238,6 +238,15 @@ final class WallpaperController: ObservableObject {
                     self.syncLockPicture("displays", after: 1)
                 }
             }
+        // Desktop pictures are per Space, and only the active Space's can be read or set. On every
+        // switch (after it settles): a covered display gets its menu-bar still there too (the
+        // file on hand — no render); a Space still showing our still where none is wanted (the
+        // wallpaper stopped, off on that display, after a quit) gets its own picture back — also
+        // while the wallpaper is off.
+        spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.syncLockPicture("space", after: Self.coverGrace)
+        }
         // The gallery (tiles, Wallpaper card, editor) talks to WallpaperSlot; plug in.
         if DemoHooks.wallpaperStub == nil {
             WallpaperSlot.shared.connect(.init(
@@ -563,10 +572,6 @@ final class WallpaperController: ObservableObject {
             NotificationCenter.default.removeObserver(o)
         }
         observers.removeAll()
-        for o in workspaceObservers {
-            NSWorkspace.shared.notificationCenter.removeObserver(o)
-        }
-        workspaceObservers.removeAll()
         statusText = nil
         CATransaction.flush()
     }
@@ -601,13 +606,6 @@ final class WallpaperController: ObservableObject {
                 }
             }
             self.reevaluate()
-        })
-        // Desktop pictures can differ per Space: the Space switched to gets its menu-bar still
-        // too (after the switch settles; the still on file — no render).
-        workspaceObservers.append(NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            guard let self, self.running else { return }
-            self.syncLockPicture("space", after: Self.coverGrace)
         })
     }
 
@@ -1119,14 +1117,17 @@ final class WallpaperController: ObservableObject {
         let actions = DesktopStills.plan(screens, saved: saved, phase: phase)
         let before = saved
         if actions.contains(where: { if case .restore = $0 { return true }; return false }) { lockGeneration += 1 }
-        // Records and restores; files pruned only once nothing of ours is wanted or on record.
-        let (stillKeys, outcomes) = pic.apply(actions, saved: &saved, prune: coveredKeys().isEmpty)
+        // Records and restores (records stay: another Space may still show our still).
+        let (stillKeys, outcomes) = pic.apply(actions, saved: &saved)
         if saved != settings.savedDesktopPictures { update { $0.savedDesktopPictures = saved } }
+        // Only files no Space can still show go (LockScreenPicture.collectGarbage).
+        let gone = pic.collectGarbage(keep: Set(saved.keys).union(screens.map(\.key)),
+                                      shown: Set(screens.compactMap { $0.shown?.url }))
+        if !gone.isEmpty { log("desktop stills: deleted \(gone.count) old file(s)") }
         let byKey = Dictionary(screens.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
         func recorded(_ k: String) -> (Bool, Bool) { (saved[k] != nil, saved[k] != nil && saved[k] != before[k]) }
         for s in screens where !stillKeys.contains(s.key) {
             let (r, n) = recorded(s.key)
-            if outcomes[s.key] != nil { lastStills[s.key] = nil }
             logStill(s, phase: phase, recorded: r, newRecord: n, outcomes[s.key] ?? "own picture")
         }
         let preset = currentPreset
@@ -1134,7 +1135,7 @@ final class WallpaperController: ObservableObject {
             lockTimer?.invalidate()
             lockTimer = nil
             if before != saved || !outcomes.isEmpty {
-                log("desktop stills (\(reason)): none wanted" + (saved.isEmpty ? "" : "; \(saved.count) screen(s) not connected, later"))
+                log("desktop stills (\(reason)): none wanted")
             }
             return
         }
@@ -1155,6 +1156,7 @@ final class WallpaperController: ObservableObject {
         var toRender: [LockScreenPicture.Screen] = []
         var styles: [String: Preset] = [:]
         var from: [String: StillSource] = [:]
+        var slots: [String: URL] = [:]
         let pixelScreens = Dictionary(pic.desktop.screens().map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
         for key in stillKeys {
             guard let screen = byKey[key], let px = pixelScreens[key] else { continue }
@@ -1174,6 +1176,13 @@ final class WallpaperController: ObservableObject {
                 }
             }
             toRender.append(px)
+            // Its other file: not the one on screen, nor (if it can) the one it showed last.
+            let slot = pic.slot(for: key, avoiding: [screen.shown?.url, lastStills[key]?.picture.url])
+            slots[key] = slot
+            // Rewriting the file the cache points at: the cache no longer says what's in it.
+            if let last = lastStills[key], URL(string: last.picture.url)?.lastPathComponent == slot.lastPathComponent {
+                lastStills[key] = nil
+            }
             styles[key] = style
             from[key] = src
         }
@@ -1186,7 +1195,8 @@ final class WallpaperController: ObservableObject {
         let screensToRender = toRender
         lockQueue.async { [weak self] in
             let prepared = autoreleasepool {
-                pic.prepare(screens: screensToRender, style: { (styles[$0.key]?.id.uuidString ?? "") + (plans[$0.key].map { "/span \($0.slice.rect)" } ?? "") }) { screen in
+                pic.prepare(screens: screensToRender, style: { (styles[$0.key]?.id.uuidString ?? "") + (plans[$0.key].map { "/span \($0.slice.rect)" } ?? "") },
+                            slot: { slots[$0.key] ?? pic.slots(for: $0.key)[0] }) { screen in
                     Exporter.renderImage(preset: styles[screen.key] ?? preset, library: library, store: store,
                                          width: screen.pixelWidth, height: screen.pixelHeight, time: time,
                                          span: plans[screen.key]?.slice)
@@ -1204,9 +1214,7 @@ final class WallpaperController: ObservableObject {
                 let ms = (CACurrentMediaTime() - t0) * 1000
                 let saved = self.settings.savedDesktopPictures
                 for p in keep {
-                    let picture = SavedDesktopPicture(url: p.url.absoluteString,
-                                                      scaling: Int(NSImageScaling.scaleProportionallyUpOrDown.rawValue),
-                                                      allowClipping: true, fillColor: nil)
+                    let picture = LockScreenPicture.picture(p.url)
                     for key in p.screens {
                         guard let screen = byKey[key] else { continue }
                         let ok = done.contains(key)
@@ -1235,8 +1243,7 @@ final class WallpaperController: ObservableObject {
         let before = saved
         let actions = DesktopStills.plan(screens, saved: saved, phase: .quitting)
             .filter { if case .still = $0 { return false }; return true }    // no rendering on the way out
-        let (_, outcomes) = pic.apply(actions, saved: &saved, prune: false)
-        if saved.isEmpty { pic.prune(keep: 0) }
+        let (_, outcomes) = pic.apply(actions, saved: &saved)   // records kept, files kept: other Spaces
         if saved != settings.savedDesktopPictures { update { $0.savedDesktopPictures = saved } }
         for s in screens {
             let kept = DesktopStills.wantsStill(s, phase: .quitting)

@@ -8,18 +8,24 @@
 //
 //  This file is the mechanism, with the desktop behind a protocol so it is tested against a
 //  fake (tools/wallpaper-selftest) and never touches the real desktop there:
-//    • saveOriginals — before the first replacement, each screen's own picture (URL + options)
-//      is recorded (WallpaperSettings.savedDesktopPictures); never one of ours.
-//    • prepare       — renders one still per native pixel size (and per style: each display can
-//      play its own) and writes it under a NEW file name each time (macOS caches pictures by
-//      URL), off the main thread.
-//    • set           — points each screen at its file, then deletes the older files (keeping the
-//      previous one, which macOS may still be reading).
-//    • restore       — puts the recorded pictures back on screens still showing ours (a picture
-//      the user picked meanwhile is left alone), and deletes our files.
 //    • DesktopStills — which screens show a still: every screen the live wallpaper covers (the
 //      "menu-bar still": macOS tints the menu bar from the desktop picture, not our window), and
-//      while locked / after quitting only those whose lock-screen picture is on.
+//      while locked / after quitting only those whose lock-screen picture is on; each screen's
+//      own picture recorded first (WallpaperSettings.savedDesktopPictures), never one of ours.
+//    • prepare       — renders one still per (style, native pixel size), off the main thread, and
+//      writes it into each screen's own still file.
+//    • set           — points each screen at its file.
+//    • apply         — carries out a plan's records and restores.
+//
+//  Files: each display has TWO still files at stable paths (still-<display>-a / -b.heic). A
+//  refresh rewrites the one not on screen (macOS caches pictures by URL: a new still needs the
+//  other name) and points the screen at it. Desktop pictures are per Space, and only the active
+//  Space's can be read or set: another Space may still show either file. So a display's files
+//  are never deleted while it is on record, and records are kept after a restore — a Space
+//  that still shows our still gets its own picture back when it becomes active
+//  (WallpaperController re-syncs on every Space switch). collectGarbage deletes only files no
+//  Space can be showing any more: older than 30 days and of a display neither connected nor on
+//  record (and the pre-1.7.2 lock-<size>-<stamp> files, after the same 30 days).
 //  WallpaperController decides when (lock, unlock, style change, every 15 min for time-of-day
 //  styles, screen and Space changes, quit) — see its "Desktop stills" section.
 
@@ -32,7 +38,7 @@ import UniformTypeIdentifiers
 protocol DesktopPictures {
     /// The connected screens: a stable key (the display's UUID) and native pixel size.
     func screens() -> [LockScreenPicture.Screen]
-    /// The picture a screen shows now, or nil if macOS doesn't say (no file URL).
+    /// The picture a screen shows now (on the active Space), or nil if macOS doesn't say (no file URL).
     func picture(for key: String) -> SavedDesktopPicture?
     func setPicture(_ picture: SavedDesktopPicture, for key: String) throws
 }
@@ -44,7 +50,7 @@ final class LockScreenPicture {
         var pixelHeight: Int
     }
 
-    /// A rendered still on disk, for the screens of one pixel size.
+    /// A rendered still on disk, for one screen.
     struct Prepared {
         var url: URL
         var screens: [String]
@@ -69,101 +75,84 @@ final class LockScreenPicture {
             || parent.resolvingSymlinksInPath().path == dir.resolvingSymlinksInPath().path
     }
 
-    /// Record each screen's own picture the first time we're about to replace it. Returns
-    /// whether `saved` changed. A screen already showing one of ours (a crash before restore)
-    /// keeps whatever was recorded for it.
-    @discardableResult
-    func saveOriginals(into saved: inout [String: SavedDesktopPicture], except: Set<String> = []) -> Bool {
-        var changed = false
-        for s in desktop.screens() where saved[s.key] == nil && !except.contains(s.key) {
-            guard let p = desktop.picture(for: s.key), !isOurs(p.url) else { continue }
-            saved[s.key] = p
-            changed = true
-        }
-        return changed
+    /// How a desktop picture of ours points at a file.
+    static func picture(_ url: URL) -> SavedDesktopPicture {
+        SavedDesktopPicture(url: url.absoluteString, scaling: Int(NSImageScaling.scaleProportionallyUpOrDown.rawValue),
+                            allowClipping: true, fillColor: nil)
     }
 
-    /// Render one still per distinct native pixel size and write each to a fresh file name.
+    // MARK: Each display's two files
+
+    /// A display key as a file name part (UUIDs, plus "#2" where identical monitors share one).
+    static func fileKey(_ key: String) -> String {
+        String(key.map { $0.isLetter || $0.isNumber || $0 == "-" ? $0 : "_" })
+    }
+
+    /// The display's two still files.
+    func slots(for key: String) -> [URL] {
+        let k = Self.fileKey(key)
+        return ["a", "b"].map { dir.appendingPathComponent("still-\(k)-\($0).heic") }
+    }
+
+    /// The file to write a display's next still into: one that isn't on screen (`shown`), and —
+    /// when it can — not the one it showed last either (other Spaces are likeliest to show that).
+    func slot(for key: String, avoiding urls: [String?]) -> URL {
+        let names = Set(urls.compactMap { $0.flatMap(URL.init(string:)) }.filter { isOurs($0.absoluteString) }
+                            .map(\.lastPathComponent))
+        let both = slots(for: key)
+        if let free = both.first(where: { !names.contains($0.lastPathComponent) }) { return free }
+        // Both avoided: never the one on screen now.
+        let shown = urls.first.flatMap { $0 }.flatMap(URL.init(string:))?.lastPathComponent
+        return both.first { $0.lastPathComponent != shown } ?? both[0]
+    }
+
+    /// Render one still per distinct (style, native pixel size) and write it into each screen's
+    /// own file (replaced atomically: a Space showing the file never sees half of one).
     /// Thread-safe (no shared state but the file system); call it off the main thread.
-    /// - render: width, height → the frame (nil = failed; those screens are skipped).
-    func prepare(screens: [Screen], render: (Int, Int) -> CGImage?) -> [Prepared] {
-        prepare(screens: screens, style: { _ in "" }) { render($0.pixelWidth, $0.pixelHeight) }
-    }
-
-    /// One still per distinct (style, native pixel size): screens showing different styles get
-    /// stills of their own. Files are named lock-<W>x<H>-<stamp>[-<n>].heic, n counting the
-    /// styles of one size in this call.
-    /// - style: a screen's style identity (equal = one shared still).
+    /// - style: a screen's style identity (equal = one shared render).
+    /// - slot: the file each screen's still goes into (`slot(for:avoiding:)`, decided on the main thread).
     /// - render: the first screen of a group → the frame (nil = failed; that group is skipped).
-    func prepare(screens: [Screen], style: (Screen) -> String, render: (Screen) -> CGImage?) -> [Prepared] {
+    func prepare(screens: [Screen], style: (Screen) -> String = { _ in "" }, slot: (Screen) -> URL,
+                 render: (Screen) -> CGImage?) -> [Prepared] {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         var groups: [String: [Screen]] = [:]
-        var order: [(key: String, size: String)] = []
+        var order: [String] = []
         for s in screens {
-            let size = "\(s.pixelWidth)x\(s.pixelHeight)"
-            let k = size + "|" + style(s)
-            if groups[k] == nil { order.append((k, size)) }
+            let k = "\(s.pixelWidth)x\(s.pixelHeight)|" + style(s)
+            if groups[k] == nil { order.append(k) }
             groups[k, default: []].append(s)
         }
-        let stamp = Self.stamp()
         var out: [Prepared] = []
-        var perSize: [String: Int] = [:]
-        for (k, size) in order {
+        for k in order {
             guard let group = groups[k], let first = group.first, let image = render(first) else { continue }
-            let n = perSize[size, default: 0]
-            perSize[size] = n + 1
-            let url = dir.appendingPathComponent("lock-\(size)-\(stamp)\(n > 0 ? "-\(n)" : "").heic")
-            guard Self.write(image, to: url) else { continue }
-            out.append(Prepared(url: url, screens: group.map(\.key)))
+            for s in group {
+                let url = slot(s)
+                if Self.writeReplacing(image, to: url) { out.append(Prepared(url: url, screens: [s.key])) }
+            }
         }
         return out
     }
 
-    /// Point each screen at its new still, then delete our older files (keeping the newest
-    /// two renders of each size: the new one, and the one macOS may still be reading — every
-    /// style's still of a render counts as that render). Returns the keys of the screens set.
+    /// Point each screen at its new still. Returns the keys of the screens set.
     @discardableResult
     func set(_ prepared: [Prepared]) -> [String] {
         var done: [String] = []
         for p in prepared {
-            let pic = SavedDesktopPicture(url: p.url.absoluteString,
-                                          scaling: Int(NSImageScaling.scaleProportionallyUpOrDown.rawValue),
-                                          allowClipping: true, fillColor: nil)
-            for key in p.screens {
-                if (try? desktop.setPicture(pic, for: key)) != nil { done.append(key) }
+            for key in p.screens where (try? desktop.setPicture(Self.picture(p.url), for: key)) != nil {
+                done.append(key)
             }
         }
-        prune(keep: 2)
         return done
-    }
-
-    /// Put back the recorded pictures on screens still showing ours, forget them, and delete
-    /// our files. A screen showing something else (the user picked a new picture) keeps it.
-    /// - prune: delete our files once nothing is left to restore (false: some screens still show
-    ///   ours — a display whose own lock-screen picture was turned off, Settings › Displays).
-    func restore(_ saved: inout [String: SavedDesktopPicture], prune pruneFiles: Bool = true) {
-        let connected = Set(desktop.screens().map(\.key))
-        for (key, original) in saved {
-            guard connected.contains(key) else { continue }   // not here now: keep it for later
-            if let now = desktop.picture(for: key), !isOurs(now.url) {
-                saved[key] = nil                                // the user changed it: leave theirs
-                continue
-            }
-            if (try? desktop.setPicture(original, for: key)) != nil { saved[key] = nil }
-        }
-        // Screens that aren't connected may still show ours next time; their files stay until then.
-        if pruneFiles, saved.isEmpty { prune(keep: 0) }
     }
 
     /// Carry out a plan's records and restores (DesktopStills.plan); the stills themselves are
     /// rendered by the caller. Returns the screens that want a still, and what happened on each
-    /// screen the plan touched (for the log).
-    /// - prune: delete our files once nothing is on record and no screen wants a still.
-    func apply(_ actions: [DesktopStills.Action], saved: inout [String: SavedDesktopPicture],
-               prune pruneFiles: Bool = true) -> (stills: [String], outcomes: [String: String]) {
+    /// screen the plan touched (for the log). A restored screen's record is KEPT: another Space
+    /// may still show our still there, and gets this picture back when it becomes active.
+    func apply(_ actions: [DesktopStills.Action], saved: inout [String: SavedDesktopPicture])
+        -> (stills: [String], outcomes: [String: String]) {
         var stills: [String] = []
         var outcomes: [String: String] = [:]
-        var restoring: [String: SavedDesktopPicture] = [:]
         for a in actions {
             switch a {
             case .record(let key, let p):
@@ -171,63 +160,64 @@ final class LockScreenPicture {
             case .still(let key):
                 stills.append(key)
             case .restore(let key):
-                if let p = saved[key] { restoring[key] = p }
+                guard let p = saved[key] else { continue }
+                outcomes[key] = (try? desktop.setPicture(p, for: key)) != nil ? "restored" : "restore failed"
             case .skip(let key):
                 outcomes[key] = "skipped (macOS gives no picture to put back)"
             }
         }
-        if !restoring.isEmpty {
-            var left = restoring
-            restore(&left, prune: false)
-            for (key, original) in restoring {
-                if left[key] != nil {
-                    outcomes[key] = "restore failed (kept on record)"
-                } else {
-                    saved[key] = nil
-                    outcomes[key] = desktop.picture(for: key) == original ? "restored" : "left (the user's own picture)"
-                }
-            }
-        }
-        if pruneFiles, saved.isEmpty, stills.isEmpty { prune(keep: 0) }
         return (stills, outcomes)
     }
 
     // MARK: Files
 
-    /// Our files, newest first.
+    /// Our still files (each display's two, and any pre-1.7.2 lock-<size>-<stamp> files), by name.
     func files() -> [URL] {
         let fm = FileManager.default
         let urls = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
-        return urls.filter { $0.lastPathComponent.hasPrefix("lock-") }
-            .sorted { $0.lastPathComponent > $1.lastPathComponent }   // the stamp sorts by time
+        return urls.filter { $0.lastPathComponent.hasPrefix("still-") || $0.lastPathComponent.hasPrefix("lock-") }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
-    /// Delete all but the newest `keep` renders of each pixel size (a render = the files of one
-    /// stamp: one per style shown at that size).
-    func prune(keep: Int) {
-        var stamps: [String: [String]] = [:]       // size → stamps, newest first
-        var parsed: [(url: URL, size: String, stamp: String)] = []
-        for url in files() {
-            let parts = url.deletingPathExtension().lastPathComponent.split(separator: "-").map(String.init)
-            let size = parts.count > 1 ? parts[1] : ""
-            let stamp = parts.count > 2 ? parts[2] : ""
-            parsed.append((url, size, stamp))
-            if !(stamps[size]?.contains(stamp) ?? false) { stamps[size, default: []].append(stamp) }
+    /// Delete only the files no Space can still be showing: a display's two files once it is
+    /// neither connected nor on record AND they are older than `window`; older-scheme lock-*
+    /// files after the same window (unless on screen now); leftovers of interrupted writes after
+    /// an hour. A file a display on record may still show is never deleted (a desktop picture
+    /// pointing at a missing file shows macOS's fallback).
+    /// - keep: the displays connected or on record.
+    /// - shown: the pictures on screen now (URL strings).
+    /// Returns the names deleted.
+    @discardableResult
+    func collectGarbage(keep: Set<String>, shown: Set<String>, now: Date = Date(),
+                        window: TimeInterval = 30 * 86_400) -> [String] {
+        let fm = FileManager.default
+        let urls = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        let kept = Set(keep.flatMap { slots(for: $0).map(\.lastPathComponent) })
+        let onScreen = Set(shown.compactMap { URL(string: $0)?.lastPathComponent })
+        var deleted: [String] = []
+        for url in urls {
+            let name = url.lastPathComponent
+            let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? now
+            let age = now.timeIntervalSince(modified)
+            let goes: Bool
+            if name.hasPrefix(".tmp-") {
+                goes = age > 3600
+            } else if name.hasPrefix("still-") || name.hasPrefix("lock-") {
+                goes = !kept.contains(name) && !onScreen.contains(name) && age > window
+            } else {
+                goes = false
+            }
+            if goes, (try? fm.removeItem(at: url)) != nil { deleted.append(name) }
         }
-        for f in parsed {
-            let newest = (stamps[f.size] ?? []).sorted(by: >).prefix(keep)
-            if !newest.contains(f.stamp) { try? FileManager.default.removeItem(at: f.url) }
-        }
+        return deleted
     }
 
-    /// Sortable and unique per call: UTC time to the millisecond, plus a counter.
-    private static var counter = 0
-    private static let counterLock = NSLock()
-    private static func stamp() -> String {
-        counterLock.lock(); defer { counterLock.unlock() }
-        counter += 1
-        let ms = Int64(Date().timeIntervalSince1970 * 1000)
-        return String(format: "%013lld%04d", ms, counter % 10_000)
+    /// Write to a temporary file beside `url`, then rename it over `url` (atomic).
+    static func writeReplacing(_ image: CGImage, to url: URL) -> Bool {
+        let tmp = url.deletingLastPathComponent().appendingPathComponent(".tmp-\(UUID().uuidString).heic")
+        guard write(image, to: tmp) else { try? FileManager.default.removeItem(at: tmp); return false }
+        guard Darwin.rename(tmp.path, url.path) == 0 else { try? FileManager.default.removeItem(at: tmp); return false }
+        return true
     }
 
     /// HEIC (what macOS's own pictures use; hardware-encoded, a fraction of a PNG's size),
@@ -284,7 +274,7 @@ enum DesktopStills {
         case record(String, SavedDesktopPicture)
         /// Show (or refresh) our still.
         case still(String)
-        /// Put the recorded picture back (on a screen still showing ours; LockScreenPicture.restore).
+        /// Put the recorded picture back (on a screen showing ours; the record is kept for other Spaces).
         case restore(String)
         /// Covered, but its own picture can't be recorded: never replaced.
         case skip(String)
@@ -314,7 +304,9 @@ enum DesktopStills {
                 } else {
                     out.append(.skip(s.key))
                 }
-            } else if saved[s.key] != nil {
+            } else if s.shownIsOurs, saved[s.key] != nil {
+                // Ours on a screen that shouldn't show it (on this Space — a Space left showing our
+                // still is restored when it becomes active). The user's own picture is left alone.
                 out.append(.restore(s.key))
             }
         }

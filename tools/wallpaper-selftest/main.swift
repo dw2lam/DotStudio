@@ -704,91 +704,67 @@ do {
     let screens: [LockScreenPicture.Screen] = [
         .init(key: "A", pixelWidth: 3024, pixelHeight: 1964),
         .init(key: "B", pixelWidth: 1920, pixelHeight: 1080),
-        .init(key: "C", pixelWidth: 1920, pixelHeight: 1080),
+        .init(key: "C#2", pixelWidth: 1920, pixelHeight: 1080),
     ]
-    let desk = FakeDesktop(screens, shown: ["A": origA, "B": origB])   // C: macOS gives no URL
+    let desk = FakeDesktop(screens, shown: ["A": origA, "B": origB])
     let pic = LockScreenPicture(dir: dir, desktop: desk)
+    func slot(_ s: LockScreenPicture.Screen) -> URL { pic.slot(for: s.key, avoiding: [desk.shown[s.key]?.url]) }
 
-    var saved: [String: SavedDesktopPicture] = [:]
-    check(pic.saveOriginals(into: &saved) && saved == ["A": origA, "B": origB], "records each screen's own picture + options")
-    check(!pic.saveOriginals(into: &saved), "records only once")
-
+    // Each display has two stable files; a refresh writes the one not on screen.
+    check(pic.slots(for: "C#2").map(\.lastPathComponent) == ["still-C_2-a.heic", "still-C_2-b.heic"], "two stable files per display (key made file-safe)")
     var renders: [String] = []
-    func render(_ w: Int, _ h: Int) -> CGImage? { renders.append("\(w)x\(h)"); return solid(w, h) }
-    let onRecord = desk.screens().filter { saved[$0.key] != nil }
-    check(onRecord.map(\.key) == ["A", "B"], "a screen with no picture on record (C) is never replaced")
-    var prepared = pic.prepare(screens: onRecord, render: render)
-    check(renders == ["3024x1964", "1920x1080"], "one render per native pixel size")
-    check(prepared.allSatisfy { FileManager.default.fileExists(atPath: $0.url.path) }, "stills written")
-    if let first = prepared.first, let img = NSImage(contentsOf: first.url),
-       let rep = img.representations.first {
-        check(rep.pixelsWide == 3024 && rep.pixelsHigh == 1964, "the still is native size (\(rep.pixelsWide)x\(rep.pixelsHigh), \(first.url.pathExtension))")
+    var prepared = pic.prepare(screens: screens, slot: slot) { s in renders.append("\(s.pixelWidth)x\(s.pixelHeight)"); return solid(s.pixelWidth, s.pixelHeight) }
+    check(renders == ["3024x1964", "1920x1080"], "one render per native pixel size (shared by same-size screens)")
+    check(prepared.map(\.url.lastPathComponent).sorted() == ["still-A-a.heic", "still-B-a.heic", "still-C_2-a.heic"], "each display's still in its own file")
+    if let first = prepared.first, let img = NSImage(contentsOf: first.url), let rep = img.representations.first {
+        check(rep.pixelsWide == 3024 && rep.pixelsHigh == 1964, "the still is native size (\(rep.pixelsWide)x\(rep.pixelsHigh))")
     } else { check(false, "the still reads back") }
-    let done = pic.set(prepared)
-    check(Set(done) == ["A", "B"] && pic.isOurs(desk.shown["A"]!.url) && pic.isOurs(desk.shown["B"]!.url), "set on A and B")
-    check(desk.shown["C"] == nil, "C untouched")
+    check(Set(pic.set(prepared)) == ["A", "B", "C#2"] && pic.isOurs(desk.shown["A"]!.url), "set on every screen")
     check(desk.shown["A"]?.allowClipping == true && desk.shown["A"]?.scaling == Int(NSImageScaling.scaleProportionallyUpOrDown.rawValue),
           "ours fills the screen")
-    check(!pic.saveOriginals(into: &saved) && saved == ["A": origA, "B": origB], "never records one of ours as an original")
-
-    // Rotation: a new file name each time (macOS caches by URL); old ones pruned (newest 2 per size).
-    var urls: Set<String> = [desk.shown["A"]!.url]
+    // Rotation: the other file each time (macOS caches by URL), the same two names forever.
+    var seen: [String] = [desk.shown["A"]!.url]
     for _ in 0..<3 {
-        prepared = pic.prepare(screens: onRecord, render: render)
-        pic.set(prepared)
-        urls.insert(desk.shown["A"]!.url)
+        pic.set(pic.prepare(screens: screens, slot: slot) { solid($0.pixelWidth, $0.pixelHeight) })
+        seen.append(desk.shown["A"]!.url)
     }
-    check(urls.count == 4, "every refresh uses a new file name (\(urls.count) of 4)")
-    let files = pic.files().map(\.lastPathComponent)
-    check(files.count == 4 && files.filter { $0.contains("3024x1964") }.count == 2, "keeps the newest two per size (\(files.count) files)")
-    check(FileManager.default.fileExists(atPath: URL(string: desk.shown["A"]!.url)!.path), "the file on screen is kept")
-
-    // A failed render skips that size.
-    let partial = pic.prepare(screens: onRecord) { w, h in w == 3024 ? nil : solid(w, h) }
-    check(partial.count == 1 && partial[0].screens == ["B"], "a failed render skips its screens")
-
-    // Restore: A shows ours → back to its original with options; B was changed by the user → kept.
-    let userPick = SavedDesktopPicture(url: "file:///Users/x/Pictures/new.png", scaling: 3, allowClipping: true, fillColor: nil)
-    desk.shown["B"] = userPick
-    desk.sets.removeAll()
-    var toRestore = saved
-    pic.restore(&toRestore)
-    check(desk.shown["A"] == origA, "A restored with its options")
-    check(desk.shown["B"] == userPick && !desk.sets.contains { $0.0 == "B" }, "B keeps the picture the user chose meanwhile")
-    check(toRestore.isEmpty && pic.files().isEmpty, "nothing left on record; our files deleted")
-
-    // A screen that's unplugged at restore keeps its record (and our file) until it's back.
-    let desk2 = FakeDesktop(screens, shown: ["A": origA, "B": origB])
-    let pic2 = LockScreenPicture(dir: tmp.appendingPathComponent("store2/lockscreen"), desktop: desk2)
-    var saved2: [String: SavedDesktopPicture] = [:]
-    pic2.saveOriginals(into: &saved2)
-    pic2.set(pic2.prepare(screens: desk2.screens().filter { saved2[$0.key] != nil }, render: render))
-    desk2.connected.removeAll { $0.key == "B" }
-    pic2.restore(&saved2)
-    check(desk2.shown["A"] == origA && saved2.keys.sorted() == ["B"] && !pic2.files().isEmpty, "unplugged screen: kept for later")
-    desk2.connected = screens
-    pic2.restore(&saved2)
-    check(desk2.shown["B"] == origB && saved2.isEmpty && pic2.files().isEmpty, "…restored once it's back")
-    // Per-display styles: two screens of one size showing different styles get stills of their own.
-    let desk3 = FakeDesktop(screens, shown: ["A": origA, "B": origB, "C": origB])
-    let pic3 = LockScreenPicture(dir: tmp.appendingPathComponent("store3/lockscreen"), desktop: desk3)
-    let styleOf = ["A": "chrome", "B": "chrome", "C": "aurora"]
+    check(zip(seen, seen.dropFirst()).allSatisfy { $0 != $1 } && Set(seen).count == 2, "every refresh switches file (a, b, a, b)")
+    check(pic.files().count == 6 && !pic.files().contains { $0.lastPathComponent.hasPrefix(".tmp-") },
+          "never more than two files per display (\(pic.files().count)); no temp files left")
+    // Avoiding the one on screen AND the one shown last (another Space likely shows that one).
+    let a = pic.slots(for: "A")[0].absoluteString, b = pic.slots(for: "A")[1].absoluteString
+    check(pic.slot(for: "A", avoiding: [origA.url, a]).lastPathComponent == "still-A-b.heic", "avoids the last still")
+    check(pic.slot(for: "A", avoiding: [b, a]).lastPathComponent == "still-A-a.heic", "both avoided: never the one on screen")
+    // A failed render skips that group.
+    prepared = pic.prepare(screens: screens, slot: slot) { $0.pixelWidth == 3024 ? nil : solid($0.pixelWidth, $0.pixelHeight) }
+    check(prepared.count == 2 && !prepared.contains { $0.screens == ["A"] }, "a failed render skips its screens")
+    // Per-display styles: two screens of one size showing different styles render apart.
     var drawn: [String] = []
-    var lastSet: [String: String] = [:]
-    for _ in 0..<3 {
-        let prep = pic3.prepare(screens: screens, style: { styleOf[$0.key]! }) { s in
-            drawn.append("\(s.key):\(styleOf[s.key]!)"); return solid(s.pixelWidth, s.pixelHeight)
-        }
-        pic3.set(prep)
-        lastSet = desk3.shown.mapValues(\.url)
-    }
-    check(drawn.prefix(3) == ["A:chrome", "B:chrome", "C:aurora"], "one render per (style, size): \(drawn.prefix(3))")
-    check(lastSet["B"] != lastSet["C"] && Set(lastSet.values).count == 3, "same size, different styles: different files")
-    let files3 = pic3.files()
-    check(files3.count == 6 && lastSet.values.allSatisfy { u in files3.contains { $0.lastPathComponent == URL(string: u)?.lastPathComponent } },
-          "prune keeps every style's still of the newest two renders (\(files3.count) files), and the ones on screen")
-    check(!pic.isOurs("file:///Users/x/Pictures/lock-1-2.heic") && pic.isOurs(dir.appendingPathComponent("lock-x.heic").absoluteString),
+    let styleOf = ["A": "chrome", "B": "chrome", "C#2": "aurora"]
+    _ = pic.prepare(screens: screens, style: { styleOf[$0.key]! }, slot: slot) { s in drawn.append("\(s.key):\(styleOf[s.key]!)"); return solid(s.pixelWidth, s.pixelHeight) }
+    check(drawn == ["A:chrome", "B:chrome", "C#2:aurora"], "one render per (style, size): \(drawn)")
+    check(!pic.isOurs("file:///Users/x/Pictures/still-A-a.heic") && pic.isOurs(dir.appendingPathComponent("still-x-a.heic").absoluteString),
           "only files in our folder count as ours")
+
+    // Garbage: nothing a Space may still show is deleted.
+    let fm = FileManager.default
+    let old = Date().addingTimeInterval(-40 * 86_400)
+    func age(_ name: String, _ d: Date = old) { try? fm.setAttributes([.modificationDate: d], ofItemAtPath: dir.appendingPathComponent(name).path) }
+    for n in ["still-Gone-a.heic", "still-Gone-b.heic", "still-Recent-a.heic", "lock-1920x1080-00000001.heic", "lock-1920x1080-00000002.heic", ".tmp-x.heic", ".tmp-y.heic"] {
+        fm.createFile(atPath: dir.appendingPathComponent(n).path, contents: Data([1]))
+    }
+    age("still-Gone-a.heic"); age("still-Gone-b.heic"); age("lock-1920x1080-00000001.heic"); age("lock-1920x1080-00000002.heic"); age(".tmp-x.heic")
+    age(".tmp-y.heic", Date())
+    for k in ["A", "B", "C#2"] { for u in pic.slots(for: k) { age(u.lastPathComponent) } }   // even 40 days old
+    let shownLegacy = dir.appendingPathComponent("lock-1920x1080-00000002.heic").absoluteString
+    let gone = pic.collectGarbage(keep: ["A", "B", "C#2"], shown: [shownLegacy]).sorted()
+    check(gone == [".tmp-x.heic", "lock-1920x1080-00000001.heic", "still-Gone-a.heic", "still-Gone-b.heic"],
+          "deleted only: a display neither connected nor on record (40 days), an old lock- file, an old temp file (\(gone))")
+    check(pic.slots(for: "A").allSatisfy { fm.fileExists(atPath: $0.path) } && fm.fileExists(atPath: URL(string: shownLegacy)!.path)
+          && fm.fileExists(atPath: dir.appendingPathComponent("still-Recent-a.heic").path) && fm.fileExists(atPath: dir.appendingPathComponent(".tmp-y.heic").path),
+          "kept: a connected / on-record display's files (however old), a file on screen, recent files, a write in progress")
+    check(pic.collectGarbage(keep: [], shown: [], window: 30 * 86_400).contains("still-A-a.heic")
+          && !pic.collectGarbage(keep: [], shown: []).contains("still-Recent-a.heic"), "…and a display that's gone for good goes after the window")
 }
 
 // MARK: DesktopStills: the menu-bar still (which screens show a still, what comes back when)
@@ -797,7 +773,7 @@ print("DesktopStills (menu-bar still, fake desktop)")
 do {
     let light = SavedDesktopPicture(url: "file:///System/Library/Desktop%20Pictures/Light.heic", scaling: 3, allowClipping: true, fillColor: nil)
     let dark = SavedDesktopPicture(url: "file:///Users/x/Pictures/dark.jpg", scaling: 1, allowClipping: false, fillColor: nil)
-    let ours = SavedDesktopPicture(url: "file:///store/lockscreen/lock-1920x1080-1.heic", scaling: 3, allowClipping: true, fillColor: nil)
+    let ours = SavedDesktopPicture(url: "file:///store/lockscreen/still-A-a.heic", scaling: 3, allowClipping: true, fillColor: nil)
     typealias S = DesktopStills.Screen
     func scr(_ k: String, covered: Bool = true, lock: Bool = false, shown: SavedDesktopPicture?, ours o: Bool = false) -> S {
         S(key: k, covered: covered, lockPicture: lock, shown: shown, shownIsOurs: o)
@@ -809,104 +785,133 @@ do {
     var p = DesktopStills.plan(three, saved: [:], phase: .awake)
     check(p == [.record("A", light), .still("A"), .record("B", dark), .still("B"), .record("C", light), .still("C")],
           "lock picture off, 3 covered displays: each original recorded, then a still on each")
-    // The old hole: a display with no original on record was skipped — now it's recorded then.
     p = DesktopStills.plan(three, saved: ["A": light, "B": dark], phase: .awake)
     check(p == [.still("A"), .still("B"), .record("C", light), .still("C")], "no original on record (C): recorded now, not skipped")
-    // Never one of ours as an original; ours with a record: just refreshed.
     p = DesktopStills.plan([scr("A", shown: ours, ours: true)], saved: ["A": light], phase: .awake)
     check(p == [.still("A")], "already showing ours: refreshed, the record kept")
     p = DesktopStills.plan([scr("A", shown: ours, ours: true)], saved: [:], phase: .awake)
-    check(p == [.still("A")] && !p.contains { if case .record = $0 { return true }; return false },
-          "ours with nothing on record (a lost record): never recorded as an original")
-    // macOS gives no URL (nothing to put back): never replaced.
+    check(p == [.still("A")], "ours with nothing on record (a lost record): never recorded as an original")
     p = DesktopStills.plan([scr("A", shown: nil)], saved: [:], phase: .awake)
     check(p == [.skip("A")], "no picture URL and nothing on record: left alone")
     p = DesktopStills.plan([scr("A", shown: nil)], saved: ["A": light], phase: .awake)
     check(p == [.still("A")], "no picture URL but one on record: still")
-    // The user picked a new picture while covered: that's what comes back.
     p = DesktopStills.plan([scr("A", shown: dark)], saved: ["A": light], phase: .awake)
     check(p == [.record("A", dark), .still("A")], "a picture picked meanwhile replaces the record")
-    // The wallpaper off on a display (Settings › Displays) — even with the lock picture on: its own back
-    // (the old leak: lockOn ignored wallpaperOn == false).
+    // The wallpaper off on a display, even with the lock picture on: its own back (the old leak).
     p = DesktopStills.plan([scr("A", shown: ours, ours: true), scr("D", covered: false, lock: true, shown: ours, ours: true)],
                            saved: ["A": light, "D": dark], phase: .awake)
     check(p == [.still("A"), .restore("D")], "wallpaper off on D (lock picture on): D restored, A keeps its still")
     p = DesktopStills.plan([scr("D", covered: false, lock: true, shown: light)], saved: [:], phase: .awake)
     check(p.isEmpty, "not covered and nothing on record: nothing touched")
-    // Locked / quitting: only lock-picture displays keep the still.
+    p = DesktopStills.plan([scr("D", covered: false, shown: dark)], saved: ["D": light], phase: .awake)
+    check(p.isEmpty, "not covered, showing the user's own picture: left alone (record kept for other Spaces)")
     let mixed = [scr("A", lock: true, shown: ours, ours: true), scr("B", lock: false, shown: ours, ours: true)]
     let rec = ["A": light, "B": dark]
     check(DesktopStills.plan(mixed, saved: rec, phase: .locked) == [.still("A"), .restore("B")], "locked: B (no lock picture) gets its own back")
     check(DesktopStills.plan(mixed, saved: rec, phase: .quitting) == [.still("A"), .restore("B")], "quitting: likewise; A keeps the still")
     check(DesktopStills.plan(mixed, saved: rec, phase: .awake) == [.still("A"), .still("B")], "unlocked again: both show stills")
-    // Wallpaper stopped: nothing covered → everything on record restored.
     let stopped = mixed.map { var s = $0; s.covered = false; return s }
     check(DesktopStills.plan(stopped, saved: rec, phase: .awake) == [.restore("A"), .restore("B")], "wallpaper stopped: all restored")
     check(DesktopStills.plan(stopped, saved: rec, phase: .quitting) == [.restore("A"), .restore("B")],
           "quit with the wallpaper off: all restored, lock picture or not")
 
-    // End to end against the fake desktop: plan → apply (records, restores) → set the stills.
+    // End to end against a fake desktop WITH SPACES: each Space has its own picture per display,
+    // only the active Space's can be read or set.
+    final class SpacesDesktop: DesktopPictures {
+        var connected: [LockScreenPicture.Screen]
+        var spaces: [[String: SavedDesktopPicture]]
+        var active = 0
+        init(_ s: [LockScreenPicture.Screen], spaces: [[String: SavedDesktopPicture]]) { connected = s; self.spaces = spaces }
+        func screens() -> [LockScreenPicture.Screen] { connected }
+        func picture(for key: String) -> SavedDesktopPicture? { spaces[active][key] }
+        func setPicture(_ p: SavedDesktopPicture, for key: String) throws {
+            guard connected.contains(where: { $0.key == key }) else { throw CocoaError(.fileNoSuchFile) }
+            spaces[active][key] = p
+        }
+    }
     let screens: [LockScreenPicture.Screen] = [
         .init(key: "A", pixelWidth: 3024, pixelHeight: 1964),
         .init(key: "B", pixelWidth: 1920, pixelHeight: 1080),
         .init(key: "C", pixelWidth: 1920, pixelHeight: 1080),
     ]
-    let desk = FakeDesktop(screens, shown: ["A": light, "B": dark, "C": light])
+    let desk = SpacesDesktop(screens, spaces: [["A": light, "B": dark, "C": light], ["A": light, "B": dark, "C": light]])
     let pic = LockScreenPicture(dir: tmp.appendingPathComponent("stills/lockscreen"), desktop: desk)
     var saved: [String: SavedDesktopPicture] = [:]
     var lockOn: Set<String> = []
     var covered: Set<String> = ["A", "B", "C"]
     func facts() -> [S] {
         desk.connected.map { s in
-            let shown = desk.shown[s.key]
+            let shown = desk.picture(for: s.key)
             return S(key: s.key, covered: covered.contains(s.key), lockPicture: lockOn.contains(s.key),
                      shown: shown, shownIsOurs: shown.map { pic.isOurs($0.url) } ?? false)
         }
     }
     func run(_ phase: DesktopStills.Phase) -> [String: String] {
-        let (stills, outcomes) = pic.apply(DesktopStills.plan(facts(), saved: saved, phase: phase), saved: &saved,
-                                           prune: covered.isEmpty)
-        pic.set(pic.prepare(screens: desk.connected.filter { stills.contains($0.key) }) { solid($0, $1) })
+        let (stills, outcomes) = pic.apply(DesktopStills.plan(facts(), saved: saved, phase: phase), saved: &saved)
+        pic.set(pic.prepare(screens: desk.connected.filter { stills.contains($0.key) },
+                            slot: { pic.slot(for: $0.key, avoiding: [desk.picture(for: $0.key)?.url]) }) { solid($0.pixelWidth, $0.pixelHeight) })
+        pic.collectGarbage(keep: Set(saved.keys).union(desk.connected.map(\.key)), shown: Set(desk.connected.compactMap { desk.picture(for: $0.key)?.url }))
         return outcomes
     }
+    func exists(_ p: SavedDesktopPicture?) -> Bool { p.flatMap { URL(string: $0.url) }.map { FileManager.default.fileExists(atPath: $0.path) } ?? false }
+    func oursOn(_ space: Int, _ k: String) -> Bool { desk.spaces[space][k].map { pic.isOurs($0.url) } ?? false }
+
     _ = run(.awake)
-    check(saved == ["A": light, "B": dark, "C": light] && ["A", "B", "C"].allSatisfy { pic.isOurs(desk.shown[$0]!.url) },
+    check(saved == ["A": light, "B": dark, "C": light] && ["A", "B", "C"].allSatisfy { oursOn(0, $0) },
           "awake, lock picture off: originals recorded, a still on every covered display")
     _ = run(.awake)
     check(saved == ["A": light, "B": dark, "C": light], "a refresh never records one of ours")
+    desk.active = 1                            // Space 2
+    _ = run(.awake)
+    check(["A", "B", "C"].allSatisfy { oursOn(1, $0) }, "Space 2 (on its switch): stills there too")
+    desk.active = 0
+    for _ in 0..<3 { _ = run(.awake) }         // refreshes on Space 1 while Space 2 keeps its file
+    check(["A", "B", "C"].allSatisfy { exists(desk.spaces[1][$0]) && exists(desk.spaces[0][$0]) },
+          "every file a Space points at still exists after refreshes elsewhere")
     covered.remove("C")                        // wallpaper turned off on C
     var out = run(.awake)
-    check(desk.shown["C"] == light && saved["C"] == nil && out["C"] == "restored", "wallpaper off on C: C's own picture back")
+    check(desk.spaces[0]["C"] == light && out["C"] == "restored" && saved["C"] == light, "wallpaper off on C: C's own picture back, record kept")
+    check(oursOn(1, "C") && exists(desk.spaces[1]["C"]), "…Space 2 still shows our still for C, and its file still exists")
+    desk.active = 1                            // the Space observer re-syncs on the switch
+    out = run(.awake)
+    check(desk.spaces[1]["C"] == light && out["C"] == "restored", "Space 2 becomes active: C's own picture back there too")
+    desk.active = 0
     lockOn = ["A"]
     out = run(.locked)
-    check(pic.isOurs(desk.shown["A"]!.url) && desk.shown["B"] == dark && out["B"] == "restored", "locked: A (lock picture) keeps the still, B restored")
+    check(oursOn(0, "A") && desk.spaces[0]["B"] == dark && out["B"] == "restored", "locked: A (lock picture) keeps the still, B restored")
     _ = run(.awake)
-    check(pic.isOurs(desk.shown["B"]!.url) && saved["B"] == dark, "unlocked: B's still back, its original on record again")
-    // A display unplugged at quit keeps its record (restored when it's back).
+    check(oursOn(0, "B") && saved["B"] == dark, "unlocked: B's still back")
     desk.connected.removeAll { $0.key == "B" }
     out = run(.quitting)
-    check(pic.isOurs(desk.shown["A"]!.url) && saved.keys.sorted() == ["A", "B"] && out["A"] == nil,
-          "quit: A keeps its still and its record; unplugged B kept on record")
+    check(oursOn(0, "A") && out["A"] == nil && saved.keys.sorted() == ["A", "B", "C"], "quit: A keeps its still; every record kept")
+    // Next launch, the wallpaper off, B plugged back in: every Space restored as it becomes active,
+    // and no file any Space showed was deleted in between.
     desk.connected = screens
     covered = []
     lockOn = []
-    out = run(.awake)                          // next launch, wallpaper off
-    check(desk.shown["A"] == light && desk.shown["B"] == dark && saved.isEmpty && pic.files().isEmpty,
-          "wallpaper off: every recorded picture back, our files deleted")
-    // The user changes a covered display's picture: that's what comes back, never the older one.
+    check(["A", "B"].allSatisfy { exists(desk.spaces[1][$0]) }, "after quit: Space 2's stills still resolve to files")
+    _ = run(.awake)
+    check(desk.spaces[0]["A"] == light && desk.spaces[0]["B"] == dark, "wallpaper off: Space 1 restored")
+    check(oursOn(1, "A") && exists(desk.spaces[1]["A"]), "…Space 2 not active yet: ours, its file kept")
+    desk.active = 1
+    _ = run(.awake)
+    check(desk.spaces[1]["A"] == light && desk.spaces[1]["B"] == dark && desk.spaces[1]["C"] == light, "Space 2 active: restored")
+    check(!desk.spaces.contains { sp in sp.values.contains { pic.isOurs($0.url) } }, "nothing of ours left on any Space")
+    // The user changes a covered display's picture: that's what comes back.
+    desk.active = 0
     covered = ["A"]
     _ = run(.awake)
-    desk.shown["A"] = dark                     // picked in System Settings meanwhile
+    desk.spaces[0]["A"] = dark
     _ = run(.awake)
-    check(saved["A"] == dark && pic.isOurs(desk.shown["A"]!.url), "a picture picked while covered becomes the record")
+    check(saved["A"] == dark && oursOn(0, "A"), "a picture picked while covered becomes the record")
     covered = []
     _ = run(.awake)
-    check(desk.shown["A"] == dark, "…and is what comes back")
-    // No URL from macOS: never replaced.
-    desk.shown["C"] = nil
+    check(desk.spaces[0]["A"] == dark, "…and is what comes back")
+    desk.spaces[0]["C"] = nil
     covered = ["C"]
+    saved["C"] = nil
     out = run(.awake)
-    check(desk.shown["C"] == nil && saved["C"] == nil && out["C"]?.hasPrefix("skipped") == true, "no picture URL: left alone (logged as skipped)")
+    check(desk.spaces[0]["C"] == nil && saved["C"] == nil && out["C"]?.hasPrefix("skipped") == true, "no picture URL: left alone (logged as skipped)")
 }
 
 // MARK: Signals: where an AI-made signal's host points (Shared/Signals/Fetch/SignalFetch.swift)
@@ -1043,7 +1048,9 @@ do {
         guard let preset = lib.presets.first(where: { $0.name == name }) else { continue }
         let t0 = CFAbsoluteTimeGetCurrent()
         var tRender = 0.0
-        let prepared = pic.prepare(screens: [.init(key: "M", pixelWidth: 3024, pixelHeight: 1964)]) { w, h in
+        let prepared = pic.prepare(screens: [.init(key: "M", pixelWidth: 3024, pixelHeight: 1964)],
+                                   slot: { pic.slots(for: $0.key)[0] }) { scr in
+            let w = scr.pixelWidth, h = scr.pixelHeight
             guard let r = MetalRenderer(pixelFormat: .bgra8Unorm, store: store) else { return nil }
             r.waitsForScenePipelines = true
             let img = r.renderThumbnail(preset: preset, source: lib.source, width: w, height: h,

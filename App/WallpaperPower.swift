@@ -141,9 +141,10 @@ struct WallpaperSettings: Codable, Equatable {
     /// "Use as lock & login screen picture" (opt-in): a still of the wallpaper becomes the
     /// desktop picture macOS shows there (LockScreenPicture).
     var lockScreen = false
-    /// Each screen's own desktop picture from before DotStudio set one (keyed by display UUID),
-    /// put back when the lock-screen picture turns off or the wallpaper stops. Empty while
-    /// nothing of DotStudio's is set.
+    /// Each screen's own desktop picture from before DotStudio set a still (keyed by display
+    /// UUID), put back where a still isn't wanted (DesktopStills). Kept after a restore: desktop
+    /// pictures are per Space, and a Space still showing our still gets it back when it becomes
+    /// active.
     var savedDesktopPictures: [String: SavedDesktopPicture] = [:]
     /// A style of its own on some displays (keyed by display UUID — Shared/DisplayPins.swift);
     /// the rest play `presetID`. Ignored while following the screensaver, where each display
