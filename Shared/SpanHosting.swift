@@ -11,6 +11,8 @@
 //      so the real displays follow every drag.
 //  A display with a plan draws `slice` of the group's style (nil = the default pick), on the wall
 //  clock; music's foreground goes to one member (SpanGeometry.presentation).
+//  A group spans the screensaver, the wallpaper or both (SpanGroup.covers): `plan` is per surface
+//  (the wallpaper's by default); the saver asks `saverSpan`.
 
 import CoreGraphics
 import Foundation
@@ -28,12 +30,17 @@ enum SpanHosting {
     /// Display key → its part, for every connected display in a span that can be drawn now.
     /// - displays: the connected displays (SpanDisplay.current(), or a test's).
     /// - editing: the arrangement editor's group (same id as a saved one), drawn in its place.
-    static func plan(_ lib: Library, displays: [SpanDisplay], editing: SpanGroup? = nil) -> [String: SpanHostPlan] {
+    /// - surface: which surface is asked about (the live wallpaper's by default): groups that
+    ///   don't cover it are skipped — their members play that surface on their own. The editor's
+    ///   group is drawn whatever it covers (the real displays preview the arrangement).
+    static func plan(_ lib: Library, displays: [SpanDisplay], editing: SpanGroup? = nil,
+                     surface: DisplaySurface = .wallpaper) -> [String: SpanHostPlan] {
         guard !displays.isEmpty, let setup = lib.displaySetup(for: displays.map(\.key)) else { return [:] }
         let connected = displays.map { (key: $0.key, name: $0.name ?? "") }
         var out: [String: SpanHostPlan] = [:]
         for saved in setup.spans {
             let g0 = editing?.id == saved.id ? editing! : saved
+            guard g0.covers(surface) || editing?.id == saved.id else { continue }
             let g = SpanGeometry.reconcile(g0, connected: connected)
             guard let layout = SpanGeometry.solve(g, displays: displays) else { continue }
             for m in layout.members where out[m.key] == nil {
@@ -42,6 +49,14 @@ enum SpanHosting {
             }
         }
         return out
+    }
+
+    /// The screensaver's span on one display (`key`): its plan when a group covering the
+    /// screensaver has it and can be drawn now, else nil (the saver plays per display). The
+    /// saver's resolveSpan in one call; honours `covers` (wallpaper-only groups never span it).
+    static func saverSpan(_ lib: Library, key: String, displays: [SpanDisplay]) -> SpanHostPlan? {
+        guard lib.displaySetups?.isEmpty == false else { return nil }
+        return plan(lib, displays: displays, surface: .screensaver)[key]
     }
 
     /// The style a spanned display plays: the group's while it still exists, else `fallback`

@@ -35,6 +35,8 @@ enum SettingType: Equatable {
     case mediaFile
     /// weather.location: "auto", or {"name"?, "lat", "lon"} (the user's own place).
     case location
+    /// displays.music: {"where": "all"} or {"where": "main" | "<display key>", "others": …}.
+    case musicPlacement
     /// Shown, never set (macOS owns it, or only the user may change it).
     case readOnly
 }
@@ -82,6 +84,7 @@ struct SettingDef {
         case .photos: return .string("\"builtIn\", or an array of absolute paths to image files (copied into the library)")
         case .mediaFile: return .string("an absolute path to an image or video file (copied into the library)")
         case .location: return .string("\"auto\", or {\"name\"?: text, \"lat\": -90…90, \"lon\": -180…180}")
+        case .musicPlacement: return .string(AppSettings.musicPlacementUsage)
         case .readOnly: return .null
         }
     }
@@ -224,13 +227,16 @@ enum AppSettings {
 
         // Displays (Settings ▸ Displays; Shared/DisplaySetup.swift)
         SettingDef(key: "displays.mode", label: "Same on each / Different on each / Span across", place: "Settings ▸ Displays",
-                   meaning: "How the displays connected now play (their saved setup): same = every display plays the same screensaver, wallpaper and settings; custom = each display plays its own settings (display.<key>.<field>; they belong to the display and come back on any desk); picture = one picture across the displays (the groups kept from last time, else every connected display; displays.span.* edits them). Switching away keeps each display's settings and the picture's arrangement for later.",
+                   meaning: "How the displays connected now play (their saved setup): same = every display plays the same screensaver, wallpaper and settings; custom = each display plays its own settings (display.<key>.<field>; they belong to the display and come back on any desk); picture = one picture across the displays (the groups kept from last time, else every connected display; displays.span.* edits them). While a picture plays, every display's own settings apply to what no span covers — a display left out of the picture (or a surface its group doesn't span, displays.span.<group>.covers) plays its own screensaver / wallpaper: a style, a colour, an image or off. picture keeps the same/custom choice underneath for when the picture ends. Switching away keeps each display's settings and the picture's arrangement for later.",
                    type: .choice(["same", "custom", "picture"]), store: .library, gated: true),
+        SettingDef(key: "displays.music", label: "Music on", place: "Settings ▸ Displays",
+                   meaning: "Where music shows on the displays connected now (their saved setup). {\"where\": \"all\"} (the default) = on every display, each with its own Off / Compact / Full Screen where its own settings apply. {\"where\": \"main\" (macOS's main display, else the largest) or a display key, \"others\": …} = music's foreground on that one display, its mode from the music settings or that display's own music; the other displays meanwhile: keepPlaying (their screensaver / wallpaper, no music), backdrop (music's backdrop continues onto them as one picture), artwork (the album art spans across them) or off (black). A display whose own music is off is never touched.",
+                   type: .musicPlacement, store: .library, gated: true),
         SettingDef(key: "displays.whenNewDisplayConnects", label: "When a new display connects", place: "Settings ▸ Displays",
                    meaning: "ask = a quiet card when a display DotStudio hasn't seen connects and DotStudio isn't its screensaver yet (Set Up / Use Same as Others / Not Now); same = it just plays what the others play; nothing = no card.",
                    type: .choice(["ask", "same", "nothing"]), store: .library),
         SettingDef(key: "displays.perDisplay", label: "Displays", place: "Settings ▸ Displays",
-                   meaning: "The connected displays (key → name, state default/custom/spanned, and each display's own settings — stored per display, so they follow it to any desk; in effect while the setup plays custom). Set one with update_settings {\"display.<key>.<field>\": value} (a connected display or one in displays.remembered) — fields: " + DisplayOverrides.fields.joined(separator: ", ") + "; \"default\" (or null) puts that field back to the default. Values: screensaverStyle/wallpaperStyle a style id or exact name; wallpaperOn/lockPicture true|false; frameRateLimit display|15|20|24|30|40|60|120; music off|corner|fullScreen; quality full|balanced|efficient.",
+                   meaning: "The connected displays (key → name, state default/custom/spanned, and each display's own settings — stored per display, so they follow it to any desk; in effect while the setup plays custom, and while a picture plays on whatever no span covers). Set one with update_settings {\"display.<key>.<field>\": value} (a connected display or one in displays.remembered) — fields: " + DisplayOverrides.fields.joined(separator: ", ") + "; \"default\" (or null) puts that field back to the default. Values: screensaver/wallpaper = what that surface shows on the display: " + AppSettings.contentUsage + "; screensaverStyle/wallpaperStyle a style id or exact name (the same setting as screensaver/wallpaper {\"style\": …}); wallpaperOn true|false (false = wallpaper \"off\"); lockPicture true|false; frameRateLimit display|15|20|24|30|40|60|120; music off|corner|fullScreen; quality full|balanced|efficient.",
                    type: .readOnly, store: .library, howToChange: "update_settings with display.<key>.<field> (keys from here, displays.remembered or list_displays); displays.mode switches same/custom/picture"),
         SettingDef(key: "displays.remembered", label: "Not connected", place: "Settings ▸ Displays",
                    meaning: "Displays DotStudio has seen that aren't connected now (key → name, when last seen, and their own settings, which come back when they're plugged in). Their settings can be changed with display.<key>.<field> too.",
@@ -239,7 +245,7 @@ enum AppSettings {
                    meaning: "Saved sets of displays (desks): plugging into a set seen before brings its settings back. Named from their displays unless the user renamed them.",
                    type: .readOnly, store: .library, howToChange: "Only in Settings ▸ Displays (rename, delete)."),
         SettingDef(key: "displays.spans", label: "Span groups", place: "Settings ▸ Displays",
-                   meaning: "Displays linked into one picture in the current setup: each group's id, number (1, 2…), members, style (\"default\" = the lineup), fill, bezelMM, screensaver and musicDisplay (\"automatic\" = the main display if it's in the group, else the largest). " + SpanEdit.help,
+                   meaning: "Displays linked into one picture in the current setup: each group's id, number (1, 2…), members, style (\"default\" = the lineup), fill, bezelMM, covers (both | screensaver | wallpaper: what it spans; the members' own settings play the other surface), screensaver (covers isn't wallpaper) and musicDisplay (\"automatic\" = the main display if it's in the group, else the largest). " + SpanEdit.help,
                    type: .readOnly, store: .library,
                    howToChange: "update_settings with displays.span.create = [2+ display keys] and displays.span.<group>.<field> (fields: " + SpanEdit.fields.joined(separator: ", ") + "); <group> = the group's id, its number or a member's display key"),
 
@@ -627,6 +633,8 @@ enum AppSettings {
             }
             if name.isEmpty { name = NamedPlace.coordinateName(lat, lon) }
             return .success(.object(["name": .string(name), "lat": .number(lat), "lon": .number(lon)]))
+        case .musicPlacement:
+            return musicPlacementValue(v, lib)
         case .readOnly:
             return .failure(SettingsError("read-only"))
         }
@@ -680,8 +688,8 @@ enum AppSettings {
         if let pk = c.def.prefKey { s.prefs[pk] = v.boolValue; return }
         var lib = s.library
         defer { s.library = lib }
-        if c.def.group == "display" || c.def.key == "displays.mode" || c.def.key.hasPrefix(SpanEdit.prefix) {
-            try applyDisplay(c, lib: &lib, state: &s)
+        if c.def.group == "display" || c.def.key == "displays.mode" || c.def.key == "displays.music" || c.def.key.hasPrefix(SpanEdit.prefix) {
+            try applyDisplay(c, lib: &lib, state: &s, importMedia: importMedia)
             return
         }
         func rotation(_ f: (inout RotationSpec) -> Void) { var r = lib.rotation ?? RotationSpec(); f(&r); lib.rotation = r }
@@ -861,6 +869,7 @@ extension AppSettings {
         let conn = connected(s)
         let setup = lib.displaySetup(for: conn.map(\.key))
         o["displays.mode"] = .string(modeValue(setup?.play ?? .same))
+        o["displays.music"] = json(setup?.music ?? MusicPlacement())
         o["displays.whenNewDisplayConnects"] = .string(lib.displayPrefsOrDefault.newDisplay.rawValue)
         var per: [String: JSONValue] = [:]
         for d in conn {
@@ -873,9 +882,13 @@ extension AppSettings {
             let f = overridesJSON(lib.ownSettings(d.key), name: name)
             e["overrides"] = .object(f)
             if !f.isEmpty, let setup {
-                if setup.span(containing: d.key) != nil {
-                    e["note"] = .string("its own settings; not in effect while it's part of the picture")
-                } else if setup.mode == .same {
+                if let g = setup.span(containing: d.key) {
+                    switch g.covers {
+                    case .both: e["note"] = .string("its own settings; not in effect while it's part of the picture")
+                    case .screensaver: e["note"] = .string("its own settings; in effect on the live wallpaper (its span covers the screensaver only)")
+                    case .wallpaper: e["note"] = .string("its own settings; in effect on the screensaver (its span covers the wallpaper only)")
+                    }
+                } else if !setup.ownSettingsApply {
                     e["note"] = .string("its own settings; not in effect while the setup plays same (displays.mode custom)")
                 }
             }
@@ -905,6 +918,7 @@ extension AppSettings {
                 "style": g.style.map(name) ?? .string("default"),
                 "fill": .string(g.fill.rawValue),
                 "bezelMM": .number(g.bezelMM),
+                "covers": .string(g.covers.rawValue),
                 "screensaver": .bool(g.screensaver),
                 "musicDisplay": .string(g.musicDisplay ?? "automatic"),
             ]
@@ -921,9 +935,17 @@ extension AppSettings {
         }
     }
 
+    /// A value as JSONValue (DisplayContent, MusicPlacement: their own compact JSON).
+    static func json<T: Encodable>(_ v: T) -> JSONValue {
+        guard let d = try? JSONEncoder().encode(v), let j = try? JSONDecoder().decode(JSONValue.self, from: d) else { return .null }
+        return j
+    }
+
     /// One display's own settings as get_settings shows them.
     static func overridesJSON(_ ov: DisplayOverrides, name: (UUID) -> JSONValue) -> [String: JSONValue] {
         var f: [String: JSONValue] = [:]
+        if let v = ov.screensaver { f["screensaver"] = json(v) }
+        if let v = ov.wallpaper { f["wallpaper"] = json(v) }
         if let v = ov.screensaverStyle { f["screensaverStyle"] = name(v) }
         if let v = ov.wallpaperStyle { f["wallpaperStyle"] = name(v) }
         if let v = ov.wallpaperOn { f["wallpaperOn"] = .bool(v) }
@@ -946,6 +968,8 @@ extension AppSettings {
                              store: .library, gated: true)
         if v == .null || v.stringValue == "default" { return .success(Change(def: def, value: .null)) }
         switch field {
+        case "screensaver", "wallpaper":
+            return contentValue(v, lib).map { Change(def: def, value: $0) }
         case "screensaverStyle", "wallpaperStyle":
             guard let str = v.stringValue,
                   let p = lib.presets.first(where: { $0.id.uuidString == str.uppercased() || $0.name == str }) else {
@@ -973,9 +997,98 @@ extension AppSettings {
         }
     }
 
+    static let contentUsage = "\"default\" (or null, or {\"style\": null}) | {\"style\": \"<style id or exact name>\"} | {\"color\": \"#rrggbb\"} | {\"image\": \"<absolute path to an image (copied into the library)> or <a file name already in <store>/media>\", \"fill\": \"fill|fit|stretch\" (optional, fill)} | {\"builtIn\": \"<a built-in photo, e.g. 01-calahonda-cliff.jpg>\", \"fill\": …} | \"off\""
+
+    static let musicPlacementUsage = "{\"where\": \"all\"} (the default: every display) | {\"where\": \"main\" | \"<display key>\", \"others\": \"keepPlaying\" | \"backdrop\" | \"artwork\" | \"off\" (optional, keepPlaying)}"
+
+    /// display.<key>.screensaver / .wallpaper: DisplayContent JSON, normalized (a style name
+    /// resolved to its id, a colour lower-cased, a built-in photo to its file name). An image
+    /// path stays a path here: applyDisplay copies it into media/ (a bare name must be there).
+    static func contentValue(_ v: JSONValue, _ lib: Library) -> Result<JSONValue, SettingsError> {
+        let usage = "expected " + contentUsage
+        if let str = v.stringValue {
+            guard str == "off" else { return .failure(SettingsError("\(v.display) isn't “off” or “default” — \(usage)")) }
+            return .success(.string("off"))
+        }
+        guard case .object(let o) = v, o.count >= 1 else { return .failure(SettingsError(usage)) }
+        let kinds = ["style", "color", "image", "builtIn"].filter { o[$0] != nil }
+        guard kinds.count == 1 else { return .failure(SettingsError("name exactly one of style, color, image, builtIn — \(usage)")) }
+        let kind = kinds[0]
+        let allowed = kind == "image" || kind == "builtIn" ? [kind, "fill"] : [kind]
+        let extra = o.keys.filter { !allowed.contains($0) }.sorted()
+        guard extra.isEmpty else { return .failure(SettingsError("unknown field(s) \(extra.joined(separator: ", ")) — \(usage)")) }
+        switch kind {
+        case "style":
+            if o["style"] == .null || o["style"]?.stringValue == "default" { return .success(.null) }
+            guard let str = o["style"]?.stringValue,
+                  let p = lib.presets.first(where: { $0.id.uuidString == str.uppercased() || $0.name == str }) else {
+                return .failure(SettingsError("no such style (pass an id or exact name from list_styles, or null for the default)"))
+            }
+            return .success(.object(["style": .string(p.id.uuidString)]))
+        case "color":
+            guard let str = o["color"]?.stringValue, let hex = DisplayContent.normalizedHex(str) else {
+                return .failure(SettingsError("\(o["color"]?.display ?? "color") isn't a colour like \"#1a2b3c\""))
+            }
+            return .success(.object(["color": .string(hex)]))
+        default:
+            var fill = "fill"
+            if let f = o["fill"], f != .null {
+                guard let str = f.stringValue, SpanGroup.Fill(rawValue: str) != nil else {
+                    return .failure(SettingsError("fill \(f.display) isn't one of fill, fit, stretch"))
+                }
+                fill = str
+            }
+            guard let name = o[kind]?.stringValue, !name.isEmpty else { return .failure(SettingsError(usage)) }
+            if kind == "builtIn" {
+                let names = DisplayImage.builtInNames()
+                if names.isEmpty {
+                    // This build can't see its photos (a bare tool): only the name's shape is checked.
+                    guard DisplayImage.isSafeName(name) else { return .failure(SettingsError("\(name) isn't a built-in photo")) }
+                    return .success(.object(["builtIn": .string(name), "fill": .string(fill)]))
+                }
+                guard let n = DisplayImage.builtInName(name, among: names) else {
+                    return .failure(SettingsError("\(name) isn't a built-in photo (one of \(names.joined(separator: ", ")))"))
+                }
+                return .success(.object(["builtIn": .string(n), "fill": .string(fill)]))
+            }
+            if name.hasPrefix("/") {
+                guard FileManager.default.isReadableFile(atPath: name) else { return .failure(SettingsError("can't read \(name)")) }
+                guard mediaKind(name) == "image" else { return .failure(SettingsError("\(name) isn't an image file")) }
+            } else {
+                guard DisplayImage.isSafeName(name), mediaKind(name) == "image" else {
+                    return .failure(SettingsError("\(name) isn't an absolute path to an image or the name of an image in DotStudio's media folder"))
+                }
+            }
+            return .success(.object(["image": .string(name), "fill": .string(fill)]))
+        }
+    }
+
+    /// displays.music, checked (the display named is resolved against the connected desk when
+    /// applied).
+    static func musicPlacementValue(_ v: JSONValue, _ lib: Library) -> Result<JSONValue, SettingsError> {
+        let usage = "expected " + musicPlacementUsage
+        if v.stringValue == "all" || v == .null || v.stringValue == "default" { return .success(.object(["where": .string("all")])) }
+        guard case .object(let o) = v, let w = o["where"]?.stringValue, !w.isEmpty else { return .failure(SettingsError(usage)) }
+        let extra = o.keys.filter { !["where", "others"].contains($0) }.sorted()
+        guard extra.isEmpty else { return .failure(SettingsError("unknown field(s) \(extra.joined(separator: ", ")) — \(usage)")) }
+        if w == "all" {
+            guard o["others"] == nil || o["others"] == .null else { return .failure(SettingsError("others only goes with one display (where = main or a display key)")) }
+            return .success(.object(["where": .string("all")]))
+        }
+        var others = MusicPlacement.Others.keepPlaying
+        if let x = o["others"], x != .null {
+            guard let str = x.stringValue, let ot = MusicPlacement.Others(rawValue: str) else {
+                return .failure(SettingsError("others \(x.display) isn't one of \(MusicPlacement.Others.allCases.map(\.rawValue).joined(separator: ", "))"))
+            }
+            others = ot
+        }
+        return .success(.object(["where": .string(w), "others": .string(others.rawValue)]))
+    }
+
     /// displays.mode and display.<key>.<field> on the setup of the connected displays; the old
     /// per-display pins (library.json, wallpaper.json) follow, as the app keeps them.
-    static func applyDisplay(_ c: Change, lib: inout Library, state s: inout State) throws {
+    static func applyDisplay(_ c: Change, lib: inout Library, state s: inout State,
+                             importMedia: (URL) throws -> String = { _ in throw SettingsError("no media folder") }) throws {
         let conn = connected(s)
         guard !conn.isEmpty else { throw SettingsError("no displays are known yet — open DotStudio once with them connected") }
         var pins: [String: DisplayPin] = [:]
@@ -985,6 +1098,15 @@ extension AppSettings {
         let v = c.value
         if c.def.key.hasPrefix(SpanEdit.prefix) {
             try applySpan(c, conn: conn, lib: &lib, pins: &pins)
+        } else if c.def.key == "displays.music" {
+            guard let d = try? JSONEncoder().encode(v), let p = try? JSONDecoder().decode(MusicPlacement.self, from: d) else {
+                throw SettingsError("expected " + musicPlacementUsage + " — nothing was changed")
+            }
+            if case .one(let k?) = p.target, !conn.contains(where: { $0.key == k }) {
+                throw SettingsError("display \(k) isn't connected (displays.perDisplay lists the connected ones: "
+                                    + conn.map(\.key).joined(separator: ", ") + ") — pass one of them, \"main\" or \"all\"; nothing was changed")
+            }
+            DisplaySetups.edit(&lib, wallpaperPins: &pins, connected: conn) { $0.music = p.isDefault ? nil : p }
         } else if c.def.key == "displays.mode" {
             let play: DisplaySetup.Play = v.stringValue == "custom" ? .each : v.stringValue == "picture" ? .picture : .same
             if play == .picture, conn.count < 2 {
@@ -998,10 +1120,32 @@ extension AppSettings {
             guard conn.contains(where: { $0.key == key }) || lib.knownDisplay(key) != nil else {
                 throw SettingsError("display \(key) isn't connected or remembered (displays.perDisplay and displays.remembered list them) — nothing was changed")
             }
+            var content: DisplayContent?
+            if field == "screensaver" || field == "wallpaper", v != .null {
+                var v = v
+                // A picked image: copied into media/ (the sandboxed saver reads only the store);
+                // a bare name must already be there.
+                if case .object(var o) = v, let name = o["image"]?.stringValue {
+                    if name.hasPrefix("/") {
+                        o["image"] = .string(try importMedia(URL(fileURLWithPath: name)))
+                        v = .object(o)
+                    } else if let store = s.store,
+                              !FileManager.default.fileExists(atPath: store.appendingPathComponent("media").appendingPathComponent(name).path) {
+                        throw SettingsError("there's no \(name) in DotStudio's media folder — pass an absolute path to copy it in; nothing was changed")
+                    }
+                }
+                guard let d = try? JSONEncoder().encode(v), let parsed = try? JSONDecoder().decode(DisplayContent.self, from: d) else {
+                    throw SettingsError("expected " + contentUsage + " — nothing was changed")
+                }
+                content = parsed
+            }
             // The display's own setting (it follows the display to any desk): a connected display
-            // with settings of its own leaves its span, and its desk plays custom.
+            // with settings of its own makes its desk play custom; a span it's in stays (its own
+            // settings take effect on what the span doesn't cover).
             DisplaySetups.editDisplay(&lib, wallpaperPins: &pins, connected: conn, key: key) { o in
                 switch field {
+                case "screensaver": o.screensaver = content
+                case "wallpaper": o.wallpaper = content
                 case "screensaverStyle": o.screensaverStyle = v.stringValue.flatMap(UUID.init)
                 case "wallpaperStyle": o.wallpaperStyle = v.stringValue.flatMap(UUID.init)
                 case "wallpaperOn": o.wallpaperOn = v.boolValue
@@ -1028,19 +1172,20 @@ extension AppSettings {
 ///   displays.span.<group>.musicDisplay = a member's display key; "automatic" (or null)
 ///   displays.span.<group>.fill         = fill | fit | stretch
 ///   displays.span.<group>.bezelMM      = 0…500 (mm; clamped)
-///   displays.span.<group>.screensaver  = true | false
+///   displays.span.<group>.covers       = both | screensaver | wallpaper  (what the group spans)
+///   displays.span.<group>.screensaver  = true | false  (1.7.1's: true = both, false = wallpaper)
 ///   displays.span.<group>.remove       = true  (unlink: the members play on their own again)
 /// <group> = the group's id, its number in displays.spans (1, 2…) or any member's display key.
 enum SpanEdit {
     static let prefix = "displays.span."
     static let create = prefix + "create"
-    static let fields = ["style", "musicDisplay", "fill", "bezelMM", "screensaver", "remove"]
+    static let fields = ["style", "musicDisplay", "fill", "bezelMM", "covers", "screensaver", "remove"]
     static let maxBezelMM = 500.0
 
     static let help = "Link displays with update_settings {\"displays.span.create\": [\"<key>\", \"<key>\"]} (2+ connected displays; each leaves any other group; its own settings stay with it); "
         + "then displays.span.<group>.<field>, <group> = the group's id, its number or a member's display key: "
         + "style (a style id or exact name; \"default\" = the lineup), musicDisplay (a member's key; \"automatic\"), fill (fill|fit|stretch), "
-        + "bezelMM (0…500, the gap the frames hide), screensaver (true|false: span the screensaver too), remove (true: unlink; the members play on their own again, as displays.mode says)."
+        + "bezelMM (0…500, the gap the frames hide), covers (both|screensaver|wallpaper: what the group spans — the members' own settings play the other surface), screensaver (true|false, older: true = both, false = wallpaper only), remove (true: unlink; the members play on their own again, as displays.mode says)."
 
     /// Apply order inside one patch: create, the field edits, then removals.
     static func rank(_ key: String) -> Int {
@@ -1110,6 +1255,11 @@ extension AppSettings {
         case "screensaver":
             guard let b = v.boolValue else { return .failure(SettingsError("expected true or false")) }
             return change(label, .bool(b))
+        case "covers":
+            guard let str = v.stringValue, SpanGroup.Covers(rawValue: str) != nil else {
+                return .failure(SettingsError("\(v.display) isn't one of \(SpanGroup.Covers.allCases.map(\.rawValue).joined(separator: ", "))"))
+            }
+            return change(label, .string(str))
         default: // remove
             guard v.boolValue == true else { return .failure(SettingsError("pass true to unlink the group")) }
             return change(label, .bool(true))
@@ -1152,6 +1302,7 @@ extension AppSettings {
             case "fill": setup.spans[i].fill = v.stringValue.flatMap(SpanGroup.Fill.init) ?? .fill
             case "bezelMM": setup.spans[i].bezelMM = v.doubleValue ?? 0
             case "screensaver": setup.spans[i].screensaver = v.boolValue ?? true
+            case "covers": setup.spans[i].covers = v.stringValue.flatMap(SpanGroup.Covers.init(rawValue:)) ?? .both
             default: for m in group.members { setup.removeFromSpan(m.key) }
             }
         }
