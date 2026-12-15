@@ -226,6 +226,9 @@ fragment float4 fx_music_span(VOut in [[stage_in]],
     // (flags.y: music placement's backdrop on the other displays — Settings › Displays — fills
     //  the whole desk, no falloff; a span group's Full Screen music fades out from its display)
     float f = fxSpan.flags.y > 0.5 ? 1.0 : fx_musicFalloff(uv, res, music);
+    // (Cover: the music display shows its cover exactly as on its own — the falloff starts at its edges)
+    float2 luv = (uv - music.xy) / max(music.zw, float2(1e-6));
+    if (layout == 2 && all(luv >= float2(-1e-4)) && all(luv <= float2(1.0 + 1e-4))) f = 1.0;
     col = linearToSrgb(mix(field, srgbToLinear(col), f));
     col += filmGrain(px, t) * 0.011 + bandDither(px);
     return float4(saturate(col), 1.0);

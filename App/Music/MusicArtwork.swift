@@ -74,6 +74,9 @@ struct MusicArtStats {
     /// Apple Events artwork reads abandoned for taking longer than `appleEventsTimeout` (a
     /// busy queue or a hung player) — the lookup went on to the public sources instead.
     var appleEventTimeouts = 0
+    /// Apple Events reads that gave the previous track's cover (a skip while paused) — looked
+    /// up publicly instead.
+    var appleEventStale = 0
     /// Lookups that failed transiently (network) — never recorded as misses.
     var networkFailures = 0
 }
@@ -219,14 +222,34 @@ actor MusicArtworkResolver {
                 stats.appleEventTimeouts += 1
                 log("art: Apple Events read took over \(config.appleEventsTimeout) s — trying the public lookups")
             }
+            let fingerprint: String?
             switch payload.value {
-            case .data(let data)?:
-                if Task.isCancelled { return .none }
-                if let r = store(data, keys: [primary], origin: "appleEvents") { return .found(r) }
-            case .url(let url)?:
-                if Task.isCancelled { return .none }
-                if let data = await download(url), let r = store(data, keys: [primary], origin: "appleEvents") { return .found(r) }
-            case nil: break
+            case .data(let data)?: fingerprint = "data:" + Self.hash(data)
+            case .url(let url)?: fingerprint = "url:" + url.absoluteString
+            case nil: fingerprint = nil
+            }
+            if let fingerprint, isStaleAppleEventsArt(req, fingerprint) {
+                // A player skipped while PAUSED can still answer with the previous track's cover
+                // (its "current track" names the new id before its artwork catches up) — kept, it
+                // would be cached under the new track for good (#9). Look this one up instead.
+                stats.appleEventStale += 1
+                log("art: Apple Events gave the previous track's cover for \(req.title ?? req.trackKey) — looking it up instead")
+            } else {
+                switch payload.value {
+                case .data(let data)?:
+                    if Task.isCancelled { return .none }
+                    if let r = store(data, keys: [primary], origin: "appleEvents") {
+                        noteAppleEventsArt(req, fingerprint)
+                        return .found(r)
+                    }
+                case .url(let url)?:
+                    if Task.isCancelled { return .none }
+                    if let data = await download(url), let r = store(data, keys: [primary], origin: "appleEvents") {
+                        noteAppleEventsArt(req, fingerprint)
+                        return .found(r)
+                    }
+                case nil: break
+                }
             }
         }
         // 3. Public lookups, after the skip debounce.
@@ -320,6 +343,33 @@ actor MusicArtworkResolver {
         return "album:" + artist.lowercased() + "|" + album.lowercased()
     }
 
+    // MARK: Stale Apple Events artwork
+
+    /// The last cover each player's Apple Events read gave: for which track (and album), and
+    /// what it was (the URL, or a hash of the bytes).
+    private var lastAppleEventsArt: [MusicSource: (trackKey: String, album: String?, fingerprint: String)] = [:]
+
+    /// The read for `req` gave exactly what the same player gave for a DIFFERENT track that
+    /// isn't known to be from the same album: the previous track's cover, not this one's.
+    func isStaleAppleEventsArt(_ req: MusicArtRequest, _ fingerprint: String) -> Bool {
+        guard let prev = lastAppleEventsArt[req.source], prev.trackKey != req.trackKey,
+              prev.fingerprint == fingerprint else { return false }
+        let album = Self.albumKey(req)
+        return album == nil || prev.album != album
+    }
+
+    private func noteAppleEventsArt(_ req: MusicArtRequest, _ fingerprint: String?) {
+        guard let fingerprint else { return }
+        lastAppleEventsArt[req.source] = (req.trackKey, Self.albumKey(req), fingerprint)
+    }
+
+    /// FNV-1a 64 of bytes.
+    static func hash(_ data: Data) -> String {
+        var h: UInt64 = 0xcbf2_9ce4_8422_2325
+        for b in data { h ^= UInt64(b); h = h &* 0x100_0000_01b3 }
+        return String(format: "%016llx", h)
+    }
+
     /// FNV-1a 64 — stable across launches (Swift's Hasher is seeded per process).
     static func hash(_ key: String) -> String {
         var h: UInt64 = 0xcbf2_9ce4_8422_2325
@@ -331,8 +381,13 @@ actor MusicArtworkResolver {
 
     private func cacheURL(_ hashKey: String) -> URL { cacheDir.appendingPathComponent(hashKey + ".jpg") }
 
+    /// Part of every cache key: bumped when covers cached by an older build can't be trusted —
+    /// 2: before it, a skip while paused could cache the previous track's cover under the new
+    /// track (isStaleAppleEventsArt, #9). Old files age out of the LRU.
+    static let cacheGeneration = "2|"
+
     private func cached(_ key: String) -> MusicArtResult? {
-        let h = Self.hash(key)
+        let h = Self.hash(Self.cacheGeneration + key)
         let url = cacheURL(h)
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)   // LRU touch
@@ -358,7 +413,7 @@ actor MusicArtworkResolver {
         }
         var first: (String, URL)?
         for key in keys {
-            let h = Self.hash(key)
+            let h = Self.hash(Self.cacheGeneration + key)
             let url = cacheURL(h)
             do { try jpeg.write(to: url, options: .atomic) } catch { continue }
             if first == nil { first = (h, url) }

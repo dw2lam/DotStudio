@@ -127,6 +127,8 @@ final class MusicOverlayLayer: CALayer {
 
     /// True while something is on screen (hosts may stop ticking when false).
     var isShowing: Bool { group != nil }
+    /// Tools: the artwork the arrangement on screen was built with (nil: none / placeholder).
+    var shownArt: ObjectIdentifier? { groupKey?.art }
 
     override init() {
         super.init()

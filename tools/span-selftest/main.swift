@@ -398,6 +398,48 @@ func hostingChecks() {
     check(cardOn(.center) == ["A"], "Compact Center sits on the music display")
     check(SpanHosting.presentation(full, key: "Z", plans: plan) == full, "a display outside the span keeps its own music")
 
+    // #9: the span AND music placed on one display (Settings › Displays › Music) — the hosts'
+    // one rule (MusicRole.hostPlan, the saver and the wallpaper alike).
+    do {
+        var spec = MusicSpec(); spec.setDisplay(.fullScreen)
+        var pl = musicOnC
+        pl.music = spec
+        func plans(_ placement: MusicPlacement?) -> [String: MusicHostPlan] {
+            pl.displaySetups![0].music = placement
+            let placed = pl.musicDisplayKey(displays: [A, B, C]) != nil
+            let others = pl.musicPlacement(connected: ["A", "B", "C"]).others
+            var out: [String: MusicHostPlan] = [:]
+            for k in ["A", "B", "C"] {
+                out[k] = pl.musicRole(display: k, displays: [A, B, C]).hostPlan(
+                    own: full, shown: full, placed: placed, others: others, legacyScene: false) { SpanHosting.presentation($0, key: k, plans: pc) }
+            }
+            return out
+        }
+        func fg(_ p: [String: MusicHostPlan]) -> [String] {
+            ["A", "B", "C"].filter { if case .full = p[$0]!.presentation.overlay { return true }; return false }
+        }
+        // The span's own music display is C; the desk places music on A.
+        let one = plans(MusicPlacement(target: .one("A"), others: .keepPlaying))
+        check(fg(one) == ["A"] && one["A"]!.unspanned && one["A"]!.musicSpan == nil && one["A"]!.presentation.backdrop == .albumArt(.album),
+              "span + music on A, others keep playing: A's foreground over its OWN backdrop (not a slice of the span; the span's Music On C doesn't move it): \(fg(one))")
+        check(one["B"]!.presentation == .none && one["C"]!.presentation == .none && one["B"]!.musicSpan == nil && one["C"]!.musicSpan == nil
+              && !one["B"]!.unspanned && !one["C"]!.unspanned,
+              "…B and C (in the same span) show no music at all: no backdrop, no slice")
+        let all = plans(nil)
+        check(fg(all) == ["C"] && all.values.allSatisfy { !$0.unspanned && $0.musicSpan == nil && $0.presentation.backdrop == .albumArt(.album) },
+              "music on every display + the span: today's span music (foreground on the span's music display C, the backdrop spans): \(fg(all))")
+        let bd = plans(MusicPlacement(target: .one("A"), others: .backdrop))
+        check(fg(bd) == ["A"] && bd["A"]!.musicSpan != nil && !bd["A"]!.unspanned && bd["B"]!.musicSpan != nil && bd["C"]!.musicSpan != nil
+              && bd["B"]!.presentation.backdrop == .albumArt(.album),
+              "…others = backdrop: A's backdrop continues onto B and C as one picture")
+        let aw = plans(MusicPlacement(target: .one("A"), others: .artwork))
+        check(fg(aw) == ["A"] && aw["A"]!.unspanned && aw["B"]!.presentation.backdrop == .artwork && aw["B"]!.musicSpan?.music == nil,
+              "…others = artwork: A keeps its own backdrop, the album art spans B and C")
+        let off = plans(MusicPlacement(target: .one("A"), others: .off))
+        check(fg(off) == ["A"] && off["A"]!.unspanned && off["B"]!.presentation.backdrop == .black && off["C"]!.presentation.backdrop == .black,
+              "…others = off: B and C black while music plays")
+    }
+
     // Alignment lines: cut per display, continuous across the seams (in desk mm).
     let lay = plan["A"]!.layout
     var continuous = true
@@ -728,11 +770,15 @@ func renderChecks() {
                 return s / Double(full.h * 3)
             }
             let a = (100..<540).map(colMean).reduce(0, +) / 440, b = (900..<1180).map(colMean).reduce(0, +) / 280
+            // Cover: the cover fills the music display as it does on its own and ends at its edge
+            // (#9) — the living art beyond starts at the bezel, so only B's side is a gradient.
+            let cover = n.contains("Cover")
             let seamStep = abs(colMean(639) - colMean(640))
             var typical = 0.0
-            for x in 600..<680 where x != 639 { typical = max(typical, abs(colMean(x) - colMean(x + 1))) }
-            check(a > b * 1.2 && seamStep <= max(typical, 0.5) * 1.5,
-                  String(format: "%@: falloff — mean %.1f on the music display vs %.1f far across B; the seam step %.2f within the gradient's own %.2f", n, a, b, seamStep, typical))
+            for x in (cover ? 640 : 600)..<680 where x != 639 { typical = max(typical, abs(colMean(x) - colMean(x + 1))) }
+            check(a > b * 1.2 && (cover ? typical <= 2 : seamStep <= max(typical, 0.5) * 1.5),
+                  String(format: "%@: falloff — mean %.1f on the music display vs %.1f far across B; %@ %.2f, the gradient's own %.2f",
+                         n, a, b, cover ? "the cover ends at its display's edge — step" : "the seam step", seamStep, typical))
         }
     }
     if let p = preset("Aurora") {
@@ -785,11 +831,103 @@ func renderChecks() {
         viaMusicSpan = false
     }
 
+    mixedDeskMusic()
+
     print("— render: the single-display path vs the span path's whole picture (rounding only)")
     for n in ["Aurora", "Halftone", "Flip Clock"] {
         guard let p = preset(n), let a = render(p, 1280, 360, slice: nil), let b = render(p, 1280, 360, slice: .whole) else { continue }
         let d = diff(a, b)
         check(d.mean < 0.5, String(format: "%@: plain vs span-whole — max %d, mean %.4f (interpolated uv vs uv from the pixel position)", n, d.max, d.mean))
+    }
+}
+
+// MARK: - (b2) Full Screen music on a desk of mixed displays (#9)
+
+/// The owner's desk (#9): a 16" built-in (1800 × 1169 pt @2x), a 32" 6K (3008 × 1692 @2x, main)
+/// and a 27" at 1920 × 1080 @2x — three sizes, three densities, offset heights. Music's backdrop
+/// must be one continuous picture across them, the music display's Cover must be the cover filling
+/// that display (never a box sized by its pixel count), and a span group's fit / stretch (the
+/// style's choice) must not letterbox or smear music's backdrop.
+func mixedDeskMusic() {
+    print("— render: Full Screen music on a desk of mixed sizes and scales (#9)")
+    let desk = [
+        disp("BUILTIN", -1800, 0, 1800, 1169, scale: 2, mm: CGSize(width: 346, height: 224)),
+        disp("DELL", 0, 0, 3008, 1692, scale: 2, mm: CGSize(width: 697, height: 392), main: true),
+        disp("FHD", 3008, 300, 1920, 1080, scale: 2, mm: CGSize(width: 597, height: 336)),
+    ]
+    let keys = desk.map(\.key)
+    guard let fillL = SpanGeometry.solve(group(keys), displays: desk), let p = preset("Aurora") else {
+        check(false, "mixed desk: no layout"); return
+    }
+    check(fillL.musicKey == "DELL", "mixed desk: music on the main display (the 6K)")
+    /// Each display at a quarter of its pixels: 900 × 584, 1504 × 846, 960 × 540 (2.6 / 2.2 / 1.6 px per mm).
+    func size(_ k: String) -> (Int, Int) {
+        let d = desk.first { $0.key == k }!
+        return (Int(d.pixels.width / 4), Int(d.pixels.height / 4))
+    }
+    var imgs: [String: Img] = [:]
+    for k in keys {
+        let (w, h) = size(k)
+        imgs[k] = render(p, w, h, slice: fillL.slice(for: k), backdrop: .albumArt(.album))
+    }
+    // One picture: neighbouring displays agree along their shared edge (rows matched by desk mm).
+    func seamCheck(_ a: String, _ b: String) {
+        guard let ia = imgs[a], let ib = imgs[b], let ma = fillL.member(a), let mb = fillL.member(b) else { check(false, "seam \(a)|\(b): no render"); return }
+        let y0 = max(ma.rectMM.minY, mb.rectMM.minY) + 4, y1 = min(ma.rectMM.maxY, mb.rectMM.maxY) - 4
+        var across = 0.0, inner = 0.0, n = 0.0
+        func px(_ im: Img, _ x: Int, _ yMM: CGFloat, _ r: CGRect) -> [Double] {
+            let y = min(max(Int(((yMM - r.minY) / r.height * CGFloat(im.h)).rounded(.down)), 0), im.h - 1)
+            return (0..<3).map { Double(im.px[(y * im.w + x) * 4 + $0]) }
+        }
+        var y = y0
+        while y < y1 {
+            let la = px(ia, ia.w - 1, y, ma.rectMM), la2 = px(ia, ia.w - 2, y, ma.rectMM)
+            let fb = px(ib, 0, y, mb.rectMM), fb2 = px(ib, 1, y, mb.rectMM)
+            for c in 0..<3 { across += abs(la[c] - fb[c]); inner += max(abs(la[c] - la2[c]), abs(fb[c] - fb2[c])) }
+            n += 3; y += 1
+        }
+        across /= max(n, 1); inner /= max(n, 1)
+        check(across <= max(inner * 3, 2.0), String(format: "mixed desk seam %@|%@ (%.1f / %.1f px per mm): %.2f levels across vs %.2f within",
+                                                    a, b, Double(ia.w) / Double(ma.rectMM.width), Double(ib.w) / Double(mb.rectMM.width), across, inner))
+    }
+    seamCheck("BUILTIN", "DELL")
+    seamCheck("DELL", "FHD")
+    // A contact sheet of the desk, each display at 1 px per mm.
+    var deskImg = Img(w: Int(fillL.canvasMM.width), h: Int(fillL.canvasMM.height), fill: 50)
+    for k in keys {
+        guard let im = imgs[k], let m = fillL.member(k) else { continue }
+        let dw = Int(m.rectMM.width), dh = Int(m.rectMM.height)
+        var s = Img(w: dw, h: dh)
+        for j in 0..<dh { for i in 0..<dw {
+            let si = min(i * im.w / dw, im.w - 1), sj = min(j * im.h / dh, im.h - 1)
+            for c in 0..<4 { s.px[(j * dw + i) * 4 + c] = im.px[(sj * im.w + si) * 4 + c] }
+        } }
+        deskImg.paste(s, Int(m.rectMM.minX), Int(m.rectMM.minY))
+    }
+    deskImg.write(sheets.appendingPathComponent("mixed-desk-album.png"))
+
+    // The music display's Cover: the cover filling the display, exactly as on its own — at any
+    // pixel count (half the 6K's pixels used to box it to 80 % of the display; all of them, 40 %).
+    for (w, h) in [(1504, 846), (3008, 1692)] {
+        guard let spanned = render(p, w, h, slice: fillL.slice(for: "DELL"), backdrop: .albumArt(.cover)),
+              let own = render(p, w, h, slice: nil, backdrop: .albumArt(.cover)) else { check(false, "cover: no render"); continue }
+        let inner = diff(spanned.crop(w / 4, h / 4, w / 2, h / 2), own.crop(w / 4, h / 4, w / 2, h / 2))
+        if w == 3008 { _ = sheet("mixed-desk-cover-6k", full: own, stitched: spanned, diffImg: amplified(own, spanned)) }
+        check(inner.mean < 3, String(format: "Cover on the span's music display at %d × %d = the Cover on its own (middle: mean %.2f, max %d)",
+                                     w, h, inner.mean, inner.max))
+    }
+
+    // The group's fill is the style's: music's backdrop covers the desk the same way whatever it is.
+    for fill in [SpanGroup.Fill.fit, .stretch] {
+        guard let l = SpanGeometry.solve(group(keys, fill: fill), displays: desk) else { continue }
+        var worst = 0
+        for k in keys {
+            let (w, h) = size(k)
+            guard let a = render(p, w / 2, h / 2, slice: l.slice(for: k), backdrop: .albumArt(.album)),
+                  let b = render(p, w / 2, h / 2, slice: fillL.slice(for: k), backdrop: .albumArt(.album)) else { continue }
+            worst = max(worst, diff(a, b).max)
+        }
+        check(worst <= 1, "a .\(fill.rawValue) span: music's backdrop is the whole desk's, as with .fill (max diff \(worst)) — not letterboxed or stretched")
     }
 }
 

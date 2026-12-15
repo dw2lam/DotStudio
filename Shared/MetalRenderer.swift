@@ -172,9 +172,29 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         }
     }
 
-    /// The span copy the music span's backdrop draws with (spanPipeline's choice for scene 66).
+    /// Music's backdrop is this display's own picture even though the display is in a span
+    /// (#9): the desk places music on this one display and the others keep playing — nothing of
+    /// music continues across the span, so its backdrop isn't a slice of the span's picture.
+    var musicUnspanned = false {
+        didSet {
+            guard musicUnspanned != oldValue else { return }
+            pipelineConfig &+= 1
+        }
+    }
+
+    /// The slice the Album Art / artwork chain draws (nil: the display's own picture): music
+    /// placement's `musicSpan`, else a span group's part as music's backdrop sees it — always the
+    /// whole desk, edge to edge, whatever the group's fill does to the style (SpanSlice
+    /// .musicBackdrop: a .fit letterbox or a .stretch would box or smear the living art, #9),
+    /// and whether or not the style itself can span.
+    private var artSlice: SpanSlice? {
+        if musicUnspanned { return nil }
+        return musicSpan ?? span?.musicBackdrop
+    }
+
+    /// The span copy the music backdrop's slice draws with (spanPipeline's choice for scene 66).
     private var musicSpanFunction: String? {
-        guard let ms = musicSpan else { return nil }
+        guard let ms = artSlice else { return nil }
         return ms.music != nil ? FXPipelines.spanMusicFunction : ScenePipelines.functionName(EffectKind.nowPlaying.shaderID)
     }
 
@@ -686,6 +706,9 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
 
     private var currentMusic: MusicSnapshot { hostMusic ?? ownMusicFeed?.snapshot ?? .empty }
 
+    /// Tools: the artwork the last drawn frame's Now Playing pass sampled (slot 7), nil = none.
+    var musicArtOnScreen: CGImage? { musicArtImage }
+
     /// The background's track-change cross-fade (Music_cases.h: smoothstep(0, 1.6, music.w)).
     static let musicFadeSeconds: Double = 1.6
 
@@ -926,8 +949,9 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         u.p0 = simd_float4(Float(amount), Float(hiTex == nil ? 0 : frac), art == nil ? 0 : 1, 0)
         u.p1 = simd_float4(lo == 0 ? 1 : 0, 0, 0, 0)
         // (spanning: the vignette and the falloff from the music display are the picture's)
+        // (music on this display alone — musicUnspanned — veils it as its own picture)
         var sp = MetalRenderer.spanOff
-        if let f = frameSpan { sp = f.uniform(targetOrigin: f.origin, source: nil) }
+        if let f = frameSpan, !musicUnspanned { sp = f.uniform(targetOrigin: f.origin, source: nil) }
         encodeVeilPass(cmd, target: final, size: size, u: u, src: loTex, next: hiTex, art: art, span: sp)
     }
 
@@ -1241,10 +1265,10 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             veilArt = nil
         }
         let artPreset: Preset? = backdrop > 0 ? musicBackdropKind.artPreset : nil
-        // Music placement: the art chain draws its part of the music picture (musicSpan); the
-        // style keeps its own (frameSpan).
+        // The art chain draws its part of music's picture (artSlice: music placement's, or the
+        // span group's whole desk; nil = its own); the style keeps its own (frameSpan).
         let styleSpan = frameSpan
-        let artSpan = makeMusicFrameSpan(ds) ?? styleSpan
+        let artSpan = makeMusicFrameSpan(ds)
         // Album Art fading out after the music stopped keeps the cover it had.
         musicArtHeld = artPreset != nil && musicBackdropTo <= 0
         // Now Playing (a style, or the Album Art backdrop): poll / upload artwork before any
@@ -2034,13 +2058,14 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         return MetalRenderer.spanFrame(sl, size: size)
     }
 
-    /// The music span's geometry for a drawable of `size` (nil: none — the art follows `span`).
+    /// The music backdrop's geometry for a drawable of `size` (artSlice; nil: per display).
+    /// Music placement's backdrop fills the desk; a span group's fades out from its music display.
     private func makeMusicFrameSpan(_ size: CGSize) -> SpanFrame? {
-        guard let sl = musicSpan, size.width > 0, size.height > 0,
+        guard let sl = artSlice, size.width > 0, size.height > 0,
               sl.rect.width > 1e-6, sl.rect.height > 1e-6,
               sl.rect.minX.isFinite, sl.rect.minY.isFinite else { return nil }
         var f = MetalRenderer.spanFrame(sl, size: size)
-        f.musicFill = true
+        f.musicFill = musicSpan != nil
         return f
     }
 
@@ -2276,7 +2301,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         thumbnailing = true
         let thumbSize = CGSize(width: width, height: height)
         let styleSpan = makeFrameSpan(thumbSize, preset: preset)
-        let artSpan = makeMusicFrameSpan(thumbSize) ?? styleSpan
+        let artSpan = makeMusicFrameSpan(thumbSize)
         frameSpan = artUp ? artSpan : styleSpan
         defer { thumbnailing = false; frameSpan = nil }
         frameCustomHashes.removeAll(keepingCapacity: true)

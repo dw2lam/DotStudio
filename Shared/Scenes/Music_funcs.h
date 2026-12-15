@@ -241,10 +241,12 @@ static inline float3 musicBackground(texture2d<float> art, bool has, sampler s, 
 
 // A span (#5): one background across several displays, in picture uv. `music` = the span's music
 // display in picture uv. Album / Stage: the soft background is drawn across the whole picture (it
-// is resolution-independent: a ~20-texel mip, bicubic). Cover: the SHARP cover stays on the music
-// display, cover-fitted to that one display but never upscaled past 2× the artwork's own pixels
-// (a small cover is boxed, centred), its edges feathered into the living art that fills the rest
-// of the span. The falloff toward the field colour (fx_musicFalloff) is applied by the caller.
+// is resolution-independent: a ~20-texel mip, bicubic). Cover: the music display draws its Cover
+// exactly as it does on its own — the artwork filling that one display (its own aspect, its own
+// scrim under the type), sized by the display, never by how many pixels it has (#9: a pixel-count
+// cap boxed it to 40 % of a 6K panel and ~70 % of a built-in, so the cover scaled differently on
+// every display and the type sat off the art); the living art fills the rest of the span. The
+// falloff toward the field colour (fx_musicFalloff) is applied by the caller.
 static inline float3 musicSpanBackground(texture2d<float> art, bool has, sampler s, float2 uv,
                                          float2 res, float tm, int layout, int bg, float4 rect, float4 music,
                                          float3 vivid, float3 mean, float3 deep, float3 idleA, float3 idleB) {
@@ -253,19 +255,13 @@ static inline float3 musicSpanBackground(texture2d<float> art, bool has, sampler
         float2 wp = (layout != 2 && bg == 0) ? musicWarp((uv - 0.5) * float2(asp, 1.0), tm) : float2(0.0);
         return musicBackground(art, has, s, uv, wp, res, tm, layout, bg, rect, vivid, mean, deep, idleA, idleB);
     }
-    // Around the cover: the living art (Blur / Dark keep their own soft grounds).
-    float2 wp = bg == 0 ? musicWarp((uv - 0.5) * float2(asp, 1.0), tm) : float2(0.0);
-    float3 soft = musicBackground(art, has, s, uv, wp, res, tm, 0, bg, rect, vivid, mean, deep, idleA, idleB);
-    // The sharp cover, laid out for the music display alone.
+    // On the music display: the Cover, laid out for that display alone.
     float2 lres = max(music.zw * res, float2(1.0));
     float2 luv = (uv - music.xy) / max(music.zw, float2(1e-6));
-    float artPx = float(max(max(art.get_width(0), art.get_height(0)), 1u));
-    float up = max(lres.x, lres.y) / artPx;                   // display pixels per art pixel (cover fit)
-    float box = up > 2.0 ? 2.0 / up : 1.0;                    // the box, as a share of the display
-    float2 bres = lres * box;
-    float2 buv = (luv - 0.5) / box + 0.5;
-    float3 sharp = musicBackground(art, has, s, buv, float2(0.0), bres, tm, 2, bg, rect, vivid, mean, deep, idleA, idleB);
-    float2 fw = float2(0.06 * min(bres.x, bres.y)) / bres;    // feather: 6 % of the box's short side
-    float2 m2 = smoothstep(float2(0.0), fw, buv) * smoothstep(float2(0.0), fw, 1.0 - buv);
-    return mix(soft, sharp, m2.x * m2.y);
+    if (all(luv >= float2(-1e-4)) && all(luv <= float2(1.0 + 1e-4))) {
+        return musicBackground(art, has, s, saturate(luv), float2(0.0), lres, tm, 2, bg, rect, vivid, mean, deep, idleA, idleB);
+    }
+    // Around it: the living art (Blur / Dark keep their own soft grounds).
+    float2 wp = bg == 0 ? musicWarp((uv - 0.5) * float2(asp, 1.0), tm) : float2(0.0);
+    return musicBackground(art, has, s, uv, wp, res, tm, 0, bg, rect, vivid, mean, deep, idleA, idleB);
 }
