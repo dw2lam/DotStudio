@@ -13,6 +13,12 @@
 //    multisaver several DotSaverViews (simulated 60 / 120 Hz displays) on one main thread, Bounce:
 //               frame pacing, skips, judder, lockstep (DOTSTUDIO_SAVER_LEGACY=1: the 1.7.1 before)
 //    spanready  the saver's renderer starting a span cold: frames wait for the span copies, never block
+//    wallstill  the wallpaper's render loop: a colour display (per-display source) and black behind
+//               music draw one frame, then nothing
+//    desk       Settings › Displays on the saver: Bounce / colour / off / picture views — static
+//               views hold (≤ 2 frames, then 0 fps), off draws nothing (PNGs in PERF_OUT)
+//    deskmusic  music placed on one display, the others' backdrop / artwork / black / nothing:
+//               seams of neighbouring slices agree, black holds
 //  Columns: call = CPU ms in the frame call on its own thread; main = the main thread's CPU per
 //  frame including its run loop (CA commits, timers); proc = the whole process's CPU per frame
 //  (Metal completion threads, decoders); allocs = malloc calls per frame on the frame's thread /
@@ -578,6 +584,63 @@ case "displays":
     runLoop(until: CACurrentMediaTime() + 0.3)
     print(fails == 0 ? "displays: PASS" : "displays: \(fails) FAILED")
     exit(fails == 0 ? 0 : 1)
+case "wallstill":
+    // The live wallpaper's render loop with a display whose wallpaper is a colour (Settings ›
+    // Displays: WallpaperRenderLoop.setStyles' per-display source) and one that goes black behind
+    // music (MusicBackdrop.black): each draws its one forced frame and then nothing — the plan for a
+    // `.still` profile runs no display link and no timer. Counts only (offscreen layers, no link
+    // needs to fire: works with the display asleep).
+    let screen = NSScreen.main!
+    let realID = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
+    let a = realID, b = realID &+ 7777
+    let loop = WallpaperRenderLoop(store: store)
+    let device = WallpaperGPU.device(for: realID)!
+    for id in [a, b] {
+        let layer = CAMetalLayer()
+        layer.device = device; layer.pixelFormat = .bgra8Unorm; layer.framebufferOnly = true
+        layer.maximumDrawableCount = 3; layer.allowsNextDrawableTimeout = true
+        let link = screen.displayLink(target: WallpaperRenderLoop.linkTarget(loop, display: id),
+                                      selector: WallpaperRenderLoop.linkSelector)
+        loop.addDisplay(id, token: UInt64(id), layer: layer, link: link, device: device,
+                        config: WallpaperSurfaceConfig(drawableSize: CGSize(width: 1280, height: 800), refreshRate: 60))
+    }
+    var fails = 0
+    func expect(_ ok: Bool, _ what: String) { print((ok ? "ok    " : "FAIL  ") + what); if !ok { fails += 1 } }
+    let clock = preset("Flip Clock")
+    guard let colour = DisplayStill.play(.color("#3366cc"), store: store) else { exit(1) }
+    loop.setStyles([a: clock, b: colour.preset], fallback: clock, source: SourceSpec(), sources: [b: colour.source], location: nil)
+    let profA = WallpaperPacing.profile(for: clock, source: SourceSpec())
+    let profB = WallpaperPacing.profile(for: colour.preset, source: colour.source)
+    expect(profB == .still, "the colour display's profile is .still (\(profB))")
+    func state(_ pb: WallpaperPacing.Profile) -> WallpaperFrameState {
+        WallpaperFrameState(canDraw: true, visible: [a, b], still: false,
+                            displays: [a: .init(profile: profA, fps: 30), b: .init(profile: pb, fps: 30)])
+    }
+    func counts() -> (Int, Int) { (loop.framesDrawnPerDisplay[a] ?? 0, loop.framesDrawnPerDisplay[b] ?? 0) }
+    loop.update(state(profB), forceDraw: true)
+    runLoop(until: CACurrentMediaTime() + 1.0)
+    let first = counts()
+    runLoop(until: CACurrentMediaTime() + seconds)
+    let after = counts()
+    expect(first.1 == 1 && after.1 == 1, "colour: one frame (\(first.1)), then none in \(Int(seconds)) s (\(after.1 - first.1))")
+    expect(after.0 > first.0, "the clock beside it keeps ticking (\(after.0 - first.0) frames in \(Int(seconds)) s)")
+    // Music placement: the colour display goes black behind music — one frame (settled: the end state), then held.
+    loop.setMusicBackdrops([b: .black], fallback: .none, animated: true)
+    loop.update(state(.still), forceDraw: true)
+    runLoop(until: CACurrentMediaTime() + 1.0)
+    let black = counts()
+    runLoop(until: CACurrentMediaTime() + seconds)
+    expect(black.1 == after.1 + 1 && counts().1 == black.1, "black behind music: one frame, then none")
+    // …and the backdrop slice: a music span with the Album Art backdrop moves (display-link paced).
+    loop.setMusicSpans([b: SpanSlice(rect: CGRect(x: 0.5, y: 0, width: 0.5, height: 1), music: CGRect(x: 0, y: 0, width: 0.5, height: 1))])
+    loop.setMusicBackdrops([b: .albumArt(.album)], fallback: .none, animated: false)
+    loop.update(state(.motion), forceDraw: true)
+    runLoop(until: CACurrentMediaTime() + 1.5)
+    expect(counts().1 > black.1, "a backdrop slice draws (forced frame; display-link frames need an awake display)")
+    loop.removeAll()
+    runLoop(until: CACurrentMediaTime() + 0.3)
+    print(fails == 0 ? "wallstill: PASS" : "wallstill: \(fails) FAILED")
+    exit(fails == 0 ? 0 : 1)
 case "multisaver":
     // The screensaver with two (or more) displays: one DotSaverView per display, all driven on the
     // main thread by their own host-style timers (NSTimer at each view's animationTimeInterval,
@@ -717,6 +780,246 @@ case "spanready":
     expect(fx.spanState(of: fn) == .ready, "\(fn)_span built in the background")
     expect(longest < 0.012, String(format: "no draw call waited on a compile (longest %.2f ms)", longest * 1000))
     print(fails == 0 ? "spanready: PASS" : "spanready: \(fails) FAILED")
+    exit(fails == 0 ? 0 : 1)
+case "desk", "deskmusic":
+    // Settings › Displays on the screensaver (one DotSaverView per made-up display, all on the
+    // main thread, host-style timers, nothing on screen; SaverScreens.perfOverride is the desk,
+    // perfDisplayKey each view's display):
+    //   desk       A plays Bounce, B a colour, C off, D a built-in photo (fit) — then D switches
+    //              to a picture in media/ (fill): static views draw ≤ 2 frames then 0 fps (the
+    //              host asks 1 tick a second), off draws nothing; PNGs of each from its renderer.
+    //   deskmusic  music (a fake music.json, Full Screen / Album Art) placed on A; the others
+    //              show its backdrop, the album art, or black — slices agree at the seams (edge
+    //              columns of neighbouring offscreen renders, on one wall-clock instant).
+    // PNGs go to PERF_OUT (default $TMPDIR/dotstudio-perf-desk).
+    let outDir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["PERF_OUT"]
+                     ?? (NSTemporaryDirectory() + "dotstudio-perf-desk"), isDirectory: true)
+    try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+    var fails = 0
+    func expect(_ ok: Bool, _ what: String) { print((ok ? "ok    " : "FAIL  ") + what); if !ok { fails += 1 } }
+    let keys = ["DESK-A", "DESK-B", "DESK-C", "DESK-D"]
+    let pts = CGSize(width: 640, height: 400)
+    let deskDisplays = keys.indices.map { i in
+        SpanDisplay(key: keys[i], frame: CGRect(x: CGFloat(i) * pts.width, y: 0, width: pts.width, height: pts.height),
+                    pixels: CGSize(width: pts.width * 2, height: pts.height * 2), scale: 2, isMain: i == 0, name: "Desk \(i)")
+    }
+    var bounce = preset("Bounce")
+    bounce.fpsAuto = true
+    let musicOff: MusicSpec = { var m = MusicSpec(); m.setDisplay(.off); return m }()
+    /// A desk of the first `n` displays: Each its own, `own` content per display, music placed.
+    func deskLibrary(_ n: Int, music: MusicSpec?, placement: MusicPlacement?, own: [String: DisplayContent]) -> Library {
+        var l = Library()
+        l.presets = [bounce]
+        l.activeID = bounce.id
+        l.music = music ?? musicOff
+        var pins: [String: DisplayPin] = [:]
+        let conn = (0..<n).map { DisplaySetups.Connected(keys[$0], "Desk \($0)", builtIn: $0 == 0) }
+        _ = DisplaySetups.sync(&l, wallpaperPins: &pins, connected: conn)
+        DisplaySetups.edit(&l, wallpaperPins: &pins, connected: conn) { $0.mode = .custom; $0.music = placement }
+        for (k, v) in own.sorted(by: { $0.key < $1.key }) {
+            DisplaySetups.editDisplay(&l, wallpaperPins: &pins, connected: conn, key: k) { $0.screensaver = v }
+        }
+        return l
+    }
+    final class Host: NSObject {
+        let view: DotSaverView
+        var timer: Timer?
+        init(_ v: DotSaverView) { view = v }
+        func arm() {
+            timer?.invalidate()
+            let t = Timer(timeInterval: view.animationTimeInterval, target: self, selector: #selector(fire), userInfo: nil, repeats: true)
+            RunLoop.main.add(t, forMode: .common)
+            timer = t
+        }
+        @objc func fire() {
+            let iv = view.animationTimeInterval
+            view.animateOneFrame()
+            if view.animationTimeInterval != iv { arm() }
+        }
+    }
+    var wins: [NSWindow] = []
+    func makeViews(_ n: Int, refresh: [Double]) -> [Host] {
+        SaverScreens.perfOverride = SaverScreens.snapshot(keys: [:], displays: Array(deskDisplays.prefix(n)))
+        return (0..<n).map { i in
+            let win = NSWindow(contentRect: NSRect(origin: .zero, size: pts), styleMask: [.borderless], backing: .buffered, defer: false)
+            win.isReleasedWhenClosed = false
+            let v = DotSaverView(frame: NSRect(origin: .zero, size: pts), isPreview: false)!
+            v.perfRefresh = refresh[i % refresh.count]
+            v.perfDisplayKey = keys[i]
+            win.contentView = v
+            wins.append(win)
+            return Host(v)
+        }
+    }
+    struct Measured { var asks: Double; var ticks: Int; var drawn: Int; var tickMax: Double; var tickMean: Double }
+    /// Run every view for `seconds` (after the warm-up) and report each.
+    func measure(_ hosts: [Host], label: String, warm: Double = 3) -> [Measured] {
+        runLoop(until: CACurrentMediaTime() + warm)
+        for h in hosts { h.view.perfTicks.removeAll() }
+        runLoop(until: CACurrentMediaTime() + seconds)
+        print("  \(label)")
+        return hosts.enumerated().map { i, h in
+            let v = h.view, tk = v.perfTicks
+            let m = Measured(asks: 1 / v.animationTimeInterval, ticks: tk.count, drawn: tk.filter(\.drawn).count,
+                             tickMax: (tk.map(\.call).max() ?? 0) * 1000,
+                             tickMean: tk.isEmpty ? 0 : tk.map(\.call).reduce(0, +) / Double(tk.count) * 1000)
+            print(String(format: "    %@ @ %3.0f Hz (%@): asks %5.1f fps | ticks %4d drawn %4d (%.1f fps) | tick mean %.2f max %.2f ms | holding %@ | role %@",
+                         keys[i], v.perfRefresh ?? 0, "\(v.perfContent)", m.asks, m.ticks, m.drawn, Double(m.drawn) / seconds,
+                         m.tickMean, m.tickMax, v.perfHolding ? "yes" : "no", String("\(v.perfMusicRole)".prefix(40)) as NSString))
+            return m
+        }
+    }
+    func stop(_ hosts: [Host]) { for h in hosts { h.timer?.invalidate() } }
+    func teardown(_ hosts: [Host]) {
+        for h in hosts { h.view.removeFromSuperview() }
+        for w in wins { w.contentView = nil }
+        wins.removeAll()
+        runLoop(until: CACurrentMediaTime() + 0.3)
+    }
+    /// An offscreen frame of a view's renderer (its live path: style, source, backdrop, music span)
+    /// at one wall-clock instant, written as a PNG.
+    let epoch = (Date().timeIntervalSince1970 / 3600).rounded(.down) * 3600 + 1234.5
+    func still(_ h: Host, _ name: String, w: Int = 640, h ht: Int = 400) -> CGImage? {
+        guard let r = h.view.perfRenderer else { return nil }
+        r.timeBaseEpochOverride = epoch          // (the wall clock stays real: the fake song plays now)
+        guard let img = r.renderFrame(width: w, height: ht, settled: true) else { return nil }
+        let url = outDir.appendingPathComponent(name + ".png")
+        if let d = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) {
+            CGImageDestinationAddImage(d, img, nil)
+            CGImageDestinationFinalize(d)
+        }
+        return img
+    }
+    func rgba(_ img: CGImage) -> [UInt8] {
+        var px = [UInt8](repeating: 0, count: img.width * img.height * 4)
+        let ctx = CGContext(data: &px, width: img.width, height: img.height, bitsPerComponent: 8, bytesPerRow: img.width * 4,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: img.width, height: img.height))
+        return px
+    }
+    func pixel(_ img: CGImage, _ x: Int, _ y: Int) -> (Int, Int, Int) {
+        let p = rgba(img), i = (y * img.width + x) * 4
+        return (Int(p[i]), Int(p[i + 1]), Int(p[i + 2]))
+    }
+    /// Mean |difference| (0…255) between column `xa` of `a` and column `xb` of `b`.
+    func columnDiff(_ a: CGImage, _ xa: Int, _ b: CGImage, _ xb: Int) -> Double {
+        let pa = rgba(a), pb = rgba(b)
+        var sum = 0.0
+        for y in 0..<min(a.height, b.height) {
+            for c in 0..<3 { sum += abs(Double(pa[(y * a.width + xa) * 4 + c]) - Double(pb[(y * b.width + xb) * 4 + c])) }
+        }
+        return sum / Double(min(a.height, b.height) * 3)
+    }
+    /// The seam between two neighbouring slices against the picture's own column-to-column change.
+    func seam(_ a: CGImage, _ b: CGImage, _ label: String) {
+        let across = columnDiff(a, a.width - 1, b, 0)
+        let inner = max(columnDiff(a, a.width - 2, a, a.width - 1), columnDiff(b, 0, b, 1))
+        let mean = { (img: CGImage) -> Double in let p = rgba(img); return Double(p.enumerated().filter { $0.offset % 4 != 3 }.map { Int($0.element) }.reduce(0, +)) / Double(img.width * img.height * 3) }
+        expect(across <= max(inner * 3, 1.5) && mean(a) > 4 && mean(b) > 4,
+               String(format: "%@ seam: %.2f levels across vs %.2f within (mean %.0f | %.0f)", label, across, inner, mean(a), mean(b)))
+    }
+    let colour = "#3366cc"
+    if mode == "desk" {
+        print("desk: Settings › Displays on the screensaver — \(Int(pts.width))x\(Int(pts.height)) pt views at 2x, \(Int(seconds)) s, all on the main thread")
+        let lib1 = deskLibrary(4, music: nil, placement: nil, own: [
+            keys[1]: .color(colour), keys[2]: .off,
+            keys[3]: .image(DisplayImage(file: "01-calahonda-cliff.jpg", builtIn: true, fill: .fit)),
+        ])
+        _ = store.save(lib1)
+        expect(DisplayImage(file: "01-calahonda-cliff.jpg", builtIn: true).url(in: store).map { FileManager.default.fileExists(atPath: $0.path) } == true,
+               "a built-in photo resolves to a file (CollectionSource.builtInPhotoURLs)")
+        let hosts = makeViews(4, refresh: [120, 60, 60, 60])
+        for h in hosts { h.arm() }
+        var m = measure(hosts, label: "Bounce | colour | off | built-in photo (fit)")
+        let a = m[0], b = m[1], c = m[2], d = m[3]
+        expect(Double(a.drawn) >= a.asks * seconds * 0.8, String(format: "Bounce plays at the rate it asks (%.0f of %.0f fps; on battery the budget is 24)", Double(a.drawn) / seconds, a.asks))
+        let totalB = hosts[1].view.perfRenderer?.hasDrawnFrame == true
+        expect(totalB && b.drawn == 0 && b.asks <= 1.01, "colour: drawn, then 0 frames in \(Int(seconds)) s, the host asks \(String(format: "%.1f", b.asks)) fps")
+        expect(c.drawn == 0 && hosts[2].view.perfRenderer?.hasDrawnFrame == false && c.asks <= 1.01 && hosts[2].view.perfMetalAlpha == 0,
+               "off: nothing ever drawn (the renderer never drew a frame), the Metal view hidden, 1 tick a second")
+        expect(hosts[3].view.perfRenderer?.hasDrawnFrame == true && d.drawn == 0 && d.asks <= 1.01, "picture: drawn, then 0 frames")
+        expect(m.allSatisfy { $0.tickMax < 12 }, String(format: "no tick held the shared main thread (longest %.2f ms)", m.map(\.tickMax).max() ?? 0))
+        // The picture changes (a file in media/, fill): it draws again, then holds again.
+        let media = store.mediaDir.appendingPathComponent("desk-photo.jpg")
+        try? FileManager.default.removeItem(at: media)
+        try? FileManager.default.copyItem(at: CollectionSource.builtInPhotoURLs()[min(5, CollectionSource.builtInPhotoURLs().count - 1)], to: media)
+        var lib2 = lib1
+        var pins: [String: DisplayPin] = [:]
+        DisplaySetups.editDisplay(&lib2, wallpaperPins: &pins, connected: (0..<4).map { DisplaySetups.Connected(keys[$0], "Desk \($0)", builtIn: $0 == 0) },
+                                  key: keys[3]) { $0.screensaver = .image(DisplayImage(file: "desk-photo.jpg", fill: .fill)) }
+        Thread.sleep(forTimeInterval: 0.01)
+        _ = store.save(lib2)
+        for h in hosts { h.view.perfTicks.removeAll() }
+        runLoop(until: CACurrentMediaTime() + 2.5)
+        let redrawn = hosts[3].view.perfTicks.filter(\.drawn).count
+        expect(redrawn >= 1 && redrawn <= 2 && hosts[1].view.perfTicks.filter(\.drawn).isEmpty,
+               "an edit to the picture: D redraws \(redrawn) frame(s), the colour stays held")
+        m = measure(hosts, label: "after the edit", warm: 0.5)
+        expect(m[3].drawn == 0 && hosts[3].view.perfHolding, "…and holds again")
+        stop(hosts)
+        if let img = still(hosts[1], "desk-B-colour") {
+            let (r, g, bl) = pixel(img, img.width / 2, img.height / 2)
+            expect(abs(r - 0x33) <= 1 && abs(g - 0x66) <= 1 && abs(bl - 0xcc) <= 1, "colour renders \(colour) exactly (got \(r),\(g),\(bl))")
+        } else { expect(false, "colour: no offscreen frame") }
+        if let img = still(hosts[3], "desk-D-picture-media-fill") {
+            let p = rgba(img)
+            let lum = Double(p.enumerated().filter { $0.offset % 4 != 3 }.map { Int($0.element) }.reduce(0, +)) / Double(p.count) * 4 / 3
+            let (r0, g0, b0) = pixel(img, 2, 2)
+            let (rs, gs, bs) = pixel(img, img.width / 2, 6)     // Wadi Rum's sky
+            expect(lum > 10 && r0 + g0 + b0 > 0 && bs > rs + 30 && bs > gs,
+                   String(format: "picture (fill) renders the photo to the corners, colours right (mean %.0f, sky %d,%d,%d)", lum, rs, gs, bs))
+        } else { expect(false, "picture: no offscreen frame") }
+        _ = still(hosts[0], "desk-A-bounce")
+        teardown(hosts)
+        // A built-in photo, fit: letterboxed black on a 16:10 view? (the photo's own aspect decides)
+        let fitHosts = makeViews(4, refresh: [60])
+        _ = store.save(lib1)
+        for h in fitHosts { h.arm() }
+        runLoop(until: CACurrentMediaTime() + 2.5)
+        stop(fitHosts)
+        if let img = still(fitHosts[3], "desk-D-builtin-fit") {
+            let (r, g, b) = pixel(img, 2, img.height / 2), (rc, gc, bc) = pixel(img, img.width / 2, img.height / 2)
+            expect(r + g + b == 0 && rc + gc + bc > 60, "a built-in photo, fit: letterboxed black at the sides, the photo in the middle")
+        } else { expect(false, "built-in photo: no offscreen frame") }
+        teardown(fitHosts)
+    } else {
+        print("deskmusic: music placed on A (Full Screen, Album Art), the others' parts — \(Int(seconds)) s each")
+        let full = musicSpec(full: .albumArt)
+        for others in [MusicPlacement.Others.backdrop, .artwork, .off, .keepPlaying] {
+            let l = deskLibrary(3, music: full, placement: MusicPlacement(target: .one(keys[0]), others: others), own: [:])
+            _ = store.save(l)
+            let hosts = makeViews(3, refresh: [120, 60, 60])
+            for h in hosts { h.arm() }
+            let m = measure(hosts, label: "others: \(others.rawValue)")
+            stop(hosts)
+            expect(m.allSatisfy { $0.tickMax < 12 }, String(format: "no tick held the shared main thread (longest %.2f ms)", m.map(\.tickMax).max() ?? 0))
+            let imgs = hosts.indices.map { still(hosts[$0], "deskmusic-\(others.rawValue)-\(keys[$0])") }
+            switch others {
+            case .backdrop:
+                expect(m[1].drawn > Int(seconds * 20) && m[2].drawn > Int(seconds * 20), "backdrop: the others animate the living art")
+                if let a = imgs[0], let b = imgs[1], let c = imgs[2] {
+                    seam(a, b, "backdrop A|B (music display | backdrop)")
+                    seam(b, c, "backdrop B|C")
+                }
+            case .artwork:
+                expect(m[1].drawn > Int(seconds * 20), "artwork: the others draw the album art (it drifts)")
+                if let b = imgs[1], let c = imgs[2] { seam(b, c, "artwork B|C") }
+            case .off:
+                expect(m[1].drawn == 0 && m[2].drawn == 0 && m[1].asks <= 1.01 && hosts[1].view.perfHolding,
+                       "off: black while music plays, 0 fps once there (asks \(String(format: "%.1f", m[1].asks)))")
+                if let b = imgs[1] {
+                    let (r, g, bl) = pixel(b, b.width / 2, b.height / 2)
+                    expect(r + g + bl == 0, "off: the frame is black (\(r),\(g),\(bl))")
+                }
+            case .keepPlaying:
+                expect(m[1].drawn > Int(seconds * 40), "keepPlaying: Bounce plays on, no music")
+            }
+            teardown(hosts)
+        }
+    }
+    SaverScreens.perfOverride = nil
+    print("  PNGs: \(outDir.path)")
+    print(fails == 0 ? "\(mode): PASS" : "\(mode): \(fails) FAILED")
     exit(fails == 0 ? 0 : 1)
 case "idle":
     print("idle: per SECOND with nothing (or 1 Hz ticks) drawn  [call = render thread CPU]")

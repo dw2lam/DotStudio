@@ -1078,6 +1078,60 @@ do {
     check(!u.ok && u.error?.contains("NOPE") == true, "unpin an unknown display: refused")
 }
 
+// MARK: Settings › Displays: a display's colour / picture / off on the wallpaper (DisplayStill)
+
+print("a display's colour, picture or off")
+do {
+    let store = SharedStore(role: .app)
+    guard let colour = DisplayStill.play(.color("#3366cc"), store: store) else { fatalError() }
+    check(colour.preset.id == DisplayStill.colorPreset.id && colour.source.colorA == colour.source.colorB
+          && colour.source.gradientDrift == 0 && abs(colour.source.colorA.b - 0.8) < 1e-9,
+          "a colour: no effects over a gradient whose two ends are the colour, no drift")
+    check(WallpaperPacing.profile(for: colour.preset, source: colour.source) == .still,
+          "a colour is a still (one frame, no display link)")
+    var media = SourceSpec(); media.kind = .image; media.mediaFilename = "x.jpg"
+    check(WallpaperPacing.profile(for: DisplayStill.imagePreset, source: media) == .still, "a picture is a still")
+    check(WallpaperPacing.profile(for: Preset(name: "Plain", effects: []), source: SourceSpec()) == .motion,
+          "a style with no effects over the drifting gradient still moves")
+    let missing = DisplayStill.play(.image(DisplayImage(file: "gone.jpg")), store: store)
+    check(missing?.preset.id == DisplayStill.colorPreset.id && missing?.source.colorA == .black,
+          "a picture whose file is gone plays black (never the navy → cyan fallback)")
+    try? FileManager.default.createDirectory(at: store.mediaDir, withIntermediateDirectories: true)
+    let photo = store.mediaDir.appendingPathComponent("desk.jpg")
+    try? FileManager.default.removeItem(at: photo)
+    let ok = FileManager.default.createFile(atPath: photo.path, contents: Data([0xFF, 0xD8]))
+    let pic = DisplayStill.play(.image(DisplayImage(file: "desk.jpg", fill: .fit)), store: store)
+    check(ok && pic?.preset.id == DisplayStill.imagePreset.id && pic?.source.kind == .image && pic?.source.mediaFilename == "desk.jpg"
+          && pic?.source.fillMode == 0, "a picture in media/: an image source, fit = fill mode 0")
+    let built = DisplayStill.play(.image(DisplayImage(file: "01-calahonda-cliff.jpg", builtIn: true)), store: store)
+    check(built != nil, "a built-in photo resolves (or plays black where this build carries none)")
+    check(DisplayStill.mediaURL(DisplayStill.builtInPrefix + "nope.jpg", store: store).path.hasPrefix(store.mediaDir.path)
+          && !FileManager.default.fileExists(atPath: DisplayStill.mediaURL(DisplayStill.builtInPrefix + "nope.jpg", store: store).path)
+          && DisplayStill.mediaURL("desk.jpg", store: store) == photo,
+          "media names resolve under media/ (a built-in this build lacks names nothing there)")
+    // Off: the wallpaper's own view of it — no window on that display, so it isn't covered and its
+    // original desktop picture comes back (DesktopStills: covered = a host exists).
+    var o = DisplayOverrides()
+    o.wallpaper = .off
+    check(o.wallpaperOn == false && o.wallpaperContent == .off, "wallpaper off ⇔ wallpaperOn false (no host, not covered)")
+    let dark = SavedDesktopPicture(url: "file:///Users/x/Pictures/dark.jpg", scaling: 1, allowClipping: false, fillColor: nil)
+    let ours = SavedDesktopPicture(url: "file:///store/lockscreen/still-B-a.heic", scaling: 3, allowClipping: true, fillColor: nil)
+    let back = DesktopStills.plan([DesktopStills.Screen(key: "B", covered: false, lockPicture: false, shown: ours, shownIsOurs: true)],
+                                  saved: ["B": dark], phase: .awake)
+    check(back.contains(.restore("B")), "a display turned off: its own picture comes back (\(back))")
+    // The colour's still, rendered: exactly the colour.
+    if let r = MetalRenderer(pixelFormat: .bgra8Unorm, store: store),
+       let img = r.renderThumbnail(preset: colour.preset, source: colour.source, width: 64, height: 40) {
+        var px = [UInt8](repeating: 0, count: 64 * 40 * 4)
+        let ctx = CGContext(data: &px, width: 64, height: 40, bitsPerComponent: 8, bytesPerRow: 256,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: 64, height: 40))
+        let i = (20 * 64 + 32) * 4
+        check(abs(Int(px[i]) - 0x33) <= 1 && abs(Int(px[i + 1]) - 0x66) <= 1 && abs(Int(px[i + 2]) - 0xcc) <= 1,
+              "the colour's still is #3366cc (\(px[i]),\(px[i + 1]),\(px[i + 2]))")
+    } else { check(false, "the colour's still rendered") }
+}
+
 // MARK: A real still (offscreen render + HEIC write; nothing is set anywhere)
 
 print("real still")

@@ -156,6 +156,37 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         }
     }
 
+    /// Music placement (Settings › Displays, MusicPlacement): music's backdrop drawn as this
+    /// display's part of one picture spanning from the music display (MusicRole .backdrop /
+    /// .artwork, or the music display's own `.foreground(_, span:)`) — the Album Art / artwork
+    /// chain only: the display's own style keeps `span` (nil: its own picture). `slice.music` set
+    /// = the living art fading out from the music display (fx_music_span); nil = the picture at
+    /// full strength everywhere (the artwork). nil = the backdrop follows `span`, as before.
+    /// Set it on the thread that draws; the host keeps the wall-clock time base while it's set,
+    /// so every display's part is the same instant.
+    var musicSpan: SpanSlice? {
+        didSet {
+            guard musicSpan != oldValue else { return }
+            pipelineConfig &+= 1                    // framePipelinesReady: its span copy
+            if let name = musicSpanFunction { _ = pipelines.spanCopy(of: name, wait: false) }
+        }
+    }
+
+    /// The span copy the music span's backdrop draws with (spanPipeline's choice for scene 66).
+    private var musicSpanFunction: String? {
+        guard let ms = musicSpan else { return nil }
+        return ms.music != nil ? FXPipelines.spanMusicFunction : ScenePipelines.functionName(EffectKind.nowPlaying.shaderID)
+    }
+
+    /// The saver: a picture source decodes off the drawing thread (ImageSource(loading:)), the
+    /// frame waits for it (`mediaPending`) instead of showing the gradient fallback meanwhile.
+    var loadsMediaAsync = false
+
+    /// A picture source still decoding: draw(to:) draws nothing yet (not a skip).
+    var mediaPending: Bool {
+        source.kind == .image && (media as? ImageSource)?.isLoading == true
+    }
+
     /// Spanning: start compiling, off this thread, the span copies (SpanEntries.metal) of
     /// `preset`'s scenes, so its first spanned frame finds them built (or nearly) instead of
     /// compiling one on the spot. The pipeline archive deliberately doesn't hold the span copies
@@ -478,14 +509,14 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         if let o = outgoing { presets.append(o.preset) }
         if let p = pendingTransition?.preset { presets.append(p) }
         for b in [musicBackdropTarget, musicBackdropKind] {
-            if case .albumArt(let layout) = b { presets.append(MusicPresentation.albumArtPreset(layout)) }
+            if let a = b.artPreset { presets.append(a) }
         }
         if presets.contains(where: { $0.effects.contains { $0.enabled && isSerialDither($0) } }) {
             for k in FXPipelines.ditherKernels where pipelines.compute(k, wait: false) == nil {
                 if pipelines.computeState(k) != .failed { ready = false }
             }
         }
-        if musicBackdropTarget != .none || musicBackdropKind != .none {
+        if musicBackdropTarget.usesVeil || musicBackdropKind.usesVeil {
             for down in [true, false] where pipelines.veil(down: down, wait: false) == nil {
                 if pipelines.veilState(down: down) != .failed { ready = false }
             }
@@ -505,6 +536,11 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             if !customLink.pipelinesReady(for: preset, device: device, format: pixelFormat) { ready = false }
         }
         if !spanPipelinesReady(presets) { ready = false }
+        // Music placement's backdrop slice: its span copy (no stand-in, like a span's).
+        if musicBackdropTarget.artPreset != nil || musicBackdropKind.artPreset != nil, let name = musicSpanFunction,
+           pipelines.spanCopy(of: name, wait: false) == nil, pipelines.spanState(of: name) != .failed {
+            ready = false
+        }
         if ready { readyConfig = pipelineConfig }
         return ready
     }
@@ -534,7 +570,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
                 weatherPending = true
             }
         }
-        if musicBackdropTarget != .none || musicBackdropKind != .none,
+        if musicBackdropTarget.usesVeil || musicBackdropKind.usesVeil,
            pipelines.spanCopy(of: FXPipelines.spanVeilFunction, wait: false) == nil,
            pipelines.spanState(of: FXPipelines.spanVeilFunction) != .failed {
             ready = false
@@ -792,6 +828,14 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         return musicBackdropFrom + (musicBackdropTo - musicBackdropFrom) * e
     }
 
+    /// What the backdrop is easing to (setMusicBackdrop's last), and whether the ease is still
+    /// running at `now` — a host holding still frames (the saver's colour / picture / black
+    /// displays) keeps drawing until it ends.
+    var musicBackdrop: MusicBackdrop { musicBackdropTarget }
+    func musicBackdropEasing(at now: CFTimeInterval = CACurrentMediaTime()) -> Bool {
+        musicBackdropAmountOverride == nil && now - musicBackdropBegan < Self.musicBackdropSeconds
+    }
+
     /// The veil's blur, in Kawase levels: enough that the coarsest is ~`veilTexels` tall at
     /// any resolution (fractional — the composite blends the two nearest levels), so the
     /// blur looks the same from a gallery tile to 6K.
@@ -986,10 +1030,10 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         }
         collection = nil
         guard source.kind != .gradient, let name = source.mediaFilename else { return }
-        let url = store.mediaURL(name)
+        let url = DisplayStill.mediaURL(name, store: store)
         guard FileManager.default.fileExists(atPath: url.path) else { return }
         switch source.kind {
-        case .image: media = ImageSource(url: url, device: device)
+        case .image: media = loadsMediaAsync ? ImageSource(loading: url, device: device) : ImageSource(url: url, device: device)
         case .video: media = VideoSource(url: url, device: device)
         case .gradient, .collection: break
         }
@@ -1064,7 +1108,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         autoreleasepool {
             let ds = layer.drawableSize
             // fastStart (the saver): nothing, not even a drawable, until this frame's pipelines exist.
-            guard preset != nil, ds.width > 0, ds.height > 0 else { return false }
+            guard preset != nil, ds.width > 0, ds.height > 0, !mediaPending else { return false }
             guard framePipelinesReady() else {
                 if drewOnce { skippedFrames += 1 }     // (a span copy compiling: the last frame holds)
                 return false
@@ -1196,12 +1240,11 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             veilLevels = []
             veilArt = nil
         }
-        var artPreset: Preset?
-        var artLayout = MusicLayoutKind.album
-        if backdrop > 0, case .albumArt(let layout) = musicBackdropKind {
-            artPreset = MusicPresentation.albumArtPreset(layout)
-            artLayout = layout
-        }
+        let artPreset: Preset? = backdrop > 0 ? musicBackdropKind.artPreset : nil
+        // Music placement: the art chain draws its part of the music picture (musicSpan); the
+        // style keeps its own (frameSpan).
+        let styleSpan = frameSpan
+        let artSpan = makeMusicFrameSpan(ds) ?? styleSpan
         // Album Art fading out after the music stopped keeps the cover it had.
         musicArtHeld = artPreset != nil && musicBackdropTo <= 0
         // Now Playing (a style, or the Album Art backdrop): poll / upload artwork before any
@@ -1212,18 +1255,26 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         } else {
             releaseMusic()
         }
-        // Album Art fully up: the style is hidden behind it, so only the art is drawn.
-        if let art = artPreset, backdrop >= 1 {
+        // Album Art (or the artwork, or black) fully up: the style is hidden behind it, so only
+        // that is drawn.
+        let black = musicBackdropKind == .black
+        if backdrop >= 1, artPreset != nil || black {
             veilArt = nil
             veilLevels = []
             if outgoing != nil, now - transitionBegan >= transitionDuration {
                 outgoing = nil                   // a style change behind the art finished unseen
                 fadeOld = nil; fadeNew = nil
             }
-            let chain = MetalRenderer.artChain(artLayout, art)
-            encodePasses(cmd, final: final, pingA: texA, pingB: texB, size: drawableSize, time: tFree,
-                         preset: art, source: MetalRenderer.noSource, sourceTex: nil, effects: chain.effects,
-                         packedUniforms: chain.packed, wall: wall, lapse: lapse)
+            if let art = artPreset {
+                let chain = MetalRenderer.artChain(art)
+                frameSpan = artSpan
+                encodePasses(cmd, final: final, pingA: texA, pingB: texB, size: drawableSize, time: tFree,
+                             preset: art, source: MetalRenderer.noSource, sourceTex: nil, effects: chain.effects,
+                             packedUniforms: chain.packed, wall: wall, lapse: lapse)
+                frameSpan = styleSpan
+            } else if let enc = makeClearingEncoder(cmd, final) {
+                enc.endEncoding()                // black: one clear, nothing drawn
+            }
             if let drawable {
                 if let onPresented { drawable.addPresentedHandler { onPresented($0.presentedTime) } }
                 cmd.present(drawable)
@@ -1237,10 +1288,12 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         var artTex: MTLTexture?
         if let art = artPreset,
            let tex = ensureVeilArt(width: Int(ds.width), height: Int(ds.height), format: format) {
-            let chain = MetalRenderer.artChain(artLayout, art)
+            let chain = MetalRenderer.artChain(art)
+            frameSpan = artSpan
             encodePasses(cmd, final: .texture(tex), pingA: texA, pingB: texB,
                          size: drawableSize, time: tFree, preset: art, source: MetalRenderer.noSource, sourceTex: nil,
                          effects: chain.effects, packedUniforms: chain.packed, wall: wall, lapse: lapse)
+            frameSpan = styleSpan
             artTex = tex
         } else {
             veilArt = nil
@@ -1271,7 +1324,10 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
 
         // Behind Full Screen music the style renders offscreen — into a ping-pong texture its
         // own last pass doesn't read — and the veil composites it into `final`.
-        let veiled = backdrop > 0 && veilAvailable
+        let veiled = backdrop > 0 && !black && veilAvailable
+        // Easing into or out of black: the style offscreen, then faded toward black.
+        let dimmed = backdrop > 0 && black
+        let offscreen = veiled || dimmed
         // encodePasses: pass i < last writes pong[i % 2], the last (i = effects) reads pong[(i − 1) % 2].
         let chainOut = enabledEffects.count % 2 == 0 ? texA : texB
         var styleTex: MTLTexture = chainOut
@@ -1299,7 +1355,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
                                  sourceTex: sTex, slides: slides, effects: enabledEffects,
                                  packedUniforms: packedUniforms, chain: chainID, wall: wall, lapse: lapse)
                     // Both chains are parked: texA is free for the blend when veiled.
-                    encodeBlend(cmd, final: veiled ? .texture(texA) : final, newTex: fn, oldTex: fo,
+                    encodeBlend(cmd, final: offscreen ? .texture(texA) : final, newTex: fn, oldTex: fo,
                                 progress: Float(progress), size: drawableSize)
                     styleTex = texA
                     blended = true
@@ -1307,7 +1363,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             }
         }
         if !blended {
-            encodePasses(cmd, final: veiled ? .texture(chainOut) : final, pingA: texA, pingB: texB,
+            encodePasses(cmd, final: offscreen ? .texture(chainOut) : final, pingA: texA, pingB: texB,
                          size: drawableSize, time: t, preset: preset, source: source,
                          sourceTex: sTex, slides: slides, effects: enabledEffects,
                          packedUniforms: packedUniforms, chain: chainID, wall: wall, lapse: lapse)
@@ -1315,6 +1371,9 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         if veiled {
             encodeVeil(cmd, style: styleTex, final: final, size: drawableSize, amount: backdrop,
                        art: artTex, pyramid: &veilLevels)
+        } else if dimmed {
+            encodeBlend(cmd, final: final, newTex: blackTexture, oldTex: styleTex, progress: Float(backdrop),
+                        size: drawableSize)
         }
         if let drawable {
             if let onPresented { drawable.addPresentedHandler { onPresented($0.presentedTime) } }
@@ -1425,19 +1484,29 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         return cmd.makeRenderCommandEncoder(descriptor: d)
     }
 
-    /// The Album Art backdrop's chain for a layout (its preset is fixed), filtered and packed once.
-    private static func artChain(_ layout: MusicLayoutKind, _ art: Preset) -> (effects: [EffectInstance], packed: [FXUniforms]) {
-        if let c = artChains[layout] { return c }
+    /// The Album Art / artwork backdrop's chain (its preset is fixed), filtered and packed once.
+    private static func artChain(_ art: Preset) -> (effects: [EffectInstance], packed: [FXUniforms]) {
+        if let c = artChains[art.id] { return c }
         let e = art.effects.filter { $0.enabled }
         return (e, pack(e))
     }
-    private static let artChains: [MusicLayoutKind: (effects: [EffectInstance], packed: [FXUniforms])] = {
-        var d: [MusicLayoutKind: (effects: [EffectInstance], packed: [FXUniforms])] = [:]
-        for l in [MusicLayoutKind.album, .stage, .cover] {
-            let e = MusicPresentation.albumArtPreset(l).effects.filter { $0.enabled }
-            d[l] = (e, pack(e))
+    private static let artChains: [UUID: (effects: [EffectInstance], packed: [FXUniforms])] = {
+        var d: [UUID: (effects: [EffectInstance], packed: [FXUniforms])] = [:]
+        for p in [MusicLayoutKind.album, .stage, .cover].map(MusicPresentation.albumArtPreset) + [MusicPresentation.artworkPreset] {
+            let e = p.effects.filter { $0.enabled }
+            d[p.id] = (e, pack(e))
         }
         return d
+    }()
+
+    /// One opaque black texel: what a fade into black (MusicBackdrop.black) blends toward.
+    private lazy var blackTexture: MTLTexture = {
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 1, height: 1, mipmapped: false)
+        d.usage = .shaderRead
+        guard let t = device.makeTexture(descriptor: d) else { return dummy }
+        var px: [UInt8] = [0, 0, 0, 255]
+        t.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &px, bytesPerRow: 4)
+        return t
     }()
     private static let noSource = SourceSpec()
 
@@ -1904,6 +1973,9 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         /// The music display in picture uv (the falloff's centre), if any.
         var music: CGRect?
         var letterbox: Bool
+        /// Music placement's backdrop (musicSpan): the living art fills the whole desk — no
+        /// falloff from the music display (FXSpan.flags.y).
+        var musicFill = false
 
         /// The picture's part of this drawable, as a scissor (nil: none of it — all letterbox).
         func pictureScissor() -> MTLScissorRect? {
@@ -1947,7 +2019,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             let m = music.map { simd_float4(Float($0.minX), Float($0.minY), Float($0.width), Float($0.height)) } ?? .zero
             s.info = simd_float4(1, music == nil ? 0 : 1, srcW, srcH)
             s.music = m
-            s.flags = simd_float4(letterbox ? 1 : 0, 0, 0, 0)
+            s.flags = simd_float4(letterbox ? 1 : 0, musicFill ? 1 : 0, 0, 0)
             return s
         }
     }
@@ -1960,6 +2032,16 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
               sl.rect.minX.isFinite, sl.rect.minY.isFinite else { return nil }
         if let p = preset, case .perDisplay = MetalRenderer.spanSupport(p) { return nil }
         return MetalRenderer.spanFrame(sl, size: size)
+    }
+
+    /// The music span's geometry for a drawable of `size` (nil: none — the art follows `span`).
+    private func makeMusicFrameSpan(_ size: CGSize) -> SpanFrame? {
+        guard let sl = musicSpan, size.width > 0, size.height > 0,
+              sl.rect.width > 1e-6, sl.rect.height > 1e-6,
+              sl.rect.minX.isFinite, sl.rect.minY.isFinite else { return nil }
+        var f = MetalRenderer.spanFrame(sl, size: size)
+        f.musicFill = true
+        return f
     }
 
     /// The slice `sl` on a drawable of `size`: the picture's extent and this display's place in
@@ -2185,13 +2267,17 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         var preset = inPreset
         let amount = musicBackdrop == .none ? 0 : min(max(backdropAmount, 0), 1)
         var artPreset: Preset?
-        if case .albumArt(let layout) = musicBackdrop, amount > 0 {
-            if amount >= 1 { preset = MusicPresentation.albumArtPreset(layout) }
-            else { artPreset = MusicPresentation.albumArtPreset(layout) }
+        var artUp = false
+        if let a = musicBackdrop.artPreset, amount > 0 {
+            if amount >= 1 { preset = a; artUp = true }
+            else { artPreset = a }
         }
         guard let cmd = queue.makeCommandBuffer() else { return nil }
         thumbnailing = true
-        frameSpan = makeFrameSpan(CGSize(width: width, height: height), preset: preset)
+        let thumbSize = CGSize(width: width, height: height)
+        let styleSpan = makeFrameSpan(thumbSize, preset: preset)
+        let artSpan = makeMusicFrameSpan(thumbSize) ?? styleSpan
+        frameSpan = artUp ? artSpan : styleSpan
         defer { thumbnailing = false; frameSpan = nil }
         frameCustomHashes.removeAll(keepingCapacity: true)
         let (a, b) = makeOffscreen(width: width, height: height, format: fmt)
@@ -2228,7 +2314,10 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         }
 
         let size = CGSize(width: width, height: height)
-        if amount > 0, artPreset != nil || musicBackdrop == .veil, veilAvailable {
+        if musicBackdrop == .black, amount >= 1 {
+            // Black: nothing but the clear.
+            if let enc = cmd.makeRenderCommandEncoder(descriptor: desc) { enc.endEncoding() }
+        } else if amount > 0, artPreset != nil || musicBackdrop == .veil, veilAvailable {
             // The art first (it borrows the ping-pong textures), then the style, then the veil.
             var artTex: MTLTexture?
             if let art = artPreset {
@@ -2236,8 +2325,10 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
                 d.usage = [.shaderRead, .renderTarget]
                 d.storageMode = .private
                 if let t = device.makeTexture(descriptor: d) {
+                    frameSpan = artSpan
                     encodePasses(cmd, final: .texture(t), pingA: pingA, pingB: pingB, size: size,
                                  time: time, preset: art, source: SourceSpec(), sourceTex: nil)
+                    frameSpan = styleSpan
                     artTex = t
                 }
             }
@@ -2261,7 +2352,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     private var thumbImageCache: (name: String, modified: Date?, source: ImageSource)?
 
     private func thumbImage(_ name: String) -> ImageSource? {
-        let url = store.mediaURL(name)
+        let url = DisplayStill.mediaURL(name, store: store)
         let modified = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date
         if let c = thumbImageCache, c.name == name, c.modified == modified { return c.source }
         thumbImageCache = nil                    // drop the old photo before decoding the next

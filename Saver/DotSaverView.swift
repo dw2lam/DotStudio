@@ -6,6 +6,13 @@
 //  when it has one (Library.displayStyles), else the lineup every display shares.
 //  When the display is in a span group of the connected setup (Library.displaySetups, #5) whose
 //  screensaver spans, it draws its part of one picture across the group instead (resolveSpan).
+//
+//  Settings › Displays can make a display's screensaver a solid colour, a still picture or off
+//  (Library.screensaverContent): a colour or a picture is drawn once and then HELD — no frames,
+//  the host's timer down to one tick a second for the polls (holdsFrame); off draws nothing at
+//  all (this view's black). Where music shows (MusicPlacement, Library.musicRole): on the music
+//  display as before; on the others its backdrop or the album art continuing as their part of one
+//  picture (MetalRenderer.musicSpan), black, or nothing (they keep playing).
 
 import ScreenSaver
 import MetalKit
@@ -56,6 +63,7 @@ final class DotSaverView: ScreenSaverView {
     private var musicSettings = MusicSpec()
     private var lastMusicTick: CFTimeInterval = 0
     private var shownPreset: Preset?           // what reload() last applied (a legacy Now Playing style?)
+    private var shownSource: SourceSpec?
     /// The display this view plays on, for its own style (Library.displayStyles): resolved from
     /// the window's screen, which the host may only attach after init — so re-checked on every
     /// frame until known, then each reload (~1 Hz) and when the view moves windows. nil = not
@@ -74,6 +82,22 @@ final class DotSaverView: ScreenSaverView {
     /// spanned — the layout (every member's part). nil = per display.
     private var spanLayout: SpanLayout?
     private var spanKey: String?
+
+    /// What this display's screensaver shows (Settings › Displays): a style (the usual path), a
+    /// colour or a picture (DisplayStill), or off (nothing drawn: this view's black).
+    private var content: DisplayContent = .style(nil)
+    /// Music placement on this desk: this display's part (Library.musicRole), the music
+    /// display's own settings (they decide when music shows), and what the others do.
+    private var musicRole: MusicRole = .foreground(MusicSpec(), span: nil)
+    private var musicKeySpec = MusicSpec()
+    private var musicOthers: MusicPlacement.Others = .keepPlaying
+    /// Frames drawn since what's on screen last changed (a new style or source, a resize, a music
+    /// backdrop): a held display draws until there is one, then stops.
+    private var framesSinceChange = 0
+    /// Keep drawing until then whatever holds (a crossfade, a time-base switch).
+    private var drawUntil: CFTimeInterval = 0
+    /// A crossfade or backdrop ease was running at the last tick (its end draws one more frame).
+    private var wasBusy = false
 
     /// Every live instance in this host process. The host leaks instances (see
     /// teardownMetalStack), so each new activation sweeps the previous ones.
@@ -139,6 +163,14 @@ final class DotSaverView: ScreenSaverView {
     /// Re-read which display this view is on; true when its key changed (a different style
     /// may belong here — reload cuts to it).
     private func resolveDisplay() -> Bool {
+#if DOTSTUDIO_PERF
+        if let k = perfDisplayKey {
+            displayChecked = true
+            guard k != displayKey else { return false }
+            displayKey = k
+            return true
+        }
+#endif
         let number: CGDirectDisplayID? = isPreview ? nil : (window?.screen).flatMap(DisplayIdentity.displayID)
         if window?.screen != nil { displayChecked = true }
         guard number != displayNumber else { return false }
@@ -184,6 +216,7 @@ final class DotSaverView: ScreenSaverView {
             store.debug("MetalRenderer init returned nil — black screen")
             return
         }
+        r.loadsMediaAsync = true        // a picture decodes off the thread every display draws on
         view.device = r.device
         view.delegate = r
         view.alphaValue = 0
@@ -259,8 +292,13 @@ final class DotSaverView: ScreenSaverView {
             FXPipelines.purge()
         }
         shownPreset = nil
+        shownSource = nil
         spanLayout = nil
         spanKey = nil
+        content = .style(nil)
+        framesSinceChange = 0
+        drawUntil = 0
+        wasBusy = false
         activeID = nil
         lastModified = nil
         displayNumber = nil
@@ -308,19 +346,35 @@ final class DotSaverView: ScreenSaverView {
             return
         }
         renderScale = CGFloat(lib.renderScale ?? 1)   // picked up next frame by syncDrawableSize
-        // Match Screensaver: the same wall-clock time base as a wallpaper that follows us.
-        renderer?.timeBase = lib.rendererTimeBase
         let moved = resolveDisplay()
         // The connected displays, from the process-wide cache (SaverScreens): every view on every
         // display reloads each second, and each used to ask CoreGraphics about every screen
         // several times over (~4·N² lookups a second, bunched on the shared main thread).
         let screens = SaverScreens.current()
         let connected = screens.connected
+        let key = isPreview ? nil : displayKey
+        // What this display's screensaver shows (Settings › Displays): a style, a colour, a
+        // picture or off; a span covering the screensaver decides it for its members.
+        let nextContent: DisplayContent = key.map { lib.screensaverContent(display: $0, connected: connected) } ?? .style(nil)
         // Music on this display: its own Off / Compact / Full Screen (Settings › Displays ›
         // Customise each display), else the shared setting. A spanned display has no overrides
         // (DisplaySetup.effective): the span's own rule — the foreground on one display — applies.
-        musicSettings = lib.musicSpec(display: isPreview ? nil : displayKey, connected: connected)
-        renderer?.musicLingerMinutes = musicSettings.linger
+        // Where the desk places music on one display, the others do what the placement says
+        // (Library.musicRole); placed nowhere (the default) every display is `.foreground`.
+        musicSettings = lib.musicSpec(display: key, connected: connected)
+        musicRole = key == nil ? .foreground(musicSettings, span: nil)
+            : lib.musicRole(display: key, displays: screens.displays)
+        musicOthers = lib.musicPlacement(connected: connected).others
+        musicKeySpec = lib.musicDisplayKey(displays: screens.displays)
+            .map { lib.musicSpec(display: $0, connected: connected) } ?? musicSettings
+        if case .foreground(let spec, _) = musicRole { musicSettings = spec }
+        let musicSpans: Bool
+        switch musicRole {
+        case .backdrop, .artwork: musicSpans = true
+        case .foreground(_, let sp): musicSpans = sp != nil && musicOthers == .backdrop
+        case .keepPlaying, .off: musicSpans = false
+        }
+        renderer?.musicLingerMinutes = (musicSpans || musicRole == .off ? musicKeySpec : musicSettings).linger
         signalFeed.poll()
         let now = Date()
         let live = signalFeed.state
@@ -329,21 +383,45 @@ final class DotSaverView: ScreenSaverView {
         // library.json and screens), on the wall clock so the parts agree.
         let span = resolveSpan(lib, displays: screens.displays)
         var target = Playback.effectivePreset(in: lib, now: now, display: displayKey, connected: connected, live: live)
+        var source = lib.source
+        let still = span == nil ? DisplayStill.play(nextContent, store: store) : nil
         if let span {
-            target = span.style.flatMap { id in lib.presets.first { $0.id == id } }
-                ?? Playback.effectivePreset(in: lib, now: now, display: nil, live: live)
-            renderer?.timeBase = .wallClock
+            target = SpanHosting.style(span, in: lib, fallback: Playback.effectivePreset(in: lib, now: now, display: nil, live: live))
+        } else if let still {
+            target = still.preset
+            source = still.source
         }
-        if renderer?.span != span?.slice { renderer?.span = span?.slice }
+        // Match Screensaver: the same wall-clock time base as a wallpaper that follows us. A span,
+        // or music's backdrop continuing across the desk, is always on the wall clock (one set,
+        // not two: a switch crossfades the style for a second).
+        let base: MetalRenderer.TimeBase = span != nil || musicSpans ? .wallClock : lib.rendererTimeBase
+        if let r = renderer, r.timeBase != base {
+            if r.hasDrawnFrame { drawUntil = max(drawUntil, CACurrentMediaTime() + 1.2) }   // its 1 s crossfade
+            r.timeBase = base
+        }
+        if renderer?.span != span?.slice { renderer?.span = span?.slice; framesSinceChange = 0 }
         let spanMoved = span?.layout != spanLayout
         spanLayout = span?.layout
-        let ownStyle = span == nil && lib.pinnedPreset(display: displayKey, connected: connected) != nil
+        let contentMoved = nextContent != content
+        content = nextContent
+        if nextContent == .off {
+            // Off: nothing drawn (macOS runs the screensaver on every display; black is our off).
+            if contentMoved { showOff() }
+            activeID = nil
+            shownPreset = nil
+            shownSource = nil
+            lastModified = mod
+            updateInterval()
+            updateMusic(animated: false)
+            return
+        }
+        let ownStyle = still != nil || (span == nil && lib.pinnedPreset(display: displayKey, connected: connected) != nil)
         let ruleID = ownStyle ? nil : lib.activeRule(live: live, now: now)?.rule.id
         let ruleMoved = ruleID != shownRuleID
         shownRuleID = ruleID
         // A different display (its own style, or back to the shared one) cuts; same style, nothing.
-        let changed = force || target.id != activeID || mod != lastModified || spanMoved
-        if force { store.debug("reload active=\(target.name) effects=\(target.effects.count) sourceKind=\(lib.source.kind.rawValue)") }
+        let changed = force || target.id != activeID || mod != lastModified || spanMoved || contentMoved
+        if force { store.debug("reload active=\(target.name) effects=\(target.effects.count) sourceKind=\(source.kind.rawValue)") }
         if changed {
             // Crossfade on rotation/schedule switches; hard cut on first load and edits.
             // (A When rule starting or ending is automatic too.)
@@ -359,42 +437,59 @@ final class DotSaverView: ScreenSaverView {
             }
             let fadeDuration = lib.rotation?.transitionSeconds ?? 1.5   // schedule-only flips get a default fade
             if fade, fadeDuration > 0 {
-                renderer?.transition(to: target, source: lib.source, duration: fadeDuration)
+                renderer?.transition(to: target, source: source, duration: fadeDuration)
+                drawUntil = max(drawUntil, CACurrentMediaTime() + fadeDuration + 0.1)
             } else {
-                renderer?.apply(target, source: lib.source)
+                renderer?.apply(target, source: source)
             }
             // the style's own rate (Auto: the limit), never above Power Saving's limit
             presetFPS = target.playFPS(limit: lib.frameRate ?? 120)
             stepFPS = FramePacing.steppedFPS(target)
             frameGrid.reset()
+            // A held display draws again only when what it shows changed (any library edit
+            // re-applies; the same colour or picture again keeps its frame up).
+            if force || target != shownPreset || source != shownSource || spanMoved || contentMoved { framesSinceChange = 0 }
             updateInterval()
             shownPreset = target
+            shownSource = source
             // A new style or a library edit (Show music, corner, backdrop, linger): re-present.
             updateMusic(animated: !force)
         }
     }
 
+    /// The screensaver turned off on this display: the Metal view fades out over this view's
+    /// black and nothing more is drawn; music shows nothing here either.
+    private func showOff() {
+        store.debug("[\(logID)] display \(displayKey ?? "-") off: black")
+        if let mv = metalView, mv.alphaValue > 0 {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = DotSaverView.fadeInSeconds
+                mv.animator().alphaValue = 0
+            }
+        }
+        fadedIn = false
+        renderer?.setMusicBackdrop(.none, animated: false)
+        renderer?.musicSpan = nil
+    }
+
     // MARK: Spanning (#5)
 
-    /// This display's span, if the connected setup has one that includes it and spans the
-    /// screensaver: the solved layout (SpanGeometry, from NSScreen + CGDisplayScreenSize — all the
-    /// sandbox can see, and all it needs), this display's slice and the group's style. A member
-    /// unplugged spans what's left; one display left plays per display.
-    private func resolveSpan(_ lib: Library, displays: [SpanDisplay]) -> (layout: SpanLayout, slice: SpanSlice, style: UUID?)? {
-        guard !isPreview, let key = displayKey, let setups = lib.displaySetups, !setups.isEmpty else { return nil }
-        let connected = displays.map(\.key)
-        guard let setup = lib.displaySetup(for: connected), let group = setup.span(containing: key),
-              group.screensaver, let layout = SpanGeometry.solve(group, displays: displays),
-              let slice = layout.slice(for: key) else {
+    /// This display's span, if the connected setup has a group covering the screensaver that has
+    /// it and can be drawn now (SpanHosting.saverSpan: re-keyed for members back under a new UUID,
+    /// solved on the connected displays from NSScreen + CGDisplayScreenSize — all the sandbox can
+    /// see, and all it needs). A member unplugged spans what's left; one display left plays per
+    /// display; a wallpaper-only group never spans the screensaver.
+    private func resolveSpan(_ lib: Library, displays: [SpanDisplay]) -> SpanHostPlan? {
+        guard !isPreview, let key = displayKey, let plan = SpanHosting.saverSpan(lib, key: key, displays: displays) else {
             if spanKey != nil { store.debug("[\(logID)] span off: per display") }
             spanKey = nil
             return nil
         }
-        if spanKey != group.id.uuidString {
-            spanKey = group.id.uuidString
-            store.debug("[\(logID)] spanning \(layout.members.count) displays: this one \(slice.rect), music on \(layout.musicKey ?? "-")")
+        if spanKey != plan.groupID.uuidString {
+            spanKey = plan.groupID.uuidString
+            store.debug("[\(logID)] spanning \(plan.layout.members.count) displays: this one \(plan.slice.rect), music on \(plan.layout.musicKey ?? "-")")
         }
-        return (layout, slice, group.style)
+        return plan
     }
 
     // MARK: Rotation
@@ -416,15 +511,80 @@ final class DotSaverView: ScreenSaverView {
     }
 
     /// What MusicPresentation says belongs on screen now: the overlay's mode, and the
-    /// renderer's Full Screen backdrop (which eases in and out on its own).
+    /// renderer's Full Screen backdrop (which eases in and out on its own) — as this display's
+    /// part in the desk's music placement says (musicRole):
+    ///   • foreground: as before (on a span, the foreground on one member); with the backdrop
+    ///     continuing onto the others, its own backdrop is the first part of that picture;
+    ///   • backdrop / artwork: no foreground; while music shows on the music display, its living
+    ///     art (in that display's layout) / the album art blurred, as this display's part;
+    ///   • off: black while music shows; keepPlaying: no music here.
     private func updateMusic(animated: Bool) {
-        guard let ov = musicOverlay?.overlay, let feed = musicFeed else { return }
-        var p = MusicPresentation.resolve(settings: musicSettings, music: feed.snapshot, preset: shownPreset)
-        // On a span the backdrop spans; the foreground shows on one display only.
-        if let l = spanLayout, let key = displayKey { p = SpanGeometry.presentation(p, member: key, layout: l) }
-        renderer?.setMusicBackdrop(p.backdrop, animated: animated)
-        ov.update(mode: p.overlay, music: feed.snapshot, settings: musicSettings, animated: animated)
+        guard let ov = musicOverlay?.overlay, let feed = musicFeed, let r = renderer else { return }
+        let snap = feed.snapshot
+        var p = MusicPresentation.resolve(settings: musicSettings, music: snap, preset: shownPreset)
+        var mspan: SpanSlice?
+        // Music shows on the music display now (its own settings: visible, the linger, not Off).
+        let shown = MusicPresentation.resolve(settings: musicKeySpec, music: snap, preset: nil)
+        let showing = shown.overlay != .hidden
+        if content == .off {
+            p = .none
+        } else {
+            switch musicRole {
+            case .foreground(_, let span):
+                // On a span the backdrop spans; the foreground shows on one display only.
+                if let l = spanLayout, let key = displayKey { p = SpanGeometry.presentation(p, member: key, layout: l) }
+                if let span, musicOthers == .backdrop { mspan = span.slice }
+            case .keepPlaying:
+                if shownPreset?.musicScene == nil { p = .none }   // (a legacy Now Playing style keeps its own)
+            case .off:
+                p = MusicPresentation(overlay: .hidden, backdrop: showing ? .black : .none)
+            case .backdrop(let ms):
+                var layout = MusicLayoutKind.album
+                if case .albumArt(let l) = shown.backdrop { layout = l }
+                p = MusicPresentation(overlay: .hidden, backdrop: showing ? .albumArt(layout) : .none)
+                mspan = ms.slice
+            case .artwork(let ms):
+                p = MusicPresentation(overlay: .hidden, backdrop: showing ? .artwork : .none)
+                var sl = ms.slice
+                sl.music = nil                       // the picture at full strength everywhere
+                mspan = sl
+            }
+        }
+        if r.musicSpan != mspan { r.musicSpan = mspan; framesSinceChange = 0 }
+        if r.musicBackdrop != p.backdrop { framesSinceChange = 0 }
+        r.setMusicBackdrop(p.backdrop, animated: animated)
+        ov.update(mode: p.overlay, music: snap, settings: musicSettings, animated: animated)
+        if framesSinceChange == 0 { updateInterval() }   // a held display draws again
     }
+
+    // MARK: Holding still frames
+
+    /// Nothing on this display moves: a colour or a picture (with no backdrop that moves behind
+    /// music), black behind music, or off. It draws until a frame of what's there now is up,
+    /// then holds it — no frames, the host's timer at one tick a second for the polls.
+    private var holdsFrame: Bool {
+        if content == .off { return true }
+        guard let r = renderer else { return false }
+        switch r.musicBackdrop {
+        case .black: return true
+        case .none, .veil: return shownPreset.map(DisplayStill.isStill) ?? false
+        case .albumArt, .artwork: return false
+        }
+    }
+
+    /// Whether this tick draws: always, unless the display holds and has its frame up (a
+    /// crossfade or a backdrop ease plays out first, and its end is drawn).
+    private func shouldDraw(_ now: CFTimeInterval, _ r: MetalRenderer) -> Bool {
+        if content == .off { return false }
+        let busy = now < drawUntil || r.musicBackdropEasing(at: now)
+        defer { wasBusy = busy }
+        if wasBusy && !busy { framesSinceChange = 0 }     // the end state, exactly
+        guard holdsFrame else { return true }
+        return busy || framesSinceChange == 0
+    }
+
+    /// Holding its frame now (tools/perf; the interval).
+    private var holding: Bool { holdsFrame && (content == .off || framesSinceChange > 0) && !wasBusy }
 
     // MARK: Frame pacing (preview + power aware)
 
@@ -477,6 +637,8 @@ final class DotSaverView: ScreenSaverView {
     /// follows the live wallpaper's rule (FramePacing.rate): 24 on 120 Hz, 30 on 60 Hz, and under
     /// a budget below its step rate a whole fraction of it that divides the refresh (12).
     private func effectiveInterval() -> TimeInterval {
+        // A held frame: one tick a second (the library / music / power polls), never a draw.
+        if holding { return 1 }
 #if DOTSTUDIO_PERF
         if Self.legacyPacing {                       // tools/perf A/B: the 1.7.1 rule
             var fps = Double(max(presetFPS, 1))
@@ -516,6 +678,12 @@ final class DotSaverView: ScreenSaverView {
     var perfTicks: [(at: Double, drawn: Bool, t: Double, call: Double)] = []
     var perfSkipped: Int { renderer?.skippedFrames ?? 0 }
     var perfRenderer: MetalRenderer? { renderer }
+    /// tools/perf: the display this view plays on (several views on one real screen).
+    var perfDisplayKey: String?
+    var perfHolding: Bool { holding }
+    var perfContent: DisplayContent { content }
+    var perfMusicRole: MusicRole { musicRole }
+    var perfMetalAlpha: CGFloat { metalView?.alphaValue ?? -1 }
 #endif
 
     /// DEV/perf only: DOTSTUDIO_SAVER_FORCE=battery|lowpower|ac pins the power state, to
@@ -608,17 +776,23 @@ final class DotSaverView: ScreenSaverView {
             // in-flight slot free is skipped (the last stays up) rather than waited for, and its
             // time is its place on the frame grid, not when this tick happened to run.
             if let layer = metalLayer, let r = renderer {
-                let drawn: Bool
+                var drawn = false
 #if DOTSTUDIO_PERF
                 let legacy = Self.legacyPacing
 #else
                 let legacy = false
 #endif
-                if legacy {
+                if !shouldDraw(lastFrameAt, r) {
+                    // held (a colour, a picture, black) or off: no frame
+                } else if legacy {
                     drawn = r.draw(to: layer)
                 } else {
                     let at = frameGrid.time(now: lastFrameAt, interval: animationTimeInterval)
                     drawn = r.draw(to: layer, presentAt: at, waits: false)
+                }
+                if drawn {
+                    framesSinceChange += 1
+                    if framesSinceChange == 1, holdsFrame { updateInterval() }   // held: down to 1 tick a second
                 }
                 noteFrame(drawn: drawn, renderer: r)
             } else {
@@ -685,7 +859,7 @@ final class DotSaverView: ScreenSaverView {
     /// The Metal view starts hidden over this view's black and fades in once the renderer has
     /// drawn a frame: never a flash of an empty drawable, and no hitch while pipelines build.
     private func fadeInIfDrawn() {
-        guard !fadedIn, let mv = metalView, renderer?.hasDrawnFrame == true else { return }
+        guard !fadedIn, content != .off, framesSinceChange > 0, let mv = metalView, renderer?.hasDrawnFrame == true else { return }
         fadedIn = true
         store.debug("[\(logID)] first frame drawn — fading in")
         NSAnimationContext.runAnimationGroup { ctx in
@@ -728,6 +902,7 @@ final class DotSaverView: ScreenSaverView {
         if mv.drawableSize != target || (metalLayer.map { $0.drawableSize != target } ?? false) {
             mv.drawableSize = target
             metalLayer?.drawableSize = target
+            if framesSinceChange > 0 { framesSinceChange = 0; updateInterval() }   // a held frame redraws at the new size
             if let layer = mv.layer as? CAMetalLayer {
                 // Keep the dot aesthetic crisp when upscaling the user's reduced Quality. A power
                 // cap upscales by a whole factor (Low Power's 2×) with nearest too; a fractional
@@ -784,7 +959,15 @@ enum SaverScreens {
     /// Snapshots built (tools: the cache holds across reloads).
     private(set) static var builds = 0
 
+#if DOTSTUDIO_PERF
+    /// tools/perf: a made-up desk (several displays on one real screen).
+    static var perfOverride: Snapshot?
+#endif
+
     static func current() -> Snapshot {
+#if DOTSTUDIO_PERF
+        if let o = perfOverride { return o }
+#endif
         if observer == nil {
             observer = NotificationCenter.default.addObserver(
                 forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: nil) { _ in
@@ -804,6 +987,10 @@ enum SaverScreens {
     /// A connected display's key (DisplayIdentity.key).
     static func key(_ id: CGDirectDisplayID) -> String? {
         current().keys[id] ?? DisplayIdentity.uuid(id)
+    }
+
+    static func snapshot(keys: [CGDirectDisplayID: String], displays: [SpanDisplay]) -> Snapshot {
+        Snapshot(keys: keys, connected: displays.map(\.key), displays: displays)
     }
 
     static func invalidate() { cached = nil }

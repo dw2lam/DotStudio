@@ -135,6 +135,15 @@ final class WallpaperController: ObservableObject {
     /// The wallpaper plays on this display (Settings › Displays can turn it off on one).
     private func wallpaperOn(_ key: String?) -> Bool { displayOverrides(key).wallpaperOn ?? true }
 
+    /// A display whose wallpaper is a solid colour or a still picture (Settings › Displays,
+    /// Library.wallpaperContent): the style and source it draws (DisplayStill — one frame, then
+    /// held: WallpaperPacing `.still`); nil = a style (the usual pick), or a span covers it.
+    private func displayStill(_ key: String?) -> (preset: Preset, source: SourceSpec)? {
+        guard let key, spanPlans[key] == nil, let model, model.library.displaySetups?.isEmpty == false else { return nil }
+        let c = model.library.wallpaperContent(display: key, connected: DisplayIdentity.connectedKeys())
+        return DisplayStill.play(c, store: model.store)
+    }
+
     /// This display's render quality: its own, else Live Wallpaper › Quality.
     private func quality(_ key: String?) -> WallpaperSettings.Quality {
         displayOverrides(key).quality.flatMap(WallpaperSettings.Quality.init) ?? settings.quality
@@ -176,6 +185,8 @@ final class WallpaperController: ObservableObject {
     /// and for a display without a host yet (the render loop's fallback).
     private var presentations: [CGDirectDisplayID: MusicPresentation] = [:]
     private var fallbackBackdrop = MusicBackdrop.none
+    /// Each display's part of music's backdrop picture last handed to the render thread.
+    private var appliedMusicSpans: [CGDirectDisplayID: SpanSlice] = [:]
     /// Re-evaluates the followed lineup at rotation slot boundaries (and each minute for the
     /// night schedule) while matching the screensaver.
     private var slotTimer: Timer?
@@ -198,7 +209,11 @@ final class WallpaperController: ObservableObject {
         var fallback: Preset
         var styles: [CGDirectDisplayID: Preset]
         var source: SourceSpec
+        /// Displays with a source of their own (a colour, a picture: displayStill).
+        var sources: [CGDirectDisplayID: SourceSpec] = [:]
         var location: (lat: Double, lon: Double)?
+
+        func source(_ id: CGDirectDisplayID) -> SourceSpec { sources[id] ?? source }
     }
     private var applied: Applied?
     /// Each display's pacing profile (its style's, continuous behind the Album Art backdrop).
@@ -747,14 +762,22 @@ final class WallpaperController: ObservableObject {
         let location = model.locationTuple
         let now = Date()
         var styles: [CGDirectDisplayID: Preset] = [:]
-        for h in hosts.values { styles[h.displayID] = preset(for: h, now: now) ?? fallback }
+        var sources: [CGDirectDisplayID: SourceSpec] = [:]
+        for h in hosts.values {
+            if let still = displayStill(h.key) {
+                styles[h.displayID] = still.preset
+                sources[h.displayID] = still.source
+            } else {
+                styles[h.displayID] = preset(for: h, now: now) ?? fallback
+            }
+        }
         // The location matters too (live sky, Universe marker): it is refreshed about daily.
-        if let a = applied, a.fallback == fallback, a.styles == styles, a.source == source,
+        if let a = applied, a.fallback == fallback, a.styles == styles, a.source == source, a.sources == sources,
            a.location?.lat == location?.lat, a.location?.lon == location?.lon { return }
         var fades: [CGDirectDisplayID: Double] = [:]
         var changes: [String] = []
-        for (id, p) in styles where applied?.styles[id]?.id != p.id {
-            let next = pacingProfile(p, source: source, backdrop: presentations[id]?.backdrop ?? .none)
+        for (id, p) in styles where applied?.styles[id]?.id != p.id || applied?.sources[id] != sources[id] {
+            let next = pacingProfile(p, source: sources[id] ?? source, backdrop: presentations[id]?.backdrop ?? .none)
             var seconds = 0.0
             if fade, applied?.styles[id] != nil, profiles[id] == .motion, next == .motion, stillReason == nil {
                 seconds = model.library.rotation?.transitionSeconds ?? 1.5
@@ -762,8 +785,8 @@ final class WallpaperController: ObservableObject {
             }
             changes.append("\(id)=\(p.name) profile=\(next)\(seconds > 0 ? " fade=\(seconds)" : "")")
         }
-        renderLoop?.setStyles(styles, fallback: fallback, source: source, location: location, fades: fades)
-        applied = Applied(fallback: fallback, styles: styles, source: source, location: location)
+        renderLoop?.setStyles(styles, fallback: fallback, source: source, sources: sources, location: location, fades: fades)
+        applied = Applied(fallback: fallback, styles: styles, source: source, sources: sources, location: location)
         updateProfiles()
         if !changes.isEmpty { log("style " + changes.sorted().joined(separator: ", ")) }
         syncLockPicture("style", after: 2)    // edits come in bursts: the last one wins
@@ -776,7 +799,7 @@ final class WallpaperController: ObservableObject {
         guard let a = applied else { profiles.removeAll(); return }
         var next: [CGDirectDisplayID: WallpaperPacing.Profile] = [:]
         for id in hosts.keys {
-            next[id] = pacingProfile(a.styles[id] ?? a.fallback, source: a.source,
+            next[id] = pacingProfile(a.styles[id] ?? a.fallback, source: a.source(id),
                                      backdrop: presentations[id]?.backdrop ?? .none)
         }
         profiles = next
@@ -823,8 +846,11 @@ final class WallpaperController: ObservableObject {
     /// The display-link pacing for a style — continuous while the Album Art backdrop (living
     /// art) is up behind Full Screen music, whatever the style itself needs.
     private func pacingProfile(_ preset: Preset, source: SourceSpec, backdrop: MusicBackdrop) -> WallpaperPacing.Profile {
-        if case .albumArt = backdrop { return .motion }
-        return WallpaperPacing.profile(for: preset, source: source)
+        switch backdrop {
+        case .albumArt, .artwork: return .motion          // living art / the drifting artwork
+        case .black: return .still                         // black behind music: one frame, held
+        case .none, .veil: return WallpaperPacing.profile(for: preset, source: source)
+        }
     }
 
     /// Follow the feed only while it matters and someone can see the desktop: covered, asleep
@@ -853,7 +879,7 @@ final class WallpaperController: ObservableObject {
         musicVisible = visible
         // A new cover — or music starting, or the paused linger running out — shows even
         // while the background holds a frame (that forced frame is drawn settled).
-        let artBehind = presentations.values.contains { if case .albumArt = $0.backdrop { return true }; return false }
+        let artBehind = presentations.values.contains { $0.backdrop.artPreset != nil }
         if changed || flipped, shownPresets.contains(where: \.isMusicScene) || artBehind { reevaluate(forceDraw: true) }
         updateMusicOverlays(animated: true)
     }
@@ -874,14 +900,51 @@ final class WallpaperController: ObservableObject {
         let now = Date()
         var next: [CGDirectDisplayID: MusicPresentation] = [:]
         var specs: [CGDirectDisplayID: MusicSpec] = [:]
+        // Where the desk places music (MusicPlacement, Library.musicRole): on one display, the
+        // others continue its backdrop / the album art as their part of one picture, go black,
+        // or keep playing. "Also on the live wallpaper" (and a display's own music override)
+        // still decide whether music shows on the wallpaper at all: the music display's spec.
+        let displays = spanInput?.displays ?? SpanDisplay.current()
+        let others = lib.musicPlacement(connected: displays.map(\.key)).others
+        let shown = lib.musicDisplayKey(displays: displays)
+            .map { resolve(nil, musicSpec(ms, display: $0)) } ?? .none
+        let showing = shown.overlay != .hidden
+        var musicSpans: [CGDirectDisplayID: SpanSlice] = [:]
         for h in hosts.values {
             let spec = musicSpec(ms, display: h.key)
             specs[h.displayID] = spec
+            let style = applied?.styles[h.displayID] ?? preset(for: h, now: now)
             // On a span the backdrop spans (the renderer fades it out from the music display) and
             // the foreground sits on one member: Full Screen's on the music display, Compact's
             // where its position falls across the span (SpanGeometry.presentation).
-            next[h.displayID] = SpanHosting.presentation(
-                resolve(applied?.styles[h.displayID] ?? preset(for: h, now: now), spec), key: h.key, plans: spanPlans)
+            var p = SpanHosting.presentation(resolve(style, spec), key: h.key, plans: spanPlans)
+            let role = h.key.map { lib.musicRole(display: $0, displays: displays, surface: .wallpaper) }
+                ?? .foreground(spec, span: nil)
+            switch role {
+            case .foreground(_, let span):
+                if let span, others == .backdrop { musicSpans[h.displayID] = span.slice }
+            case .keepPlaying:
+                if style?.musicScene == nil { p = .none }     // (a legacy Now Playing style keeps its own)
+            case .off:
+                p = MusicPresentation(overlay: .hidden, backdrop: showing ? .black : .none)
+            case .backdrop(let m):
+                var layout = MusicLayoutKind.album
+                if case .albumArt(let l) = shown.backdrop { layout = l }
+                p = MusicPresentation(overlay: .hidden, backdrop: showing ? .albumArt(layout) : .none)
+                musicSpans[h.displayID] = m.slice
+            case .artwork(let m):
+                p = MusicPresentation(overlay: .hidden, backdrop: showing ? .artwork : .none)
+                var sl = m.slice
+                sl.music = nil                              // the picture at full strength everywhere
+                musicSpans[h.displayID] = sl
+            }
+            next[h.displayID] = p
+        }
+        if musicSpans != appliedMusicSpans {
+            appliedMusicSpans = musicSpans
+            renderLoop?.setMusicSpans(musicSpans)
+            log("music spans " + musicSpans.map { "\($0.key)=\($0.value.rect)" }.sorted().joined(separator: " "))
+            if applied != nil { reevaluate(forceDraw: true) }
         }
         let fallback = resolve(applied?.fallback ?? currentPreset, ms).backdrop
         let backdrops = next.mapValues(\.backdrop)
@@ -1144,10 +1207,15 @@ final class WallpaperController: ObservableObject {
         let live = SignalService.shared.live
         // A spanned display's still is its part of the span (the same cut as its wallpaper).
         let plans = spanPlans
+        // A colour or a picture (Settings › Displays) is its own still.
+        let displayStills: [String: (preset: Preset, source: SourceSpec)] = Dictionary(
+            stillKeys.compactMap { k in self.displayStill(k).map { (k, $0) } }, uniquingKeysWith: { a, _ in a })
         let styleOf: (String) -> Preset = { key in
+            if let st = displayStills[key] { return st.preset }
             if let p = plans[key] { return SpanHosting.style(p, in: library, fallback: preset) }
             return WallpaperPick.preset(display: key, settingsNow, library, live: live) ?? preset
         }
+        let sourceOf: (String) -> SourceSpec = { displayStills[$0]?.source ?? library.source }
         scheduleLockTimer(stillKeys.map(styleOf) + [preset])
         // The still on file is reused when the display's style, source, span cut and location are
         // unchanged (Space switches, unlocking, a setting that doesn't change the picture); the
@@ -1161,7 +1229,7 @@ final class WallpaperController: ObservableObject {
         for key in stillKeys {
             guard let screen = byKey[key], let px = pixelScreens[key] else { continue }
             let style = styleOf(key)
-            let src = StillSource(preset: style, source: library.source, span: plans[key]?.slice,
+            let src = StillSource(preset: style, source: sourceOf(key), span: plans[key]?.slice,
                                   lat: library.locationLat, lon: library.locationLon)
             let (r, n) = recorded(key)
             if !fresh, let last = lastStills[key], last.from == src, let url = URL(string: last.picture.url),
@@ -1195,9 +1263,12 @@ final class WallpaperController: ObservableObject {
         let screensToRender = toRender
         lockQueue.async { [weak self] in
             let prepared = autoreleasepool {
-                pic.prepare(screens: screensToRender, style: { (styles[$0.key]?.id.uuidString ?? "") + (plans[$0.key].map { "/span \($0.slice.rect)" } ?? "") },
+                pic.prepare(screens: screensToRender, style: { (styles[$0.key]?.id.uuidString ?? "") + (plans[$0.key].map { "/span \($0.slice.rect)" } ?? "")
+                                + (displayStills[$0.key].map { "/source \(String(describing: $0.source))" } ?? "") },
                             slot: { slots[$0.key] ?? pic.slots(for: $0.key)[0] }) { screen in
-                    Exporter.renderImage(preset: styles[screen.key] ?? preset, library: library, store: store,
+                    var lib = library
+                    lib.source = sourceOf(screen.key)
+                    return Exporter.renderImage(preset: styles[screen.key] ?? preset, library: lib, store: store,
                                          width: screen.pixelWidth, height: screen.pixelHeight, time: time,
                                          span: plans[screen.key]?.slice)
                 }

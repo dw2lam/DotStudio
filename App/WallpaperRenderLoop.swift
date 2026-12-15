@@ -127,6 +127,8 @@ final class WallpaperRenderLoop {
             musicBackdrop = .none
             musicBackdrops = [:]
             spans = [:]
+            sources = [:]
+            musicSpans = [:]
         }
     }
 
@@ -168,7 +170,7 @@ final class WallpaperRenderLoop {
     func setTimeBase(_ base: MetalRenderer.TimeBase) {
         thread.async { [self] in
             timeBase = base
-            for s in surfaces.values { s.renderer.timeBase = s.span != nil ? .wallClock : base }
+            for s in surfaces.values { s.renderer.timeBase = s.span != nil || s.renderer.musicSpan != nil ? .wallClock : base }
         }
     }
 
@@ -183,20 +185,36 @@ final class WallpaperRenderLoop {
         }
     }
 
+    /// Music placement (Settings › Displays): the part of music's backdrop picture each listed
+    /// display draws (MetalRenderer.musicSpan — the Album Art / artwork chain only; its own style
+    /// keeps its own picture). A listed display runs on the wall clock, so every part of the
+    /// picture is the same instant.
+    func setMusicSpans(_ slices: [CGDirectDisplayID: SpanSlice]) {
+        thread.async { [self] in
+            musicSpans = slices
+            for s in surfaces.values { applySpan(s) }
+        }
+    }
+
     /// The style each display draws (value types: copied across, nothing shared): `styles`
     /// for the displays listed, `fallback` for the rest (and for displays added later until
     /// the next call). Only displays whose style, source or location changed are touched.
+    /// - sources: a display's own source (Settings › Displays' colour or picture, DisplayStill);
+    ///   every other display draws `source` (the library's).
     /// - fades: crossfade seconds per display (only meaningful while its frames run
     ///   continuously); missing or 0 = cut.
     func setStyles(_ styles: [CGDirectDisplayID: Preset], fallback: Preset, source: SourceSpec,
+                   sources: [CGDirectDisplayID: SourceSpec] = [:],
                    location: (lat: Double, lon: Double)?, fades: [CGDirectDisplayID: Double] = [:]) {
         thread.async { [self] in
             style = (fallback, source)
             self.styles = styles
+            self.sources = sources
             self.location = location
             boosted {
                 for s in surfaces.values {
                     let preset = styles[s.id] ?? fallback
+                    let source = sources[s.id] ?? source
                     let moved = s.location?.lat != location?.lat || s.location?.lon != location?.lon
                     guard s.preset != preset || s.source != source || moved else { continue }
                     s.renderer.location = location
@@ -274,6 +292,10 @@ final class WallpaperRenderLoop {
     /// The fallback style (displays without one of their own) and the per-display ones.
     private var style: (Preset, SourceSpec)?
     private var styles: [CGDirectDisplayID: Preset] = [:]
+    /// Displays with a source of their own (a colour, a picture).
+    private var sources: [CGDirectDisplayID: SourceSpec] = [:]
+    /// Each display's part of music's backdrop picture (setMusicSpans).
+    private var musicSpans: [CGDirectDisplayID: SpanSlice] = [:]
     private var location: (lat: Double, lon: Double)?
     private var music: (snapshot: MusicSnapshot, linger: Double)?
     private var musicBackdrop: MusicBackdrop = .none
@@ -317,7 +339,7 @@ final class WallpaperRenderLoop {
                 r.setMusic(music.snapshot)
             }
             r.setMusicBackdrop(musicBackdrops[id] ?? musicBackdrop, animated: false)   // a new display starts where the rest are
-            if let (fallback, source) = style { r.apply(styles[id] ?? fallback, source: source) }
+            if let (fallback, source) = style { r.apply(styles[id] ?? fallback, source: sources[id] ?? source) }
             return r
         }
         guard let r = made else {
@@ -337,7 +359,7 @@ final class WallpaperRenderLoop {
         s.backdrop = musicBackdrops[id] ?? musicBackdrop
         if let (fallback, source) = style {
             s.preset = styles[id] ?? fallback
-            s.source = source
+            s.source = sources[id] ?? source
             s.location = location
         }
         surfaces[id] = s
@@ -345,7 +367,8 @@ final class WallpaperRenderLoop {
         setDrawableSize(s, config.drawableSize)
     }
 
-    /// A surface's span part and the time base that goes with it.
+    /// A surface's span part (and its part of music's backdrop picture) and the time base that
+    /// goes with them.
     private func applySpan(_ s: Surface) {
         let next = spans[s.id]
         if s.span != next {
@@ -353,7 +376,12 @@ final class WallpaperRenderLoop {
             s.renderer.span = next
             if debug { log("display \(s.id) span " + (next.map { "\($0.rect)" } ?? "off")) }
         }
-        let base: MetalRenderer.TimeBase = next != nil ? .wallClock : timeBase
+        let music = musicSpans[s.id]
+        if s.renderer.musicSpan != music {
+            s.renderer.musicSpan = music
+            if debug { log("display \(s.id) music span " + (music.map { "\($0.rect)" } ?? "off")) }
+        }
+        let base: MetalRenderer.TimeBase = next != nil || music != nil ? .wallClock : timeBase
         if s.renderer.timeBase != base { s.renderer.timeBase = base }
     }
 
