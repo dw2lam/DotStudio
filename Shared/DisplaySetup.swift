@@ -11,7 +11,7 @@
 //      matched again by name (one-to-one, unambiguous).
 //
 //    • Library.displaySetups — each COMBINATION of displays used together (a desk). A setup
-//      keeps only what's about the combination: `mode` (Same on all / Each its own), its span
+//      keeps only what's about the combination: its span
 //      groups (one picture across some of its displays, each member placed where it sits on the
 //      desk; each group spans the screensaver, the wallpaper or both — SpanGroup.covers), and
 //      where music shows (MusicPlacement, Shared/MusicPlacement.swift). Plugging into a set seen
@@ -34,10 +34,10 @@
 //      1. A span group covering that surface and containing the display → the group's style
 //         (`.style(group.style)`, nil = the default). A group covers both, the screensaver only or
 //         the wallpaper only.
-//      2. Else the display's own content, where own settings apply on this desk:
-//         `DisplaySetup.ownSettingsApply` = mode == .custom (Each its own) OR any span group plays.
-//         So "two displays span, the third is off / an image / a colour / its own style" needs
-//         no second switch, and a member of a wallpaper-only span keeps its own screensaver.
+//      2. Else the display's own content. Since 1.8 a display's own settings ALWAYS apply when
+//         it has some (`DisplaySetup.ownSettingsApply` is true for every setup this build has
+//         settled; see "The 1.8 rule" below). A display with none plays the default ("Same as
+//         others"). A member of a wallpaper-only span keeps its own screensaver.
 //      3. Else the default (`.style(nil)`).
 //      No setup for the connected set yet: the screensaver's old pin (Library.displayStyles),
 //      the wallpaper's default (its pins in wallpaper.json decide, as before).
@@ -45,11 +45,30 @@
 //      DisplaySetups.editDisplay(&lib, wallpaperPins:, connected:, key:, takeEffect:) { $0.screensaver = .color("#000000") }
 //      DisplaySetups.edit(&lib, …) { setup in setup.setSpanning(true, order:) / setup.mode = .custom /
 //        setup.span(keys, covers: .wallpaper) / setup.spans[i].covers = … / setup.music = MusicPlacement(…) }
-//      DisplaySetup.setPlay(.same | .each | .picture) — the three-way question: picture spans and
-//        KEEPS mode (the same / each choice underneath, back when the picture ends); same / each
-//        keep the groups for later (spansOff) and set mode. setSpanning(_:order:) = spans only.
+//      DisplaySetups.setPlay(&lib, &setup, .same | .each | .picture) — dotstudio-mcp's
+//        displays.mode (Settings › Displays no longer asks it): picture spans (the groups kept
+//        from last time, else every display); same ends the spans (kept in spansOff) and puts
+//        the desk's displays' own settings ASIDE (KnownDisplay.putAside: kept, not applied) so
+//        every display plays the same; each ends the spans and brings put-aside settings back.
+//        DisplaySetup.setPlay is the setup-only half (spans + `mode`). setSpanning = spans only.
 //      DisplaySetups.takeOwn — a card pin or an assistant's display.<key>.<field>: stored on the
-//        display, the desk plays Each its own; a display STAYS in its span (no longer unspanned).
+//        display (mode = .custom, for older builds); a display STAYS in its span.
+//
+//  The 1.8 rule — own settings always apply (Settings › Displays dropped "How they play"):
+//    • `DisplaySetup.mode` is kept (written, read by 1.7.x and by displays.mode) but no longer
+//      decides anything for a SETTLED setup (`settled`, written by this build).
+//    • 1.7.x applied own settings only in mode .custom or beside a span: a setup playing Same on
+//      all kept its displays' own settings DORMANT. So that what plays doesn't change on
+//      upgrade, each setup is settled ONCE (Library.settleSetups, at every sync, before anything
+//      else): an unsettled setup in mode .same with no span puts its displays' own settings
+//      aside (KnownDisplay.putAside) — unless the display's settings are already in effect on
+//      another desk (custom, spanned or settled there): settings belong to the display, and
+//      there they're in use, so they now apply on this desk too. Then it's marked settled.
+//      Until then (the saver reading a library the app hasn't synced) an unsettled setup keeps
+//      1.7.x's rule, so nothing flips back and forth. An older build that rewrites the library
+//      drops `settled`: the next sync settles that setup again (the same rule — safe to repeat).
+//    • Put-aside settings are never shown (they change nothing); displays.mode custom brings
+//      them back.
 //
 //  Compatibility (1.7.1 reads what this build writes):
 //    • DisplayOverrides writes screensaverStyle / wallpaperStyle / wallpaperOn = false for a
@@ -58,7 +77,8 @@
 //    • SpanGroup writes `covers` and 1.7.1's `screensaver` Bool (covers != .wallpaper): 1.7.1
 //      spans a screensaver-only group on the wallpaper too (it can't say screensaver-only).
 //    • 1.7.1 applies own settings only in mode .custom and never to a span member; this build
-//      also applies them beside a span (rule 2). setPlay(.picture) no longer forces mode .same.
+//      applies them always (rule 2). A setting made here sets mode .custom (takeOwn), so 1.7.x
+//      plays it too. setPlay(.picture) no longer forces mode .same.
 //    • DisplaySetup.music is new (1.7.1 shows music on every display).
 //    • The pins (Library.displayStyles, WallpaperSettings.displayStyles) mirror what plays as a
 //      style: a surface a span covers, a colour, an image or off has no pin.
@@ -84,8 +104,13 @@ struct DisplaySetup: Codable, Equatable, Identifiable {
     var displays: [String]
     /// The displays' names when last seen (key → name), for menus while unplugged.
     var names: [String: String] = [:]
-    /// Same on all, or each display its own settings (while no span plays; see `play`).
+    /// 1.7.x's Same on all / Each its own. Since 1.8 it decides nothing for a settled setup (own
+    /// settings always apply); kept for older builds and dotstudio-mcp's displays.mode.
     var mode: Mode = .same
+    /// This build's rule has been applied (see "The 1.8 rule" above): own settings apply whatever
+    /// `mode` says. Made by this build = true; read from a file without it = false until the
+    /// next sync settles it (Library.settleSetups).
+    var settled = true
     /// LEGACY: per-display overrides as older builds kept them, per setup. Read only to move them
     /// into the per-display store (Library.adoptSetupOverrides); empty after that.
     var custom: [String: DisplayOverrides] = [:]
@@ -125,10 +150,10 @@ struct DisplaySetup: Codable, Equatable, Identifiable {
     /// same / each choice is kept underneath it — `mode`), else Same on all / Each its own.
     var play: Play { !spans.isEmpty ? .picture : mode == .custom ? .each : .same }
 
-    /// The displays' own settings apply on this desk (to the surfaces no span covers): while it
-    /// plays Each its own, or while any span group plays (so "two displays span, the third shows
-    /// a picture / is off / plays its own style" needs no second switch).
-    var ownSettingsApply: Bool { mode == .custom || !spans.isEmpty }
+    /// The displays' own settings apply on this desk (to the surfaces no span covers). Always,
+    /// for a settled setup (1.8). An unsettled one (an older build's, not synced yet) keeps 1.7.x's
+    /// rule — Each its own, or while any span group plays — until Library.settleSetups.
+    var ownSettingsApply: Bool { settled || mode == .custom || !spans.isEmpty }
 
     init(id: UUID = UUID(), name: String? = nil, displays: [String], names: [String: String] = [:], mode: Mode = .same,
          spans: [SpanGroup] = [], seen: Double? = nil) {
@@ -141,7 +166,7 @@ struct DisplaySetup: Codable, Equatable, Identifiable {
         self.seen = seen
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, displays, names, mode, custom, spans, spansOff, seen, music }
+    private enum CodingKeys: String, CodingKey { case id, name, displays, names, mode, settled, custom, spans, spansOff, seen, music }
 
     // Lenient: a missing field is its default; a group that won't decode never costs the setup.
     init(from decoder: Decoder) throws {
@@ -151,6 +176,7 @@ struct DisplaySetup: Codable, Equatable, Identifiable {
         displays = try c.decode([String].self, forKey: .displays)
         names = (try? c.decodeIfPresent([String: String].self, forKey: .names)) ?? [:]
         mode = (try? c.decodeIfPresent(Mode.self, forKey: .mode)) ?? .same
+        settled = (try? c.decodeIfPresent(Bool.self, forKey: .settled)) ?? false
         custom = (try? c.decodeIfPresent([String: DisplayOverrides].self, forKey: .custom)) ?? [:]
         spans = (try? c.decodeIfPresent([SpanGroup].self, forKey: .spans)) ?? []
         spansOff = (try? c.decodeIfPresent([SpanGroup].self, forKey: .spansOff)) ?? nil
@@ -165,6 +191,7 @@ struct DisplaySetup: Codable, Equatable, Identifiable {
         try c.encode(displays, forKey: .displays)
         try c.encode(names, forKey: .names)
         try c.encode(mode, forKey: .mode)
+        if settled { try c.encode(true, forKey: .settled) }
         if !custom.isEmpty { try c.encode(custom, forKey: .custom) }
         try c.encode(spans, forKey: .spans)
         if let off = spansOff, !off.isEmpty { try c.encode(off, forKey: .spansOff) }
@@ -487,6 +514,10 @@ struct KnownDisplay: Codable, Equatable, Identifiable {
     var builtIn: Bool?
     /// Its own settings; empty = it plays the default everywhere.
     var own = DisplayOverrides()
+    /// Own settings put aside (kept, not applied): 1.7.x's dormant settings on a desk that played
+    /// Same on all (Library.settleSetups), or displays.mode same. displays.mode custom brings
+    /// them back (Library.bringBack). nil = none. Older builds ignore it.
+    var putAside: DisplayOverrides?
     /// When it was last seen connected (seconds since 1970).
     var seen: Double?
 
@@ -501,7 +532,7 @@ struct KnownDisplay: Codable, Equatable, Identifiable {
         self.seen = seen
     }
 
-    private enum CodingKeys: String, CodingKey { case key, name, builtIn, own, seen }
+    private enum CodingKeys: String, CodingKey { case key, name, builtIn, own, putAside, seen }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -509,6 +540,7 @@ struct KnownDisplay: Codable, Equatable, Identifiable {
         name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? nil
         builtIn = (try? c.decodeIfPresent(Bool.self, forKey: .builtIn)) ?? nil
         own = (try? c.decodeIfPresent(DisplayOverrides.self, forKey: .own)) ?? DisplayOverrides()
+        putAside = ((try? c.decodeIfPresent(DisplayOverrides.self, forKey: .putAside)) ?? nil).flatMap { $0.isEmpty ? nil : $0 }
         seen = (try? c.decodeIfPresent(Double.self, forKey: .seen)) ?? nil
     }
 
@@ -518,6 +550,7 @@ struct KnownDisplay: Codable, Equatable, Identifiable {
         try c.encodeIfPresent(name, forKey: .name)
         if let builtIn { try c.encode(builtIn, forKey: .builtIn) }
         if !own.isEmpty { try c.encode(own, forKey: .own) }
+        if let putAside, !putAside.isEmpty { try c.encode(putAside, forKey: .putAside) }
         try c.encodeIfPresent(seen, forKey: .seen)
     }
 }
@@ -767,6 +800,71 @@ extension Library {
         displaySetups = setups
         knownDisplays = list.isEmpty ? nil : list
         return true
+    }
+
+    /// The 1.8 rule, once per setup (see the file comment): every unsettled setup is settled; one
+    /// that played Same on all (mode .same, no span) first puts its displays' dormant own settings
+    /// aside — except a display whose settings are in effect on another desk (settled, custom or
+    /// spanned there), which keeps them (they now apply here too). Pure; run at every sync,
+    /// before anything else. Returns whether anything changed.
+    @discardableResult
+    mutating func settleSetups() -> Bool {
+        guard var setups = displaySetups, setups.contains(where: { !$0.settled }) else { return false }
+        let inEffect = Set(setups.filter { $0.ownSettingsApply }.flatMap(\.displays))
+        var aside: [String] = []
+        for i in setups.indices where !setups[i].settled {
+            if setups[i].mode == .same && setups[i].spans.isEmpty {
+                aside += setups[i].displays.filter { !inEffect.contains($0) && !ownSettings($0).isEmpty }
+            }
+            setups[i].settled = true
+        }
+        displaySetups = setups
+        putAside(aside)
+        return true
+    }
+
+    /// Put these displays' own settings aside (kept on the display, not applied: they play the
+    /// default). Settings already put aside are kept under the newer ones.
+    mutating func putAside(_ keys: [String]) {
+        guard var list = knownDisplays else { return }
+        for i in list.indices where keys.contains(list[i].key) && !list[i].own.isEmpty {
+            list[i].putAside = list[i].own.filling(from: list[i].putAside ?? DisplayOverrides())
+            list[i].own = DisplayOverrides()
+        }
+        if list != knownDisplays { knownDisplays = list }
+    }
+
+    /// Bring these displays' put-aside settings back (a setting made since wins).
+    mutating func bringBack(_ keys: [String]) {
+        guard var list = knownDisplays else { return }
+        for i in list.indices where keys.contains(list[i].key) {
+            guard let back = list[i].putAside else { continue }
+            list[i].own = list[i].own.filling(from: back)
+            list[i].putAside = nil
+        }
+        if list != knownDisplays { knownDisplays = list }
+    }
+
+    /// How a setup plays, as displays.mode says it: a picture while a span group plays; custom
+    /// while a display of it has settings of its own in effect; else same.
+    func play(of setup: DisplaySetup) -> DisplaySetup.Play {
+        if !setup.spans.isEmpty { return .picture }
+        if setup.ownSettingsApply, setup.displays.contains(where: { !ownSettings($0).isEmpty }) { return .each }
+        return .same
+    }
+}
+
+extension DisplayOverrides {
+    /// These settings, each one that's unset taken from `other`.
+    func filling(from other: DisplayOverrides) -> DisplayOverrides {
+        var o = self
+        o.screensaver = o.screensaver ?? other.screensaver
+        o.wallpaper = o.wallpaper ?? other.wallpaper
+        o.frameRateLimit = o.frameRateLimit ?? other.frameRateLimit
+        o.music = o.music ?? other.music
+        o.quality = o.quality ?? other.quality
+        o.lockPicture = o.lockPicture ?? other.lockPicture
+        return o
     }
 }
 
@@ -1031,10 +1129,24 @@ enum DisplaySetups {
         var migrated = false
         /// Per-setup overrides of an older build moved to the displays (adoptSetupOverrides).
         var adopted = false
+        /// Setups of an older build settled to the 1.8 rule (settleSetups).
+        var settled = false
         /// Displays never seen in any setup before (never on the first run).
         var newDisplays: [String] = []
         /// Anything in the library or the wallpaper pins changed.
         var changed = false
+    }
+
+    /// dotstudio-mcp's displays.mode (see the file comment): picture spans; same ends the spans
+    /// and puts the desk's displays' own settings aside, so every display plays the same; each
+    /// ends the spans and brings put-aside settings back. `mode` follows (older builds read it).
+    static func setPlay(_ lib: inout Library, _ setup: inout DisplaySetup, _ p: DisplaySetup.Play, order: [String]) {
+        setup.setPlay(p, order: order)
+        switch p {
+        case .same: lib.putAside(setup.displays)
+        case .each: lib.bringBack(setup.displays)
+        case .picture: break
+        }
     }
 
     /// The setup used most recently.
@@ -1108,6 +1220,8 @@ enum DisplaySetups {
         let keys = connected.map(\.key).sorted()
         let firstRun = lib.displaySetups == nil
         report.adopted = lib.adoptSetupOverrides() && before.0?.contains(where: { !$0.custom.isEmpty }) == true
+        // The 1.8 rule, once per setup: a desk that played Same on all keeps playing the same.
+        report.settled = lib.settleSetups()
 
         // 0. The connected displays remembered (re-keyed by name when back under a new UUID).
         var known = lib.knownDisplays ?? []
@@ -1238,8 +1352,9 @@ enum DisplaySetups {
     }
 
     /// A display's own setting changed where it should take effect (a pin set from a card, an
-    /// assistant's display.<key>.<field>): stored on the display; when it now has settings of its
-    /// own, the setup plays Each its own. A display in a span STAYS in it: its own settings take
+    /// assistant's display.<key>.<field>, Settings › Displays): stored on the display; when it
+    /// now has settings of its own, the setup's `mode` becomes .custom (1.7.x then plays them too;
+    /// this build applies them anyway). A display in a span STAYS in it: its own settings take
     /// effect on the surfaces the span doesn't cover (and on all of them once it leaves).
     static func takeOwn(_ lib: inout Library, _ setup: inout DisplaySetup, _ key: String, name: String? = nil,
                         _ change: (inout DisplayOverrides) -> Void) {
@@ -1297,9 +1412,9 @@ enum DisplaySetups {
     }
 
     /// Change one display's own settings — connected or remembered — then mirror the pins.
-    /// `takeEffect`: as an assistant's display.<key>.<field> always has: a connected display with
-    /// settings of its own makes its desk play Each its own (takeOwn; a span stays). Settings ›
-    /// Displays passes false (it edits a display's settings without changing how the desk plays).
+    /// `takeEffect` (Settings › Displays and an assistant's display.<key>.<field> both): a
+    /// connected display with settings of its own sets its desk's `mode` .custom (takeOwn; a span
+    /// stays) — what older builds read. false leaves `mode` alone.
     static func editDisplay(_ lib: inout Library, wallpaperPins: inout [String: DisplayPin], connected: [Connected],
                             key: String, takeEffect: Bool = true, now: Date = Date(),
                             _ change: (inout DisplayOverrides) -> Void) {

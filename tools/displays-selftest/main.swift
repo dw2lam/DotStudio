@@ -136,6 +136,86 @@ do {
           "a display with its own settings keeps them; the rest move")
 }
 
+// MARK: 1.8 — own settings always apply; an older Same-on-all desk is settled once
+
+print("1.8: own settings always apply (older Same-on-all desks settled once)")
+do {
+    let home = UUID(), office = UUID(), studio = UUID(), spanned = UUID()
+    let lgOwn: [String: Any] = ["screensaverStyle": aurora.uuidString, "quality": "efficient"]
+    // An older build's library: Home plays Same on all with the LG's settings DORMANT (set under
+    // Each its own, then switched back); the projector's music is in effect at the Studio (Each
+    // its own) and dormant at the Office (Same on all); a spanned Same-on-all desk.
+    var json = libraryJSON(lib0)
+    json["knownDisplays"] = [["key": A, "name": "Built-in Retina Display", "builtIn": true],
+                             ["key": B, "name": "LG HDR 4K", "own": lgOwn],
+                             ["key": C, "name": "Epson Projector", "own": ["music": "off"]],
+                             ["key": D, "name": "DELL U2720Q", "own": ["frameRateLimit": 30]]]
+    json["displaySetups"] = [
+        ["id": home.uuidString, "displays": [A, B].sorted(), "names": [A: "Built-in Retina Display", B: "LG HDR 4K"],
+         "mode": "same", "spans": [], "seen": t0.timeIntervalSince1970 - 60],
+        ["id": office.uuidString, "displays": [A, C].sorted(), "names": [A: "Built-in Retina Display", C: "Epson Projector"],
+         "mode": "same", "spans": [], "seen": t0.timeIntervalSince1970 - 86400],
+        ["id": studio.uuidString, "displays": [C], "names": [C: "Epson Projector"], "mode": "custom", "spans": [],
+         "seen": t0.timeIntervalSince1970 - 2 * 86400],
+        ["id": spanned.uuidString, "displays": [A, D].sorted(), "names": [A: "Built-in Retina Display", D: "DELL U2720Q"],
+         "mode": "same", "spans": [["id": UUID().uuidString, "members": [["key": A], ["key": D]]]],
+         "seen": t0.timeIntervalSince1970 - 3 * 86400],
+    ]
+    guard var lib = decode(json) else { check(false, "an older library decodes"); exit(1) }
+    check(lib.displaySetups?.allSatisfy { !$0.settled } == true, "read from an older build: no setup is settled yet")
+    check(lib.screensaverContent(display: B, connected: [A, B]) == .style(nil) && lib.effectiveOverrides(display: B, connected: [A, B]).isEmpty,
+          "…and until it is, 1.7.x's rule holds (the saver plays Home's LG as before)")
+    var wall: [String: DisplayPin] = [:]
+    let r = DisplaySetups.sync(&lib, wallpaperPins: &wall, connected: [builtIn, lg], previous: [A, B].sorted(), now: t0)
+    check(r.settled && r.changed && lib.displaySetups?.allSatisfy(\.settled) == true, "the first sync settles every setup")
+    check(lib.ownSettings(B).isEmpty && lib.knownDisplay(B)?.putAside == DisplayOverrides(screensaverStyle: aurora, quality: "efficient"),
+          "Home's dormant LG settings are put aside (kept, not applied)")
+    check(lib.screensaverContent(display: B, connected: [A, B]) == .style(nil) && lib.displayStyles?[B] == nil && wall[B] == nil,
+          "…so what plays at Home doesn't change (no pin either)")
+    check(lib.ownSettings(C).music == .off && lib.knownDisplay(C)?.putAside == nil,
+          "the projector's settings are in effect at the Studio: kept, so they now apply at the Office too")
+    check(lib.effectiveOverrides(display: C, connected: [A, C]).music == .off, "…the Office plays them (settings belong to the display)")
+    check(lib.ownSettings(D).frameRateLimit == 30, "a spanned Same-on-all desk applied own settings already: nothing put aside")
+    check(lib.displaySetups?.first { $0.id == home }?.mode == .same, "mode is left as it was (older builds and displays.mode read it)")
+    let again = DisplaySetups.sync(&lib, wallpaperPins: &wall, connected: [builtIn, lg], previous: [A, B].sorted(), now: at(1))
+    check(!again.settled && !again.changed, "once: the next sync changes nothing")
+
+    // The 1.8 rule itself: a setting made on a settled Same-on-all desk plays at once.
+    DisplaySetups.editDisplay(&lib, wallpaperPins: &wall, connected: [builtIn, lg], key: B, takeEffect: false, now: at(2)) {
+        $0.wallpaper = .color("#112233")
+    }
+    check(lib.wallpaperContent(display: B, connected: [A, B]) == .color("#112233") && lib.displaySetups?.first { $0.id == home }?.mode == .same,
+          "a setting made now plays at once (mode untouched by takeEffect false)")
+    DisplaySetups.sync(&lib, wallpaperPins: &wall, connected: [builtIn, lg], previous: [A, B].sorted(), now: at(3))
+    check(lib.ownSettings(B).wallpaper == .color("#112233"), "…and a later sync never puts it aside (settled)")
+    DisplaySetups.editDisplay(&lib, wallpaperPins: &wall, connected: [builtIn, lg], key: A, now: at(4)) { $0.screensaverStyle = universe }
+    check(lib.displaySetups?.first { $0.id == home }?.mode == .custom && lib.displayStyles?[A]?.presetID == universe,
+          "Settings › Displays' edits (takeEffect) set mode custom, so 1.7.x plays them too")
+
+    // Written and read back; an older build that drops `settled` gets the same rule again.
+    let out = libraryJSON(lib)
+    let written = out["displaySetups"] as? [[String: Any]] ?? []
+    let known = out["knownDisplays"] as? [[String: Any]] ?? []
+    check(written.allSatisfy { $0["settled"] as? Bool == true }, "settled is written")
+    check(known.first { $0["key"] as? String == B }?["putAside"] != nil, "put-aside settings are written (putAside)")
+    let back = try! JSONDecoder().decode(Library.self, from: JSONEncoder().encode(lib))
+    check(back == lib, "…and read back the same")
+    var rewritten = out
+    rewritten["displaySetups"] = written.map { var w = $0; w["settled"] = nil; if w["id"] as? String == home.uuidString { w["mode"] = "same" }; return w }
+    guard var older = decode(rewritten) else { check(false, "an older build's rewrite decodes"); exit(1) }
+    DisplaySetups.sync(&older, wallpaperPins: &wall, connected: [builtIn, lg], previous: [A, B].sorted(), now: at(5))
+    check(older.displaySetups?.allSatisfy(\.settled) == true && older.ownSettings(B).isEmpty
+          && older.knownDisplay(B)?.putAside?.wallpaper == .color("#112233") && older.knownDisplay(B)?.putAside?.quality == "efficient",
+          "an older build switched Home back to Same on all: settled again, the newer settings put aside over the older")
+
+    // A new desk made by this build is settled from the start.
+    var fresh = lib0
+    var none: [String: DisplayPin] = [:]
+    DisplaySetups.sync(&fresh, wallpaperPins: &none, connected: [builtIn, lg], now: t0)
+    check(fresh.displaySetups?.first?.settled == true && fresh.displaySetups?.first?.ownSettingsApply == true, "a new setup is settled")
+    check(fresh.play(of: fresh.displaySetups![0]) == .same, "nothing of its own: reads same")
+}
+
 // MARK: Restoring a setup, growing a new one
 
 print("setups follow the connected displays")
@@ -174,14 +254,20 @@ do {
     check(lib.ownSettings(A).isEmpty && lib.ownSettings(B).screensaverStyle == nil && lib.ownSettings(B).quality == "efficient",
           "clearing every pin clears the styles, keeps the LG's quality")
 
-    // Same on all: pins go, the display's settings stay for later.
+    // displays.mode same: pins go, the display's settings are put aside (kept) for later.
     DisplaySetups.editDisplay(&lib, wallpaperPins: &wall, connected: [builtIn, lg], key: B, now: at(24)) { $0.screensaverStyle = aurora }
     check(lib.displayStyles?[B]?.presetID == aurora, "a display's own style is mirrored to the pin")
-    DisplaySetups.edit(&lib, wallpaperPins: &wall, connected: [builtIn, lg], now: at(25)) { $0.setPlay(.same, order: [A, B]) }
-    check(lib.displayStyles?[B] == nil && lib.ownSettings(B).screensaverStyle == aurora, "Same on all: no pins; its settings kept")
+    DisplaySetups.editAll(&lib, wallpaperPins: &wall, connected: [builtIn, lg], now: at(25)) { l, s in
+        DisplaySetups.setPlay(&l, &s, .same, order: [A, B])
+    }
+    check(lib.displayStyles?[B] == nil && lib.ownSettings(B).isEmpty && lib.knownDisplay(B)?.putAside?.screensaverStyle == aurora
+          && lib.knownDisplay(B)?.putAside?.quality == "efficient", "same: no pins; its settings put aside (kept)")
     check(lib.pinnedPreset(display: B, connected: [A, B]) == nil, "…and the saver plays the lineup on the LG")
-    DisplaySetups.edit(&lib, wallpaperPins: &wall, connected: [builtIn, lg], now: at(26)) { $0.setPlay(.each, order: [A, B]) }
-    check(lib.pinnedPreset(display: B, connected: [A, B])?.id == aurora, "Each its own again: the LG's style is back")
+    DisplaySetups.editAll(&lib, wallpaperPins: &wall, connected: [builtIn, lg], now: at(26)) { l, s in
+        DisplaySetups.setPlay(&l, &s, .each, order: [A, B])
+    }
+    check(lib.pinnedPreset(display: B, connected: [A, B])?.id == aurora && lib.knownDisplay(B)?.putAside == nil
+          && lib.ownSettings(B).quality == "efficient", "custom again: the LG's settings are back")
 
     // A projector joins: the new set grows from Home; the projector is new → asked about.
     r = DisplaySetups.sync(&lib, wallpaperPins: &wall, connected: [builtIn, lg, proj], previous: [A, B].sorted(), now: at(30))
@@ -244,11 +330,20 @@ do {
     // A change at the office is the LG's: Home sees it too.
     DisplaySetups.editDisplay(&lib, wallpaperPins: &wall, connected: [lg, dellD], key: B, takeEffect: false, now: at(21)) { $0.music = .off }
     check(lib.effectiveOverrides(display: B, connected: [A, B]).music == .off, "a change made at the office is there at home")
-    // Same on all at the office: not in effect there, kept.
-    DisplaySetups.edit(&lib, wallpaperPins: &wall, connected: [lg, dellD], now: at(22)) { $0.setPlay(.same, order: [B, D]) }
-    check(lib.effectiveOverrides(display: B, connected: [B, D]).isEmpty && lib.ownSettings(B).music == .off
-          && lib.effectiveOverrides(display: B, connected: [A, B]).music == .off,
-          "Same on all at the office: not in effect there; still the LG's at home")
+    // displays.mode same at the office: the LG's settings are put aside — everywhere (they're
+    // the display's, not the desk's); custom brings them back.
+    DisplaySetups.editAll(&lib, wallpaperPins: &wall, connected: [lg, dellD], now: at(22)) { l, s in
+        DisplaySetups.setPlay(&l, &s, .same, order: [B, D])
+    }
+    check(lib.effectiveOverrides(display: B, connected: [B, D]).isEmpty && lib.ownSettings(B).isEmpty
+          && lib.knownDisplay(B)?.putAside?.music == .off && lib.effectiveOverrides(display: B, connected: [A, B]).isEmpty,
+          "same at the office: the LG's settings put aside (a display's settings are one set, on every desk)")
+    var back = lib, backWall = wall
+    DisplaySetups.editAll(&back, wallpaperPins: &backWall, connected: [lg, dellD], now: at(22)) { l, s in
+        DisplaySetups.setPlay(&l, &s, .each, order: [B, D])
+    }
+    check(back.ownSettings(B).music == .off && back.ownSettings(B).frameRateLimit == 30
+          && back.effectiveOverrides(display: B, connected: [A, B]).music == .off, "custom: they're back, at home too")
     // An unplugged display's settings can change too (Settings › Displays, an assistant).
     DisplaySetups.editDisplay(&lib, wallpaperPins: &wall, connected: [lg, dellD], key: A, now: at(23)) { $0.quality = "balanced" }
     check(lib.ownSettings(A).quality == "balanced" && lib.displaySetups!.first { $0.displays == [B, D].sorted() }!.mode == .same,
@@ -381,7 +476,10 @@ do {
     lib.updateOwnSettings(C) { $0.quality = nil }
     check(lib.ownSettings(C).isEmpty && lib.displayState(C, in: s) == .default, "the last setting reset: nothing of its own")
     s.mode = .same
-    check(lib.effectiveOverrides(B, in: s).isEmpty && lib.ownSettings(B).music == .off, "Same on all: nothing in effect, its settings kept")
+    check(lib.effectiveOverrides(B, in: s).music == .off && s.ownSettingsApply, "1.8: mode .same no longer hides own settings (a settled setup)")
+    s.settled = false
+    check(lib.effectiveOverrides(B, in: s).isEmpty && !s.ownSettingsApply,
+          "an older build's Same on all, not settled yet: 1.7.x's rule (nothing in effect, kept)")
 
     var sl = lib0
     var wall: [String: DisplayPin] = [:]
@@ -496,9 +594,18 @@ do {
     try! AppSettings.apply(each, to: &state, importMedia: { _ in "" })
     check(state.library.displaySetups?[0].spans.isEmpty == true && state.library.displaySetups?[0].spansOff?.count == 1,
           "displays.mode custom: the picture is kept for later")
+    guard case .success(let lgMusic) = AppSettings.validate(["display.\(B).music": .string("corner")], library: lib) else { exit(1) }
+    try! AppSettings.apply(lgMusic, to: &state, importMedia: { _ in "" })
+    check(AppSettings.read(state)["displays.mode"]?.stringValue == "custom", "a display with a setting of its own: reads custom")
     guard case .success(let same) = AppSettings.validate(["displays.mode": .string("same")], library: lib) else { exit(1) }
     try! AppSettings.apply(same, to: &state, importMedia: { _ in "" })
-    check(state.library.displaySetups?[0].mode == .same, "displays.mode same")
+    check(state.library.displaySetups?[0].mode == .same && state.library.ownSettings(B).isEmpty
+          && state.library.knownDisplay(B)?.putAside?.music == .corner && AppSettings.read(state)["displays.mode"]?.stringValue == "same",
+          "displays.mode same: the displays' own settings put aside; reads same")
+    try! AppSettings.apply(each, to: &state, importMedia: { _ in "" })
+    check(state.library.ownSettings(B).music == .corner && AppSettings.read(state)["displays.mode"]?.stringValue == "custom",
+          "displays.mode custom: they're back")
+    try! AppSettings.apply(same, to: &state, importMedia: { _ in "" })
     if case .failure = AppSettings.validate(["displays.mode": .string("mirror")], library: lib) {
         check(true, "an unknown mode is refused")
     } else { check(false, "an unknown mode is refused") }
@@ -711,17 +818,27 @@ do {
     check(s.mode == .custom && s.spans.first?.members.map(\.key) == [A, B] && s.spans.first?.style == universe
           && lib.wallpaperContent(display: C, connected: keys) == pic && lib.screensaverContent(display: A, connected: keys) == .style(universe),
           "One picture again: the span comes back, mode kept (custom), C keeps its own")
-    DisplaySetups.edit(&lib, wallpaperPins: &wall, connected: conn, now: t0) { $0.setPlay(.same, order: keys) }
-    check(lib.screensaverContent(display: C, connected: keys) == .style(nil) && lib.wallpaperContent(display: C, connected: keys) == .style(nil),
-          "Same on all: everyone the default")
-    DisplaySetups.edit(&lib, wallpaperPins: &wall, connected: conn, now: t0) { $0.setPlay(.picture, order: keys) }
+    func play(_ p: DisplaySetup.Play) {
+        DisplaySetups.editAll(&lib, wallpaperPins: &wall, connected: conn, now: t0) { l, s in DisplaySetups.setPlay(&l, &s, p, order: keys) }
+    }
+    play(.same)
+    check(lib.screensaverContent(display: C, connected: keys) == .style(nil) && lib.wallpaperContent(display: C, connected: keys) == .style(nil)
+          && lib.screensaverContent(display: A, connected: keys) == .style(nil) && lib.play(of: lib.displaySetup(for: keys)!) == .same,
+          "displays.mode same: everyone the default (own settings put aside)")
+    DisplaySetups.edit(&lib, wallpaperPins: &wall, connected: conn, now: t0) { $0.setSpanning(true, order: keys) }
     s = lib.displaySetup(for: keys)!
-    check(s.mode == .same && s.play == .picture && lib.screensaverContent(display: C, connected: keys) == .off,
-          "picture from Same on all: mode stays same, C still plays its own beside the span")
+    check(s.mode == .same && s.play == .picture && lib.screensaverContent(display: C, connected: keys) == .style(nil),
+          "a span from same: mode stays same, C plays the default beside it")
+    DisplaySetups.editDisplay(&lib, wallpaperPins: &wall, connected: conn, key: C, takeEffect: false, now: t0) { $0.screensaver = .off }
+    check(lib.screensaverContent(display: C, connected: keys) == .off && lib.displaySetup(for: keys)!.mode == .same,
+          "a setting made now plays at once, whatever mode says (1.8)")
     DisplaySetups.edit(&lib, wallpaperPins: &wall, connected: conn, now: t0) { $0.setSpanning(false, order: keys) }
     s = lib.displaySetup(for: keys)!
-    check(s.mode == .same && s.spans.isEmpty && s.spansOff?.count == 1 && lib.screensaverContent(display: C, connected: keys) == .style(nil),
-          "setSpanning(false): back to exactly Same on all")
+    check(s.spans.isEmpty && s.spansOff?.count == 1 && lib.screensaverContent(display: C, connected: keys) == .off
+          && lib.play(of: s) == .each, "setSpanning(false): no span; C's own setting stays in effect (reads custom)")
+    play(.each)
+    check(lib.wallpaperContent(display: C, connected: keys) == pic && lib.screensaverContent(display: C, connected: keys) == .off
+          && lib.ownSettings(A).screensaver == .style(aurora), "displays.mode custom: put-aside settings back; the newer one wins")
     DisplaySetups.edit(&lib, wallpaperPins: &wall, connected: conn, now: t0) { $0.setSpanning(true, order: keys) }
     check(lib.displaySetup(for: keys)!.spans.first?.style == universe, "setSpanning(true): the kept span is back")
 

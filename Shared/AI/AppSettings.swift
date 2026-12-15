@@ -226,8 +226,8 @@ enum AppSettings {
                    type: .readOnly, store: .wallpaper, howToChange: "set_wallpaper with `display` (list_displays for keys); mode unpin to undo"),
 
         // Displays (Settings ▸ Displays; Shared/DisplaySetup.swift)
-        SettingDef(key: "displays.mode", label: "Same on each / Different on each / Span across", place: "Settings ▸ Displays",
-                   meaning: "How the displays connected now play (their saved setup): same = every display plays the same screensaver, wallpaper and settings; custom = each display plays its own settings (display.<key>.<field>; they belong to the display and come back on any desk); picture = one picture across the displays (the groups kept from last time, else every connected display; displays.span.* edits them). While a picture plays, every display's own settings apply to what no span covers — a display left out of the picture (or a surface its group doesn't span, displays.span.<group>.covers) plays its own screensaver / wallpaper: a style, a colour, an image or off. picture keeps the same/custom choice underneath for when the picture ends. Switching away keeps each display's settings and the picture's arrangement for later.",
+        SettingDef(key: "displays.mode", label: "How the displays play", place: "Settings ▸ Displays (the display map)",
+                   meaning: "How the displays connected now play (their saved setup). A display's own settings (display.<key>.<field>) always apply when it has some — a display with none plays the same as the others — so this reads: picture while a span group plays, custom while a display has settings of its own, else same. Setting it: picture = one picture across the displays (the groups kept from last time, else every connected display; displays.span.* edits them); same = no span (kept for later) and the connected displays' own settings are put aside (kept, not applied), so every display plays the same; custom = no span (kept for later) and settings put aside by same come back. While a picture plays, what no span covers — a display left out, or a surface its group doesn't span (displays.span.<group>.covers) — plays that display's own screensaver / wallpaper: a style, a colour, an image or off.",
                    type: .choice(["same", "custom", "picture"]), store: .library, gated: true),
         SettingDef(key: "displays.music", label: "Music on", place: "Settings ▸ Displays",
                    meaning: "Where music shows on the displays connected now (their saved setup). {\"where\": \"all\"} (the default) = on every display, each with its own Off / Compact / Full Screen where its own settings apply. {\"where\": \"main\" (macOS's main display, else the largest) or a display key, \"others\": …} = music's foreground on that one display, its mode from the music settings or that display's own music; the other displays meanwhile: keepPlaying (their screensaver / wallpaper, no music), backdrop (music's backdrop continues onto them as one picture), artwork (the album art spans across them) or off (black). A display whose own music is off is never touched.",
@@ -236,8 +236,8 @@ enum AppSettings {
                    meaning: "ask = a quiet card when a display DotStudio hasn't seen connects and DotStudio isn't its screensaver yet (Set Up / Use Same as Others / Not Now); same = it just plays what the others play; nothing = no card.",
                    type: .choice(["ask", "same", "nothing"]), store: .library),
         SettingDef(key: "displays.perDisplay", label: "Displays", place: "Settings ▸ Displays",
-                   meaning: "The connected displays (key → name, state default/custom/spanned, and each display's own settings — stored per display, so they follow it to any desk; in effect while the setup plays custom, and while a picture plays on whatever no span covers). Set one with update_settings {\"display.<key>.<field>\": value} (a connected display or one in displays.remembered) — fields: " + DisplayOverrides.fields.joined(separator: ", ") + "; \"default\" (or null) puts that field back to the default. Values: screensaver/wallpaper = what that surface shows on the display: " + AppSettings.contentUsage + "; screensaverStyle/wallpaperStyle a style id or exact name (the same setting as screensaver/wallpaper {\"style\": …}); wallpaperOn true|false (false = wallpaper \"off\"); lockPicture true|false; frameRateLimit display|15|20|24|30|40|60|120; music off|corner|fullScreen; quality full|balanced|efficient.",
-                   type: .readOnly, store: .library, howToChange: "update_settings with display.<key>.<field> (keys from here, displays.remembered or list_displays); displays.mode switches same/custom/picture"),
+                   meaning: "The connected displays (key → name, state default/custom/spanned, and each display's own settings — stored per display, so they follow it to any desk; always in effect, except on a surface a span covers). Set one with update_settings {\"display.<key>.<field>\": value} (a connected display or one in displays.remembered) — fields: " + DisplayOverrides.fields.joined(separator: ", ") + "; \"default\" (or null) puts that field back to the default. Values: screensaver/wallpaper = what that surface shows on the display: " + AppSettings.contentUsage + "; screensaverStyle/wallpaperStyle a style id or exact name (the same setting as screensaver/wallpaper {\"style\": …}); wallpaperOn true|false (false = wallpaper \"off\"); lockPicture true|false; frameRateLimit display|15|20|24|30|40|60|120; music off|corner|fullScreen; quality full|balanced|efficient.",
+                   type: .readOnly, store: .library, howToChange: "update_settings with display.<key>.<field> (keys from here, displays.remembered or list_displays); displays.mode same puts them aside, custom brings them back"),
         SettingDef(key: "displays.remembered", label: "Not connected", place: "Settings ▸ Displays",
                    meaning: "Displays DotStudio has seen that aren't connected now (key → name, when last seen, and their own settings, which come back when they're plugged in). Their settings can be changed with display.<key>.<field> too.",
                    type: .readOnly, store: .library, howToChange: "update_settings with display.<key>.<field>; forgetting one is only in Settings ▸ Displays"),
@@ -868,7 +868,7 @@ extension AppSettings {
         let lib = s.library
         let conn = connected(s)
         let setup = lib.displaySetup(for: conn.map(\.key))
-        o["displays.mode"] = .string(modeValue(setup?.play ?? .same))
+        o["displays.mode"] = .string(modeValue(setup.map { lib.play(of: $0) } ?? .same))
         o["displays.music"] = json(setup?.music ?? MusicPlacement())
         o["displays.whenNewDisplayConnects"] = .string(lib.displayPrefsOrDefault.newDisplay.rawValue)
         var per: [String: JSONValue] = [:]
@@ -904,7 +904,7 @@ extension AppSettings {
         }
         o["displays.remembered"] = .object(away)
         o["displays.setups"] = .array((lib.displaySetups ?? []).map { st in
-            .object(["name": .string(st.title), "current": .bool(st.id == setup?.id), "mode": .string(modeValue(st.play)),
+            .object(["name": .string(st.title), "current": .bool(st.id == setup?.id), "mode": .string(modeValue(lib.play(of: st))),
                      "displays": .array(st.displays.map { .string(st.names[$0] ?? $0) })])
         })
         o["displays.spans"] = .array((setup?.spans ?? []).enumerated().map { i, g in
@@ -1112,7 +1112,9 @@ extension AppSettings {
             if play == .picture, conn.count < 2 {
                 throw SettingsError("one picture needs 2 or more connected displays — nothing was changed")
             }
-            DisplaySetups.edit(&lib, wallpaperPins: &pins, connected: conn) { $0.setPlay(play, order: conn.map(\.key)) }
+            DisplaySetups.editAll(&lib, wallpaperPins: &pins, connected: conn) { lib, s in
+                DisplaySetups.setPlay(&lib, &s, play, order: conn.map(\.key))
+            }
         } else {
             let parts = c.def.key.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
             let field = parts.last ?? ""
@@ -1185,7 +1187,7 @@ enum SpanEdit {
     static let help = "Link displays with update_settings {\"displays.span.create\": [\"<key>\", \"<key>\"]} (2+ connected displays; each leaves any other group; its own settings stay with it); "
         + "then displays.span.<group>.<field>, <group> = the group's id, its number or a member's display key: "
         + "style (a style id or exact name; \"default\" = the lineup), musicDisplay (a member's key; \"automatic\"), fill (fill|fit|stretch), "
-        + "bezelMM (0…500, the gap the frames hide), covers (both|screensaver|wallpaper: what the group spans — the members' own settings play the other surface), screensaver (true|false, older: true = both, false = wallpaper only), remove (true: unlink; the members play on their own again, as displays.mode says)."
+        + "bezelMM (0…500, the gap the frames hide), covers (both|screensaver|wallpaper: what the group spans — the members' own settings play the other surface), screensaver (true|false, older: true = both, false = wallpaper only), remove (true: unlink; the members play their own settings again, or the same as the others)."
 
     /// Apply order inside one patch: create, the field edits, then removals.
     static func rank(_ key: String) -> Int {
