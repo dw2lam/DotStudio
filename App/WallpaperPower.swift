@@ -528,7 +528,11 @@ enum WallpaperPacing {
 
     static func profile(for preset: Preset, source: SourceSpec) -> Profile {
         let enabled = preset.effects.filter(\.enabled)
-        guard let first = enabled.first else { return .motion }
+        guard let first = enabled.first else {
+            // The source alone: a still picture, or a gradient that doesn't drift (Settings ›
+            // Displays' colour, DisplayStill) never changes.
+            return source.kind == .image || (source.kind == .gradient && source.gradientDrift == 0) ? .still : .motion
+        }
         func on(_ key: String) -> Bool { (first.params[key] ?? 0) > 0.5 }
         switch first.kind {
         case .flipClock:  return .clock(period: on("seconds") ? 1 : 60, burst: 0.8)   // flaps fall for 0.75 s

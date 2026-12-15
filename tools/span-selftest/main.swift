@@ -579,9 +579,13 @@ if let p = ProcessInfo.processInfo.environment["SPAN_SELFTEST_PHOTO"] {
 var photoSource = SourceSpec()
 photoSource.kind = .image
 
+/// Music placement (Settings › Displays): `slice` goes to the renderer's musicSpan — only the
+/// music backdrop spans, the style draws its own picture.
+var viaMusicSpan = false
+
 func render(_ p: Preset, _ w: Int, _ h: Int, slice: SpanSlice?, t: Float = 4.2, backdrop: MusicBackdrop = .none) -> Img? {
-    renderer.span = slice
-    defer { renderer.span = nil }
+    if viaMusicSpan { renderer.musicSpan = slice } else { renderer.span = slice }
+    defer { renderer.span = nil; renderer.musicSpan = nil }
     let look = !p.isScene
     return Img(renderer.renderThumbnail(preset: p, source: look ? photoSource : SourceSpec(), width: w, height: h, time: t,
                                         sourceTexOverride: look ? photoTex : nil, musicBackdrop: backdrop))
@@ -738,6 +742,47 @@ func renderChecks() {
         let d = compare("music-veil-Aurora", p, parts: parts(musicSpan), fullW: 1280, fullH: 360, whole: musicWhole, backdrop: .veil,
                         tolerance: 8, label: "veil backdrop over Aurora (blur per display: approximate at the seam)")
         if let d { print(String(format: "      veil: max %d, mean %.3f", d.max, d.mean)) }
+    }
+
+    print("— render: music placement — the backdrop / the album art as each display's part (musicSpan)")
+    do {
+        // Three displays in a row, music on A (Library.musicLayout's implicit group); the style
+        // (Aurora) is NOT spanned: behind the music only the backdrop's picture continues.
+        let three = SpanGeometry.solve(group(["A", "B", "C"]), displays: [disp("A", 0, 0, 640, 360, mm: mm, main: true),
+                                                                          disp("B", 640, 0, 640, 360, mm: mm), disp("C", 1280, 0, 640, 360, mm: mm)])!
+        var whole3 = SpanSlice.whole
+        whole3.music = three.member("A")!.slice
+        viaMusicSpan = true
+        if let p = preset("Aurora") {
+            for layout in [MusicLayoutKind.album, .cover] {
+                compare("placement-backdrop-\(layout)", p, parts: parts(three), fullW: 1920, fullH: 360, whole: whole3,
+                        backdrop: .albumArt(layout), label: "placement backdrop (\(layout)) on three displays")
+            }
+            // The artwork: the picture at full strength everywhere (no music display in the slice).
+            let artParts = parts(three).map { pt -> Part in var q = pt; q.slice.music = nil; return q }
+            compare("placement-artwork", p, parts: artParts, fullW: 1920, fullH: 360, whole: .whole, backdrop: .artwork,
+                    label: "placement artwork (the album art, blurred) on three displays")
+            // The backdrop fills the desk: the far display is lit like the near one (no falloff).
+            if let full = render(p, 1920, 360, slice: whole3, backdrop: .albumArt(.album)) {
+                func mean(_ x0: Int, _ x1: Int) -> Double {
+                    var t = 0.0
+                    for y in 0..<full.h { for x in x0..<x1 { for k in 0..<3 { t += Double(full.px[(y * full.w + x) * 4 + k]) } } }
+                    return t / Double(full.h * (x1 - x0) * 3)
+                }
+                let a = mean(0, 640), c = mean(1280, 1920)
+                check(c > a * 0.35, String(format: "placement backdrop fills the desk: mean %.1f on the music display, %.1f on the far one", a, c))
+            }
+            // Black: the frame is black.
+            if let b = render(p, 320, 180, slice: nil, backdrop: .black) {
+                check(b.px.enumerated().allSatisfy { $0.offset % 4 == 3 || $0.element == 0 }, "MusicBackdrop.black renders black")
+            }
+            // The style keeps its own picture under a music span: no backdrop = exactly the plain render.
+            if let a = render(p, 640, 360, slice: three.slice(for: "B")), let b = render(p, 640, 360, slice: nil) {
+                let d = diff(a, b)
+                check(d.max == 0, "musicSpan leaves the style alone (max diff \(d.max))")
+            }
+        }
+        viaMusicSpan = false
     }
 
     print("— render: the single-display path vs the span path's whole picture (rounding only)")

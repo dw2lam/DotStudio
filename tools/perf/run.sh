@@ -3,7 +3,7 @@
 # counters dylib and a metallib) and runs it against a fresh temp store and music fixtures.
 # Nothing is shown on screen and the user's library is never read (see main.swift's header).
 #
-# usage: tools/perf/run.sh <renderer|saver|wallpaper|idle|multisaver|spanready> [--fps 30,120] [--seconds 4]
+# usage: tools/perf/run.sh <renderer|saver|wallpaper|idle|multisaver|spanready|desk|deskmusic|wallstill> [--fps 30,120] [--seconds 4]
 #                          [--only chrome,zen] [--size 3024x1964] [--power ac|battery|lowpower]
 #   --power (saver, wallpaper): the real power policy picks fps and drawable (see main.swift)
 #   PERF_BUILD=dir   build directory (default .dd/perf)      PERF_DEBUG=1   -Onone build

@@ -14,22 +14,149 @@ protocol MediaSource: AnyObject {
 
 /// A still image, decoded once.
 final class ImageSource: MediaSource {
-    private let texture: MTLTexture?
-    let size: CGSize
+    private var texture: MTLTexture?
+    private(set) var size: CGSize
+    private let lock = NSLock()
+    private var loading = false
+
+    private static let loaderOptions: [MTKTextureLoader.Option: Any] = [
+        .SRGB: false,
+        .textureUsage: NSNumber(value: MTLTextureUsage.shaderRead.rawValue),
+        .origin: MTKTextureLoader.Origin.topLeft.rawValue
+    ]
 
     init?(url: URL, device: MTLDevice) {
         let loader = MTKTextureLoader(device: device)
-        let opts: [MTKTextureLoader.Option: Any] = [
-            .SRGB: false,
-            .textureUsage: NSNumber(value: MTLTextureUsage.shaderRead.rawValue),
-            .origin: MTKTextureLoader.Origin.topLeft.rawValue
-        ]
-        guard let t = try? loader.newTexture(URL: url, options: opts) else { return nil }
+        guard let t = try? loader.newTexture(URL: url, options: Self.loaderOptions) else { return nil }
         texture = t
         size = CGSize(width: t.width, height: t.height)
     }
 
-    func currentTexture() -> MTLTexture? { texture }
+    /// Decodes off the calling thread (the screensaver draws every display on its one main
+    /// thread: a 24 MP photo decoded there stalled them all), at most `maxPixel` on its long
+    /// side. `currentTexture()` is nil until it's there (`isLoading`); a file that can't be read
+    /// stays nil with `isLoading` false.
+    init(loading url: URL, device: MTLDevice, maxPixel: Int = 6144) {
+        size = .zero
+        loading = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let t = autoreleasepool { () -> MTLTexture? in
+                let opts = [kCGImageSourceShouldCache: false] as CFDictionary
+                guard let src = CGImageSourceCreateWithURL(url as CFURL, opts) else { return nil }
+                let thumb: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                              kCGImageSourceCreateThumbnailWithTransform: true,
+                                              kCGImageSourceShouldCacheImmediately: true,
+                                              kCGImageSourceThumbnailMaxPixelSize: maxPixel]
+                guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, thumb as CFDictionary) else { return nil }
+                return Self.texture(cg, device: device)
+            }
+            guard let self else { return }
+            self.lock.lock()
+            self.texture = t
+            if let t { self.size = CGSize(width: t.width, height: t.height) }
+            self.loading = false
+            self.lock.unlock()
+        }
+    }
+
+    /// A CGImage as raw sRGB RGBA8 values (what MTKTextureLoader makes of a file with SRGB off),
+    /// drawn into a known layout first: a decoder's thumbnail can be alpha-first, which the
+    /// loader's CGImage path reads with its channels shifted.
+    private static func texture(_ cg: CGImage, device: MTLDevice) -> MTLTexture? {
+        let w = cg.width, h = cg.height
+        guard w > 0, h > 0, let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        var bytes = [UInt8](repeating: 0, count: w * h * 4)
+        let drawn: Bool = bytes.withUnsafeMutableBytes { buf in
+            guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+            ctx.interpolationQuality = .high
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard drawn else { return nil }
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: w, height: h, mipmapped: false)
+        d.usage = .shaderRead
+        guard let t = device.makeTexture(descriptor: d) else { return nil }
+        t.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: bytes, bytesPerRow: w * 4)
+        return t
+    }
+
+    /// An asynchronous decode still running.
+    var isLoading: Bool { lock.lock(); defer { lock.unlock() }; return loading }
+
+    func currentTexture() -> MTLTexture? { lock.lock(); defer { lock.unlock() }; return texture }
+}
+
+// MARK: - A display's colour or picture (Settings › Displays)
+
+/// What a display plays when its screensaver or wallpaper is a solid colour or a still picture
+/// (DisplayContent.color / .image, Shared/DisplaySetup.swift) instead of a style: a style with
+/// no effects over a source — a gradient whose two colours are the same (no drift), or the
+/// picture as an `.image` source in its fill / fit / stretch. Fixed ids, so a renderer handed
+/// the same again never sees a new style. Nothing in either changes over time: the hosts draw
+/// one frame and stop (the saver's hold, WallpaperPacing's `.still`).
+enum DisplayStill {
+    static let colorPreset: Preset = {
+        var p = Preset(name: "Colour", effects: [])
+        p.id = UUID(uuidString: "D15C0100-0000-4000-8000-000000000001")!
+        return p
+    }()
+    static let imagePreset: Preset = {
+        var p = Preset(name: "Picture", effects: [])
+        p.id = UUID(uuidString: "D15C0100-0000-4000-8000-000000000002")!
+        return p
+    }()
+
+    /// A built-in photo in a source's mediaFilename: "@builtin/<file>" — a "/" no media file
+    /// name can hold (DisplayImage.isSafeName), so it never names a file in media/.
+    static let builtInPrefix = "@builtin/"
+
+    static func isStill(_ p: Preset) -> Bool { p.id == colorPreset.id || p.id == imagePreset.id }
+
+    /// The style and source for a colour or a picture; nil for a style or off. A picture that
+    /// can't be found (a media file deleted, a built-in this build doesn't carry) plays black.
+    static func play(_ c: DisplayContent, store: SharedStore) -> (preset: Preset, source: SourceSpec)? {
+        switch c {
+        case .style, .off:
+            return nil
+        case .color:
+            let rgb = c.rgb ?? (r: 0, g: 0, b: 0)
+            return (colorPreset, color(RGBA(rgb.r, rgb.g, rgb.b)))
+        case .image(let img):
+            guard let url = img.url(in: store), FileManager.default.fileExists(atPath: url.path) else {
+                return (colorPreset, color(.black))
+            }
+            var s = SourceSpec()
+            s.kind = .image
+            s.mediaFilename = img.builtIn ? builtInPrefix + img.file : img.file
+            switch img.fill {
+            case .fill: s.fillMode = 1
+            case .fit: s.fillMode = 0
+            case .stretch: s.fillMode = 2
+            }
+            return (imagePreset, s)
+        }
+    }
+
+    /// A solid colour: the gradient pass with both ends the same, no drift.
+    static func color(_ c: RGBA) -> SourceSpec {
+        var s = SourceSpec()
+        s.kind = .gradient
+        s.colorA = c
+        s.colorB = c
+        s.gradientDrift = 0
+        return s
+    }
+
+    /// Where a source's media file is: <store>/media/<name>, or a built-in photo (the saver's own
+    /// bundle, the app's embedded saver, a tool's Photos/ — CollectionSource.builtInPhotoURLs).
+    static func mediaURL(_ name: String, store: SharedStore) -> URL {
+        if name.hasPrefix(builtInPrefix) {
+            let file = String(name.dropFirst(builtInPrefix.count))
+            if let u = CollectionSource.builtInPhotoURLs().first(where: { $0.lastPathComponent == file }) { return u }
+        }
+        return store.mediaURL(name)
+    }
 }
 
 /// A looping, hardware-decoded video.

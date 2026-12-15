@@ -82,7 +82,8 @@ typedef struct {
     FX_FLOAT4 info;         // (spanning 0/1, music falloff 0/1, slot 0's size in drawable pixels w, h)
     FX_FLOAT4 music;        // the span's music display in picture uv (x, y from the top, w, h); w 0 = none
     FX_FLOAT4 flags;        // (letterbox 0/1 — fit mode: the renderer clears outside the picture and
-                            //  scissors the last pass to it; 0, 0, 0)
+                            //  scissors the last pass to it; music fill 0/1 — music placement's
+                            //  backdrop, fx_music_span without the falloff; 0, 0)
 } FXSpan;
 
 #endif /* EffectUniforms_h */

@@ -28,6 +28,25 @@ enum MusicBackdrop: Equatable {
     case veil
     /// The artwork's living art (the Now Playing scene, shader 66) in this layout.
     case albumArt(MusicLayoutKind)
+    /// The album art itself, softly blurred, filling the picture (the Now Playing scene's Blur
+    /// background): Settings › Displays' "the album art spans to the rest" (MusicPlacement
+    /// .artwork) — each other display draws its part of it (MetalRenderer.musicSpan).
+    case artwork
+    /// Black (MusicPlacement .off: the other displays go dark while music plays). The renderer
+    /// eases into it and, once there, draws nothing that moves: its host holds the frame.
+    case black
+
+    /// The Now Playing style that draws it (Album Art / artwork), nil for none, the veil, black.
+    var artPreset: Preset? {
+        switch self {
+        case .albumArt(let layout): return MusicPresentation.albumArtPreset(layout)
+        case .artwork: return MusicPresentation.artworkPreset
+        case .none, .veil, .black: return nil
+        }
+    }
+
+    /// Drawn through the veil's passes (as it eases in and out, or all along for the veil).
+    var usesVeil: Bool { self != .none && self != .black }
 }
 
 struct MusicPresentation: Equatable {
@@ -96,4 +115,12 @@ struct MusicPresentation: Equatable {
     private static let albumArtAlbum = makeArtPreset(.album, 0x70)
     private static let albumArtStage = makeArtPreset(.stage, 0x71)
     private static let albumArtCover = makeArtPreset(.cover, 0x72)
+
+    /// The artwork backdrop (MusicBackdrop.artwork): the album art, blurred, filling the picture.
+    static let artworkPreset: Preset = {
+        var p = makeArtPreset(.album, 0x73)
+        p.effects[0].params["background"] = Double(MusicBackground.blur.rawValue)
+        p.name = "Album Art (blurred)"
+        return p
+    }()
 }
