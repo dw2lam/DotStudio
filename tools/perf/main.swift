@@ -810,15 +810,20 @@ case "desk", "deskmusic":
     bounce.fpsAuto = true
     let musicOff: MusicSpec = { var m = MusicSpec(); m.setDisplay(.off); return m }()
     /// A desk of the first `n` displays: Each its own, `own` content per display, music placed.
-    func deskLibrary(_ n: Int, music: MusicSpec?, placement: MusicPlacement?, own: [String: DisplayContent]) -> Library {
+    func deskLibrary(_ n: Int, music: MusicSpec?, placement: MusicPlacement?, own: [String: DisplayContent],
+                     span: SpanGroup? = nil, keys ks: [String]? = nil) -> Library {
+        let dk = ks ?? keys
         var l = Library()
         l.presets = [bounce]
         l.activeID = bounce.id
         l.music = music ?? musicOff
         var pins: [String: DisplayPin] = [:]
-        let conn = (0..<n).map { DisplaySetups.Connected(keys[$0], "Desk \($0)", builtIn: $0 == 0) }
+        let conn = (0..<n).map { DisplaySetups.Connected(dk[$0], "Desk \($0)", builtIn: $0 == 0) }
         _ = DisplaySetups.sync(&l, wallpaperPins: &pins, connected: conn)
-        DisplaySetups.edit(&l, wallpaperPins: &pins, connected: conn) { $0.mode = .custom; $0.music = placement }
+        DisplaySetups.edit(&l, wallpaperPins: &pins, connected: conn) {
+            $0.mode = .custom; $0.music = placement
+            if let span { $0.spans = [span] }
+        }
         for (k, v) in own.sorted(by: { $0.key < $1.key }) {
             DisplaySetups.editDisplay(&l, wallpaperPins: &pins, connected: conn, key: k) { $0.screensaver = v }
         }
@@ -841,14 +846,16 @@ case "desk", "deskmusic":
         }
     }
     var wins: [NSWindow] = []
-    func makeViews(_ n: Int, refresh: [Double]) -> [Host] {
-        SaverScreens.perfOverride = SaverScreens.snapshot(keys: [:], displays: Array(deskDisplays.prefix(n)))
+    func makeViews(_ n: Int, refresh: [Double], desk: [SpanDisplay]? = nil, sizes: [CGSize]? = nil) -> [Host] {
+        let ds = desk ?? Array(deskDisplays.prefix(n))
+        SaverScreens.perfOverride = SaverScreens.snapshot(keys: [:], displays: ds)
         return (0..<n).map { i in
-            let win = NSWindow(contentRect: NSRect(origin: .zero, size: pts), styleMask: [.borderless], backing: .buffered, defer: false)
+            let sz = sizes?[i] ?? pts
+            let win = NSWindow(contentRect: NSRect(origin: .zero, size: sz), styleMask: [.borderless], backing: .buffered, defer: false)
             win.isReleasedWhenClosed = false
-            let v = DotSaverView(frame: NSRect(origin: .zero, size: pts), isPreview: false)!
+            let v = DotSaverView(frame: NSRect(origin: .zero, size: sz), isPreview: false)!
             v.perfRefresh = refresh[i % refresh.count]
-            v.perfDisplayKey = keys[i]
+            v.perfDisplayKey = ds[i].key
             win.contentView = v
             wins.append(win)
             return Host(v)
@@ -920,6 +927,118 @@ case "desk", "deskmusic":
         let mean = { (img: CGImage) -> Double in let p = rgba(img); return Double(p.enumerated().filter { $0.offset % 4 != 3 }.map { Int($0.element) }.reduce(0, +)) / Double(img.width * img.height * 3) }
         expect(across <= max(inner * 3, 1.5) && mean(a) > 4 && mean(b) > 4,
                String(format: "%@ seam: %.2f levels across vs %.2f within (mean %.0f | %.0f)", label, across, inner, mean(a), mean(b)))
+    }
+    /// #9 on the saver: (a) a span group + music placed on ONE display (others keep playing):
+    /// music shows on that display only — its own foreground and its own backdrop, no slices on
+    /// the others; music on every display (the default) with the same span is today's span music;
+    /// (b) the owner's desk of mixed sizes: the foreground on the music display is sized for that
+    /// display (its own points), nowhere else; (c) a track change while PAUSED: the new cover is
+    /// uploaded and drawn (the renderer's art and the overlay's both change, a frame is drawn).
+    func deskMusicIssue9() {
+        let full = musicSpec(full: .albumArt)
+        func role(_ h: Host) -> String { String("\(h.view.perfMusicRole)".prefix(12)) }
+        // (a) one display + keep playing, inside a span group whose own music display is another one.
+        var g = SpanGroup(members: keys.prefix(3).map { SpanMember(key: $0) })
+        g.musicDisplay = keys[1]
+        for placed in [true, false] {
+            let pl = placed ? MusicPlacement(target: .one(keys[0]), others: .keepPlaying) : nil
+            _ = store.save(deskLibrary(3, music: full, placement: pl, own: [:], span: g))
+            let hosts = makeViews(3, refresh: [60])
+            for h in hosts { h.arm() }
+            runLoop(until: CACurrentMediaTime() + 2.5)
+            stop(hosts)
+            let r = hosts.map { $0.view.perfRenderer }
+            let fg = hosts.map { $0.view.perfOverlay?.isShowing == true }
+            let spans = r.map { $0?.span != nil }
+            if placed {
+                expect(spans.allSatisfy { $0 }, "span + music on A: the style still spans all three (\(spans))")
+                expect(fg == [true, false, false] && r[0]?.musicUnspanned == true && r[0]?.musicSpan == nil
+                       && r[0]?.musicBackdrop == .albumArt(.album),
+                       "span + music on A (others keep playing): A shows the foreground over its OWN backdrop (unspanned \(r[0]?.musicUnspanned == true)); foregrounds \(fg)")
+                expect((1...2).allSatisfy { r[$0]?.musicBackdrop == MusicBackdrop.none && r[$0]?.musicSpan == nil && r[$0]?.musicUnspanned == false }
+                       && hosts[1].view.perfMusicRole == .keepPlaying && hosts[2].view.perfMusicRole == .keepPlaying,
+                       "…B and C: no music at all — no backdrop, no slice (\(role(hosts[1])), \(role(hosts[2])))")
+                _ = still(hosts[0], "issue9-span-placed-A")
+            } else {
+                expect(fg == [false, true, false] && r.allSatisfy { $0?.musicUnspanned == false && $0?.musicBackdrop == .albumArt(.album) },
+                       "music on every display + the span: today's span music — the foreground on the span's music display (B), the backdrop on all (\(fg))")
+            }
+            teardown(hosts)
+        }
+        // (b) mixed sizes: 16" built-in, 32" 6K (main), 27" at 1920 × 1080 — views at a quarter of their points.
+        let mixed = [
+            SpanDisplay(key: "MIX-BUILTIN", frame: CGRect(x: -1800, y: 0, width: 1800, height: 1169), pixels: CGSize(width: 3600, height: 2338),
+                        scale: 2, physicalMM: CGSize(width: 346, height: 224), name: "Built-in"),
+            SpanDisplay(key: "MIX-6K", frame: CGRect(x: 0, y: 0, width: 3008, height: 1692), pixels: CGSize(width: 6016, height: 3384),
+                        scale: 2, physicalMM: CGSize(width: 697, height: 392), isMain: true, name: "6K"),
+            SpanDisplay(key: "MIX-FHD", frame: CGRect(x: 3008, y: 300, width: 1920, height: 1080), pixels: CGSize(width: 3840, height: 2160),
+                        scale: 2, physicalMM: CGSize(width: 597, height: 336), name: "27"),
+        ]
+        let mk = mixed.map(\.key)
+        let sizes = mixed.map { CGSize(width: $0.frame.width / 4, height: $0.frame.height / 4) }
+        for (label, placement, musicOn) in [("span", nil as MusicPlacement?, 1), ("placed on the built-in, backdrop", MusicPlacement(target: .one(mk[0]), others: .backdrop), 0)] {
+            for layout in [MusicSpec.FullLayout.album, .cover] {
+                var m = full; m.fullLayout = layout
+                let mg = SpanGroup(members: mk.map { SpanMember(key: $0) })
+                _ = store.save(deskLibrary(3, music: m, placement: placement, own: [:], span: mg, keys: mk))
+                let hosts = makeViews(3, refresh: [60], desk: mixed, sizes: sizes)
+                for h in hosts { h.arm() }
+                runLoop(until: CACurrentMediaTime() + 2.5)
+                stop(hosts)
+                let fg = hosts.map { $0.view.perfOverlay?.isShowing == true }
+                var want = [false, false, false]; want[musicOn] = true
+                let ov = hosts[musicOn].view.perfOverlay
+                let artRect = ov?.debugRects.first { $0.kind == "art" }?.rect
+                let expected = MusicGeometry.artRect(layout.kind, size: sizes[musicOn])
+                let sized = layout == .cover || artRect.map { abs($0.width - expected.width) < 1 && abs($0.minX - expected.minX) < 1 && abs($0.minY - expected.minY) < 1 } == true
+                expect(fg == want && sized,
+                       String(format: "mixed desk, %@, %@: the foreground only on %@ (%@), sized for its own %.0f × %.0f pt (art %@ vs %@)",
+                              label, "\(layout)", mk[musicOn], "\(fg)", sizes[musicOn].width, sizes[musicOn].height,
+                              artRect.map { "\($0.integral)" } ?? "-", "\(expected.integral)"))
+                for (i, h) in hosts.enumerated() {
+                    _ = still(h, "issue9-mixed-\(placement == nil ? "span" : "placed")-\(layout)-\(mk[i])",
+                              w: Int(sizes[i].width * 2), h: Int(sizes[i].height * 2))
+                }
+                teardown(hosts)
+            }
+        }
+        // (c) a track change while paused.
+        let fakeDir = URL(fileURLWithPath: fixtures)
+        let fake = fakeDir.appendingPathComponent("issue9-paused.json")
+        func writeFake(_ title: String, _ id: String, _ art: String) {
+            let now = Date().timeIntervalSince1970
+            let d: [String: Any] = ["source": "spotify", "title": title, "artist": "Fixture", "album": title, "duration": 200.0,
+                                    "position": 30.0, "positionAt": now - 5, "isPlaying": false, "pausedAt": now - 5,
+                                    "artwork": art, "trackID": id, "updatedAt": now]
+            try? JSONSerialization.data(withJSONObject: d).write(to: fake, options: .atomic)
+        }
+        let savedFake = ProcessInfo.processInfo.environment["DOTSTUDIO_MUSIC_FAKE"]
+        setenv("DOTSTUDIO_MUSIC_FAKE", fake.path, 1)
+        for layout in [MusicSpec.FullLayout.album, .cover] {
+            var m = full; m.fullLayout = layout
+            writeFake("Paused A", "spotify:track:issue9-a", "art-budapest.jpg")
+            _ = store.save(deskLibrary(1, music: m, placement: nil, own: [:]))
+            let hosts = makeViews(1, refresh: [60])
+            for h in hosts { h.arm() }
+            runLoop(until: CACurrentMediaTime() + 2.5)
+            let v = hosts[0].view, r = v.perfRenderer
+            let artA = r?.musicArtOnScreen, ovA = v.perfOverlay?.shownArt
+            Thread.sleep(forTimeInterval: 0.02)
+            writeFake("Paused B", "spotify:track:issue9-b", "art-fern.jpg")
+            v.perfTicks.removeAll()
+            runLoop(until: CACurrentMediaTime() + 2.5)
+            stop(hosts)
+            let artB = r?.musicArtOnScreen, fed = v.perfMusicFeed?.artwork
+            let drawn = v.perfTicks.filter(\.drawn).count
+            expect(artA != nil && artB != nil && artA !== artB && artB === fed,
+                   "paused, \(layout): a new track's cover replaces the old one in the renderer (slot 7: \(artA != nil ? "A" : "-") → \(artB === fed ? "B" : artB === artA ? "still A" : "?"))")
+            expect(ovA != nil && v.perfOverlay?.shownArt != ovA && v.perfOverlay?.shownArt == fed.map(ObjectIdentifier.init),
+                   "paused, \(layout): the foreground shows the new cover too")
+            expect(drawn >= 1, "paused, \(layout): frames drawn after the change (\(drawn))")
+            _ = still(hosts[0], "issue9-paused-\(layout)-after")
+            teardown(hosts)
+        }
+        if let savedFake { setenv("DOTSTUDIO_MUSIC_FAKE", savedFake, 1) }
     }
     let colour = "#3366cc"
     if mode == "desk" {
@@ -1040,6 +1159,7 @@ case "desk", "deskmusic":
             }
             teardown(hosts)
         }
+        deskMusicIssue9()
     }
     SaverScreens.perfOverride = nil
     print("  PNGs: \(outDir.path)")

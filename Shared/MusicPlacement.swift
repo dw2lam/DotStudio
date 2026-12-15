@@ -97,8 +97,13 @@ struct MusicSpan: Equatable {
 enum MusicRole: Equatable {
     /// Music's foreground with this spec (its displayMode may be .off: no music here). `span`:
     /// the backdrop continues onto the other displays (others = backdrop / artwork) — draw this
-    /// display's backdrop as `span.slice` of that picture. nil = as before (a real span group's
-    /// presentation still applies: SpanHosting.presentation).
+    /// display's backdrop as `span.slice` of that picture (only others = backdrop continue the
+    /// music display's own backdrop; with artwork they span the album art among themselves).
+    /// With music on every display (Library.musicDisplayKey nil) a real span group's
+    /// presentation still applies (SpanHosting.presentation). With music placed on ONE display
+    /// (musicDisplayKey set) this is that display's alone (#9): no span group it shares with
+    /// others moves its foreground or cuts its backdrop into a slice — music shows on the other
+    /// displays only as their own roles say (keepPlaying: not at all).
     case foreground(MusicSpec, span: MusicSpan?)
     /// No foreground; music's backdrop continues here as this part of one picture.
     case backdrop(MusicSpan)
@@ -171,6 +176,59 @@ extension Library {
         case .off: return .off
         case .backdrop: return span(display).map(MusicRole.backdrop) ?? .keepPlaying
         case .artwork: return span(display).map(MusicRole.artwork) ?? .keepPlaying
+        }
+    }
+}
+
+/// What one display's host does with music (the screensaver's view and the live wallpaper's
+/// display — one rule, so both surfaces agree): what the overlay and the renderer's backdrop show,
+/// and how the renderer draws that backdrop.
+struct MusicHostPlan: Equatable {
+    var presentation: MusicPresentation
+    /// MetalRenderer.musicSpan: this display's part of music's backdrop picture (placement).
+    var musicSpan: SpanSlice?
+    /// MetalRenderer.musicUnspanned: the backdrop is this display's own picture although it is in
+    /// a span group (music placed on this one display, #9).
+    var unspanned = false
+}
+
+extension MusicRole {
+    /// The host's plan for this role.
+    /// - own: MusicPresentation.resolve for this display (its spec, the style it plays).
+    /// - shown: the music display's own presentation (whether music shows now, its layout).
+    /// - placed: the desk places music on one display (Library.musicDisplayKey != nil).
+    /// - others: what the placement's other displays do.
+    /// - legacyScene: this display plays a legacy Now Playing style (its own background).
+    /// - inSpan: a span group's presentation for this display (SpanHosting / SpanGeometry
+    ///   .presentation: the foreground on one member) — applied only with music on every display.
+    func hostPlan(own: MusicPresentation, shown: MusicPresentation, placed: Bool, others: MusicPlacement.Others,
+                  legacyScene: Bool, inSpan: (MusicPresentation) -> MusicPresentation) -> MusicHostPlan {
+        let showing = shown.overlay != .hidden
+        switch self {
+        case .foreground(_, let span) where placed:
+            // The desk's music display: its foreground here, whatever span group it is in; its
+            // backdrop continues onto the others only when they show the backdrop — otherwise
+            // (they keep playing, go black, or span the album art) it is its own picture.
+            if let span, others == .backdrop { return MusicHostPlan(presentation: own, musicSpan: span.slice) }
+            return MusicHostPlan(presentation: own, unspanned: true)
+        case .foreground:
+            // Music on every display: on a span the backdrop spans and the foreground sits on one
+            // member (Full Screen's on the span's music display, Compact's where it falls).
+            return MusicHostPlan(presentation: inSpan(own))
+        case .keepPlaying:
+            return MusicHostPlan(presentation: legacyScene ? own : .none)
+        case .off:
+            return MusicHostPlan(presentation: MusicPresentation(overlay: .hidden, backdrop: showing ? .black : .none))
+        case .backdrop(let ms):
+            var layout = MusicLayoutKind.album
+            if case .albumArt(let l) = shown.backdrop { layout = l }
+            return MusicHostPlan(presentation: MusicPresentation(overlay: .hidden, backdrop: showing ? .albumArt(layout) : .none),
+                                 musicSpan: ms.slice)
+        case .artwork(let ms):
+            var sl = ms.slice
+            sl.music = nil                                 // the picture at full strength everywhere
+            return MusicHostPlan(presentation: MusicPresentation(overlay: .hidden, backdrop: showing ? .artwork : .none),
+                                 musicSpan: sl)
         }
     }
 }

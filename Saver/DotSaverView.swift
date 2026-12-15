@@ -91,6 +91,9 @@ final class DotSaverView: ScreenSaverView {
     private var musicRole: MusicRole = .foreground(MusicSpec(), span: nil)
     private var musicKeySpec = MusicSpec()
     private var musicOthers: MusicPlacement.Others = .keepPlaying
+    /// The desk places music on one display (Library.musicDisplayKey): a `.foreground` role is
+    /// then that display's alone — a span group it shares with others doesn't carry music (#9).
+    private var musicPlaced = false
     /// Frames drawn since what's on screen last changed (a new style or source, a resize, a music
     /// backdrop): a held display draws until there is one, then stops.
     private var framesSinceChange = 0
@@ -365,8 +368,9 @@ final class DotSaverView: ScreenSaverView {
         musicRole = key == nil ? .foreground(musicSettings, span: nil)
             : lib.musicRole(display: key, displays: screens.displays)
         musicOthers = lib.musicPlacement(connected: connected).others
-        musicKeySpec = lib.musicDisplayKey(displays: screens.displays)
-            .map { lib.musicSpec(display: $0, connected: connected) } ?? musicSettings
+        let placedKey = isPreview ? nil : lib.musicDisplayKey(displays: screens.displays)
+        musicPlaced = placedKey != nil
+        musicKeySpec = placedKey.map { lib.musicSpec(display: $0, connected: connected) } ?? musicSettings
         if case .foreground(let spec, _) = musicRole { musicSettings = spec }
         let musicSpans: Bool
         switch musicRole {
@@ -512,45 +516,28 @@ final class DotSaverView: ScreenSaverView {
 
     /// What MusicPresentation says belongs on screen now: the overlay's mode, and the
     /// renderer's Full Screen backdrop (which eases in and out on its own) — as this display's
-    /// part in the desk's music placement says (musicRole):
-    ///   • foreground: as before (on a span, the foreground on one member); with the backdrop
-    ///     continuing onto the others, its own backdrop is the first part of that picture;
+    /// part in the desk's music placement says (musicRole → MusicRole.hostPlan, the wallpaper's rule too):
+    ///   • foreground: music on every display — as before (on a span, the foreground on one
+    ///     member); music placed on this display — its own foreground and backdrop whatever span
+    ///     it is in (#9), the backdrop continuing onto the others only when they show it;
     ///   • backdrop / artwork: no foreground; while music shows on the music display, its living
     ///     art (in that display's layout) / the album art blurred, as this display's part;
     ///   • off: black while music shows; keepPlaying: no music here.
     private func updateMusic(animated: Bool) {
         guard let ov = musicOverlay?.overlay, let feed = musicFeed, let r = renderer else { return }
         let snap = feed.snapshot
-        var p = MusicPresentation.resolve(settings: musicSettings, music: snap, preset: shownPreset)
-        var mspan: SpanSlice?
         // Music shows on the music display now (its own settings: visible, the linger, not Off).
         let shown = MusicPresentation.resolve(settings: musicKeySpec, music: snap, preset: nil)
-        let showing = shown.overlay != .hidden
-        if content == .off {
-            p = .none
-        } else {
-            switch musicRole {
-            case .foreground(_, let span):
-                // On a span the backdrop spans; the foreground shows on one display only.
-                if let l = spanLayout, let key = displayKey { p = SpanGeometry.presentation(p, member: key, layout: l) }
-                if let span, musicOthers == .backdrop { mspan = span.slice }
-            case .keepPlaying:
-                if shownPreset?.musicScene == nil { p = .none }   // (a legacy Now Playing style keeps its own)
-            case .off:
-                p = MusicPresentation(overlay: .hidden, backdrop: showing ? .black : .none)
-            case .backdrop(let ms):
-                var layout = MusicLayoutKind.album
-                if case .albumArt(let l) = shown.backdrop { layout = l }
-                p = MusicPresentation(overlay: .hidden, backdrop: showing ? .albumArt(layout) : .none)
-                mspan = ms.slice
-            case .artwork(let ms):
-                p = MusicPresentation(overlay: .hidden, backdrop: showing ? .artwork : .none)
-                var sl = ms.slice
-                sl.music = nil                       // the picture at full strength everywhere
-                mspan = sl
+        let own = MusicPresentation.resolve(settings: musicSettings, music: snap, preset: shownPreset)
+        let plan = content == .off ? MusicHostPlan(presentation: .none)
+            : musicRole.hostPlan(own: own, shown: shown, placed: musicPlaced, others: musicOthers,
+                                 legacyScene: shownPreset?.musicScene != nil) { p in
+                guard let l = spanLayout, let key = displayKey else { return p }
+                return SpanGeometry.presentation(p, member: key, layout: l)
             }
-        }
+        let p = plan.presentation, mspan = plan.musicSpan, unspanned = plan.unspanned
         if r.musicSpan != mspan { r.musicSpan = mspan; framesSinceChange = 0 }
+        if r.musicUnspanned != unspanned { r.musicUnspanned = unspanned; framesSinceChange = 0 }
         if r.musicBackdrop != p.backdrop { framesSinceChange = 0 }
         r.setMusicBackdrop(p.backdrop, animated: animated)
         ov.update(mode: p.overlay, music: snap, settings: musicSettings, animated: animated)
@@ -683,6 +670,8 @@ final class DotSaverView: ScreenSaverView {
     var perfHolding: Bool { holding }
     var perfContent: DisplayContent { content }
     var perfMusicRole: MusicRole { musicRole }
+    var perfOverlay: MusicOverlayLayer? { musicOverlay?.overlay }
+    var perfMusicFeed: MusicFeed? { musicFeed }
     var perfMetalAlpha: CGFloat { metalView?.alphaValue ?? -1 }
 #endif
 

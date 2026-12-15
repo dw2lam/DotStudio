@@ -122,8 +122,21 @@ struct SpanLayout: Equatable {
         guard let m = member(key) else { return nil }
         var music: CGRect?
         if let mk = musicKey, let mm = member(mk) { music = mm.slice }
-        return SpanSlice(rect: m.slice, stretchAspect: fill == .stretch ? pictureAspect : nil,
-                         letterbox: fill == .fit, music: music)
+        var out = SpanSlice(rect: m.slice, stretchAspect: fill == .stretch ? pictureAspect : nil,
+                            letterbox: fill == .fit, music: music)
+        if fill != .fill {
+            // Music's backdrop always covers the whole desk (#9): the same display as a share of
+            // the canvas, whatever the group's fill does to the style.
+            func share(_ r: CGRect) -> CGRect {
+                CGRect(x: r.minX / max(canvasMM.width, 1e-9), y: r.minY / max(canvasMM.height, 1e-9),
+                       width: r.width / max(canvasMM.width, 1e-9), height: r.height / max(canvasMM.height, 1e-9))
+            }
+            var c = SpanSlice(rect: share(m.rectMM))
+            if let mk = musicKey, let mm = member(mk) { c.music = share(mm.rectMM) }
+            out.canvasSlice = c.rect
+            out.canvasMusic = c.music
+        }
+        return out
     }
 
     /// Whether `key` draws the music foreground (artwork, title, bar): the music display only.
@@ -141,8 +154,19 @@ struct SpanSlice: Equatable {
     /// The span's music display, as a share of the picture: Full Screen music's backdrop is
     /// strongest there and fades across the others; its Cover sits there. nil: no falloff.
     var music: CGRect?
+    /// .fit / .stretch: this display (and the music display) as a share of the whole CANVAS —
+    /// what music's backdrop (living art, the album art) draws in: it always covers the desk
+    /// edge to edge at the desk's own aspect, never letterboxed or stretched with the style (#9).
+    /// nil = `rect` / `music` already are (.fill).
+    var canvasSlice: CGRect?
+    var canvasMusic: CGRect?
     /// The whole picture as one display (a test's reference render; a span of one).
     static let whole = SpanSlice(rect: CGRect(x: 0, y: 0, width: 1, height: 1))
+
+    /// The slice music's backdrop draws: the canvas share, no stretch, no letterbox.
+    var musicBackdrop: SpanSlice {
+        SpanSlice(rect: canvasSlice ?? rect, music: canvasSlice != nil ? canvasMusic : music)
+    }
 }
 
 enum SpanGeometry {

@@ -187,6 +187,8 @@ final class WallpaperController: ObservableObject {
     private var fallbackBackdrop = MusicBackdrop.none
     /// Each display's part of music's backdrop picture last handed to the render thread.
     private var appliedMusicSpans: [CGDirectDisplayID: SpanSlice] = [:]
+    /// The music display drawing its own backdrop inside a span group (MetalRenderer.musicUnspanned).
+    private var appliedMusicUnspanned: Set<CGDirectDisplayID> = []
     /// Re-evaluates the followed lineup at rotation slot boundaries (and each minute for the
     /// night schedule) while matching the screensaver.
     private var slotTimer: Timer?
@@ -579,6 +581,8 @@ final class WallpaperController: ObservableObject {
         musicSnapshot = .empty
         presentations.removeAll()
         fallbackBackdrop = .none
+        appliedMusicSpans = [:]                // (the render loop dropped them: re-send on start)
+        appliedMusicUnspanned = []
         slotTimer?.invalidate()
         slotTimer = nil
         power.stop()
@@ -906,44 +910,32 @@ final class WallpaperController: ObservableObject {
         // still decide whether music shows on the wallpaper at all: the music display's spec.
         let displays = spanInput?.displays ?? SpanDisplay.current()
         let others = lib.musicPlacement(connected: displays.map(\.key)).others
-        let shown = lib.musicDisplayKey(displays: displays)
-            .map { resolve(nil, musicSpec(ms, display: $0)) } ?? .none
-        let showing = shown.overlay != .hidden
+        let placedKey = lib.musicDisplayKey(displays: displays)
+        let shown = placedKey.map { resolve(nil, musicSpec(ms, display: $0)) } ?? .none
         var musicSpans: [CGDirectDisplayID: SpanSlice] = [:]
+        var unspanned: Set<CGDirectDisplayID> = []
         for h in hosts.values {
             let spec = musicSpec(ms, display: h.key)
             specs[h.displayID] = spec
             let style = applied?.styles[h.displayID] ?? preset(for: h, now: now)
-            // On a span the backdrop spans (the renderer fades it out from the music display) and
-            // the foreground sits on one member: Full Screen's on the music display, Compact's
-            // where its position falls across the span (SpanGeometry.presentation).
-            var p = SpanHosting.presentation(resolve(style, spec), key: h.key, plans: spanPlans)
             let role = h.key.map { lib.musicRole(display: $0, displays: displays, surface: .wallpaper) }
                 ?? .foreground(spec, span: nil)
-            switch role {
-            case .foreground(_, let span):
-                if let span, others == .backdrop { musicSpans[h.displayID] = span.slice }
-            case .keepPlaying:
-                if style?.musicScene == nil { p = .none }     // (a legacy Now Playing style keeps its own)
-            case .off:
-                p = MusicPresentation(overlay: .hidden, backdrop: showing ? .black : .none)
-            case .backdrop(let m):
-                var layout = MusicLayoutKind.album
-                if case .albumArt(let l) = shown.backdrop { layout = l }
-                p = MusicPresentation(overlay: .hidden, backdrop: showing ? .albumArt(layout) : .none)
-                musicSpans[h.displayID] = m.slice
-            case .artwork(let m):
-                p = MusicPresentation(overlay: .hidden, backdrop: showing ? .artwork : .none)
-                var sl = m.slice
-                sl.music = nil                              // the picture at full strength everywhere
-                musicSpans[h.displayID] = sl
-            }
+            // (MusicRole.hostPlan — the saver's rule too: on a span with music on every display
+            //  the foreground sits on one member; music placed on one display is that display's
+            //  alone, its backdrop its own picture unless the others continue it, #9)
+            let plan = role.hostPlan(own: resolve(style, spec), shown: shown, placed: placedKey != nil, others: others,
+                                     legacyScene: style?.musicScene != nil) { SpanHosting.presentation($0, key: h.key, plans: spanPlans) }
+            let p = plan.presentation
+            if let sl = plan.musicSpan { musicSpans[h.displayID] = sl }
+            if plan.unspanned { unspanned.insert(h.displayID) }
             next[h.displayID] = p
         }
-        if musicSpans != appliedMusicSpans {
+        if musicSpans != appliedMusicSpans || unspanned != appliedMusicUnspanned {
             appliedMusicSpans = musicSpans
-            renderLoop?.setMusicSpans(musicSpans)
-            log("music spans " + musicSpans.map { "\($0.key)=\($0.value.rect)" }.sorted().joined(separator: " "))
+            appliedMusicUnspanned = unspanned
+            renderLoop?.setMusicSpans(musicSpans, unspanned: unspanned)
+            log("music spans " + musicSpans.map { "\($0.key)=\($0.value.rect)" }.sorted().joined(separator: " ")
+                + (unspanned.isEmpty ? "" : " own=\(unspanned.sorted())"))
             if applied != nil { reevaluate(forceDraw: true) }
         }
         let fallback = resolve(applied?.fallback ?? currentPreset, ms).backdrop

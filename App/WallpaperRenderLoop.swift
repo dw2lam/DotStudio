@@ -129,6 +129,7 @@ final class WallpaperRenderLoop {
             spans = [:]
             sources = [:]
             musicSpans = [:]
+            musicUnspanned = []
         }
     }
 
@@ -189,9 +190,12 @@ final class WallpaperRenderLoop {
     /// display draws (MetalRenderer.musicSpan — the Album Art / artwork chain only; its own style
     /// keeps its own picture). A listed display runs on the wall clock, so every part of the
     /// picture is the same instant.
-    func setMusicSpans(_ slices: [CGDirectDisplayID: SpanSlice]) {
+    /// `unspanned`: the desk's music display whose backdrop is its own picture although it is
+    /// in a span group (MetalRenderer.musicUnspanned — music on that display alone, #9).
+    func setMusicSpans(_ slices: [CGDirectDisplayID: SpanSlice], unspanned: Set<CGDirectDisplayID> = []) {
         thread.async { [self] in
             musicSpans = slices
+            musicUnspanned = unspanned
             for s in surfaces.values { applySpan(s) }
         }
     }
@@ -296,6 +300,7 @@ final class WallpaperRenderLoop {
     private var sources: [CGDirectDisplayID: SourceSpec] = [:]
     /// Each display's part of music's backdrop picture (setMusicSpans).
     private var musicSpans: [CGDirectDisplayID: SpanSlice] = [:]
+    private var musicUnspanned: Set<CGDirectDisplayID> = []
     private var location: (lat: Double, lon: Double)?
     private var music: (snapshot: MusicSnapshot, linger: Double)?
     private var musicBackdrop: MusicBackdrop = .none
@@ -381,6 +386,8 @@ final class WallpaperRenderLoop {
             s.renderer.musicSpan = music
             if debug { log("display \(s.id) music span " + (music.map { "\($0.rect)" } ?? "off")) }
         }
+        let own = musicUnspanned.contains(s.id)
+        if s.renderer.musicUnspanned != own { s.renderer.musicUnspanned = own }
         let base: MetalRenderer.TimeBase = next != nil || music != nil ? .wallClock : timeBase
         if s.renderer.timeBase != base { s.renderer.timeBase = base }
     }

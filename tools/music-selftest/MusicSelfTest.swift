@@ -294,6 +294,37 @@ enum MusicSelfTest {
         let hangStats: MusicArtStats? = awaitValue { await hangRes.currentStats() }
         check(hung?.isFailure == true && hungSecs < 4 && hangStats?.appleEventTimeouts == 1,
               "a stuck Apple Events art read is abandoned after its timeout and the public lookup still runs (\(String(format: "%.1f", hungSecs)) s)")
+        // #9: a player skipped while paused answers the art read with the PREVIOUS track's cover.
+        // It must not become (and be cached as) the new track's cover.
+        var staleCfg = MusicArtworkResolver.Config()
+        staleCfg.networkEnabled = false
+        let coverBytes: Data = {
+            let ctx = CGContext(data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.setFillColor(red: 0.8, green: 0.3, blue: 0.2, alpha: 1); ctx.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+            ctx.setFillColor(red: 0.1, green: 0.5, blue: 0.9, alpha: 1); ctx.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
+            let d = NSMutableData()
+            let dst = CGImageDestinationCreateWithData(d, "public.png" as CFString, 1, nil)!
+            CGImageDestinationAddImage(dst, ctx.makeImage()!, nil); CGImageDestinationFinalize(dst)
+            return d as Data
+        }()
+        let staleRes = MusicArtworkResolver(cacheDir: out.appendingPathComponent("cache-stale", isDirectory: true), config: staleCfg) { _ in
+            .data(coverBytes)                                   // whatever is asked: the same cover
+        }
+        func aeReq(_ id: String, album: String) -> MusicArtRequest {
+            var r = MusicArtRequest(source: .music, trackKey: "music|music:\(id)")
+            r.trackID = "music:\(id)"; r.title = "Track \(id)"; r.artist = "Fixture"; r.album = album
+            r.useAppleEvents = true; r.pid = getpid()
+            return r
+        }
+        let first = awaitOutcome(staleRes, aeReq("A1", album: "First Album"))
+        let skipped = awaitOutcome(staleRes, aeReq("B1", album: "Other Album"))
+        let sameAlbum = awaitOutcome(staleRes, aeReq("A2", album: "First Album"))
+        let staleStats: MusicArtStats? = awaitValue { await staleRes.currentStats() }
+        check(first?.result?.origin == "appleEvents", "Apple Events art for a track is used (\(first?.result?.origin ?? "none"))")
+        check(skipped?.result == nil && staleStats?.appleEventStale == 1,
+              "the same cover again for a track from ANOTHER album is the previous track's — not used, not cached (\(skipped?.result?.origin ?? "none"))")
+        check(sameAlbum?.result?.origin == "appleEvents", "…the same cover for the next track of the SAME album is used")
 
         say("\n[start]")
         check(m.start(store: store), "start(store:) monitors with default settings (card on by default)")
@@ -343,6 +374,25 @@ enum MusicSelfTest {
         pump(0.5)
         check(current?.pausedAt == pausedAt, "repeated Paused keeps the original pausedAt")
         snapshot("spotify-paused")
+
+        say("\n[2b] Skip while paused (#9): the new track's cover replaces the old one, not just the title")
+        let pausedArt = current?.artwork
+        let pausedImage = feed.artwork
+        spotify(["Name": "Mr. Brightside", "Artist": "The Killers", "Album": "Hot Fuss", "Duration": 222_973,
+                 "Track ID": "spotify:track:3n3Ppam7vgaVa1iaRUc9Lp", "Playback Position": 0.0, "Player State": "Paused"])
+        check(wait(15) { current?.title == "Mr. Brightside" && current?.artwork != nil && current?.artwork != pausedArt },
+              "music.json: the new track, still paused, with ITS cover (\(current?.artwork ?? "none") — was \(pausedArt ?? "none"))")
+        s = current
+        check(s?.isPlaying == false && s?.pausedAt != nil, "…still paused (the linger runs from the skip)")
+        check(feed.artwork != nil && feed.artwork !== pausedImage, "…and readers decode the new cover (MusicFeed artwork replaced)")
+        check(m.artwork != nil && s?.isVisible(lingerMinutes: 5) == true, "…in-app artwork published, visible to renderers")
+        // Back to the first track (paused) for the steps after this one.
+        spotify(["Name": "Never Gonna Give You Up", "Artist": "Rick Astley", "Album": "Whenever You Need Somebody",
+                 "Duration": 213_573, "Track ID": "spotify:track:4cOdK2wGLETKBW3PvgPWqT",
+                 "Playback Position": 20.0, "Player State": "Paused"])
+        check(wait(15) { current?.title == "Never Gonna Give You Up" && current?.artwork == pausedArt },
+              "skip back while paused: the first cover returns (from the cache)")
+        snapshot("spotify-paused-skip")
 
         say("\n[3] Spotify Stopped → clear")
         spotify(["Player State": "Stopped"])
