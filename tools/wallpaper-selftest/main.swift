@@ -203,6 +203,48 @@ do {
     check(WallpaperPacing.rate(target: 20, step: 24, refresh: 60) == 12 && WallpaperPacing.rate(target: 15, step: 24, refresh: 120) == 12
           && WallpaperPacing.rate(target: 15, step: 24, refresh: 144) == 12 && WallpaperPacing.rate(target: 15, step: 24, refresh: 50) == 16.666666666666668,
           "stepped 24 fps under budget: 12 (on twos) on 60/120/144 Hz; 50 Hz has no such divisor (plain divisor rule)")
+    // The screensaver's rate: always an exact divisor of its own display's refresh, never above
+    // the style's rate or the power budget (an Auto style on a 60 Hz panel asked for 120 fps).
+    check(FramePacing.saverRate(target: 120, budget: .infinity, step: nil, refresh: 60) == 60
+          && FramePacing.saverRate(target: 120, budget: .infinity, step: nil, refresh: 120) == 120
+          && FramePacing.saverRate(target: 120, budget: .infinity, step: nil, refresh: 144) == 72,
+          "saver, plugged in: Auto (120) plays 60 on 60 Hz beside 120 on ProMotion; 72 on 144 Hz (never above the limit)")
+    check(FramePacing.saverRate(target: 50, budget: .infinity, step: nil, refresh: 60) == 30
+          && FramePacing.saverRate(target: 90, budget: .infinity, step: nil, refresh: 120) == 60
+          && FramePacing.saverRate(target: 30, budget: .infinity, step: nil, refresh: 60) == 30
+          && FramePacing.saverRate(target: 60, budget: .infinity, step: nil, refresh: 50) == 50,
+          "saver: a style's rate between divisors steps down to one (50 on 60 Hz → 30, 90 on 120 Hz → 60)")
+    check(FramePacing.saverRate(target: 120, budget: 24, step: nil, refresh: 60) == 20
+          && FramePacing.saverRate(target: 120, budget: 24, step: nil, refresh: 120) == 24
+          && FramePacing.saverRate(target: 120, budget: 15, step: nil, refresh: 60) == 15
+          && FramePacing.saverRate(target: 120, budget: 24, step: 24, refresh: 60) == 30
+          && FramePacing.saverRate(target: 120, budget: 15, step: 24, refresh: 120) == 12,
+          "saver under a budget: battery 24 → 20 on 60 Hz / 24 on 120 Hz, Low Power 15; stepped Bloom keeps its rule")
+    // FrameGrid: the saver's frame times. Ticks late by up to 6 ms (0.6 of an interval at most: a
+    // busy shared main thread) or now and then 0.65 of one still advance exactly one interval; a
+    // fire the timer skipped advances two; two views ticking in the same pass (the second
+    // 0.5–1.5 ms after the first — a tick costs ~0.1 ms now) draw the same times.
+    do {
+        var seed: UInt64 = 0x2545F4914F6CDD1D
+        func rnd() -> Double { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Double(seed >> 11) / Double(1 << 53) }
+        for (hz, offset) in [(60.0, 0.0031), (120.0, 0.0006), (60.0, 0.0162), (144.0, 0.0047)] {
+            let iv = 1 / hz
+            var a = FrameGrid(), b = FrameGrid()
+            var ta: [Double] = [], tb: [Double] = []
+            for k in 0..<2000 {
+                let sched = 5000 + offset + Double(k) * iv
+                if k == 700 { continue }                               // a fire the timer skipped
+                let late = k % 97 == 0 ? 0.65 * iv : rnd() * min(0.006, 0.6 * iv)
+                ta.append(a.time(now: sched + late, interval: iv))
+                tb.append(b.time(now: sched + late + 0.0005 + rnd() * 0.001, interval: iv))
+            }
+            let steps = zip(ta, ta.dropFirst()).map { (($1 - $0) / iv).rounded() }
+            let exact = zip(ta, ta.dropFirst()).allSatisfy { abs(($1 - $0) / iv - (($1 - $0) / iv).rounded()) < 1e-6 }
+            check(exact && steps.filter { $0 == 1 }.count == steps.count - 1 && steps.filter { $0 == 2 }.count == 1,
+                  "frame grid \(Int(hz)) Hz: every frame one interval on, jitter and 0.65-interval-late ticks absorbed, the skipped fire two")
+            check(ta == tb, "frame grid \(Int(hz)) Hz: two displays ticking in the same pass draw the same times (lockstep)")
+        }
+    }
     // StepClock: draws at exactly the step rate, encoded with up to ±3 ms of jitter around a
     // boundary, show every step once (no repeat-then-skip); 30 draws/s never skip; 12/s advance 2.
     do {

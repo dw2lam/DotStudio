@@ -41,6 +41,11 @@ final class DotSaverView: ScreenSaverView {
     private var stepFPS: Double?           // the rate it steps its own time at (FramePacing.steppedFPS)
     private var lastFrameAt = CACurrentMediaTime()
     private var idleWatchdog: Timer?
+    /// Each frame's presentation time on the grid of the frame interval (FrameGrid): the scene
+    /// time advances by exactly one interval a frame, and displays at the same rate agree.
+    private var frameGrid = FrameGrid()
+    /// Frame-timing diagnostics (debug.enabled, or DOTSTUDIO_DIAG=1): see noteFrame.
+    private var diag = FrameDiag()
 
     // Music: what's playing (music.json, written by the app), presented over whatever style
     // plays (MusicPresentation — the same decision the wallpaper and the app's previews make):
@@ -138,7 +143,7 @@ final class DotSaverView: ScreenSaverView {
         if window?.screen != nil { displayChecked = true }
         guard number != displayNumber else { return false }
         displayNumber = number
-        let key = number.flatMap(DisplayIdentity.key)
+        let key = number.flatMap { SaverScreens.key($0) }
         guard key != displayKey else { return false }
         displayKey = key
         store.debug("[\(logID)] display \(number.map(String.init) ?? "-") key=\(key ?? "-")")
@@ -236,6 +241,8 @@ final class DotSaverView: ScreenSaverView {
         metalLayer = nil
         renderer = nil
         libraryCache = nil
+        frameGrid.reset()
+        diag = FrameDiag()
         // The overlay holds artwork bitmaps and the feed a decoded cover: a leaked husk keeps neither.
         musicOverlay?.removeFromSuperview()
         musicOverlay = nil
@@ -304,10 +311,15 @@ final class DotSaverView: ScreenSaverView {
         // Match Screensaver: the same wall-clock time base as a wallpaper that follows us.
         renderer?.timeBase = lib.rendererTimeBase
         let moved = resolveDisplay()
+        // The connected displays, from the process-wide cache (SaverScreens): every view on every
+        // display reloads each second, and each used to ask CoreGraphics about every screen
+        // several times over (~4·N² lookups a second, bunched on the shared main thread).
+        let screens = SaverScreens.current()
+        let connected = screens.connected
         // Music on this display: its own Off / Compact / Full Screen (Settings › Displays ›
         // Customise each display), else the shared setting. A spanned display has no overrides
         // (DisplaySetup.effective): the span's own rule — the foreground on one display — applies.
-        musicSettings = lib.musicSpec(display: isPreview ? nil : displayKey, connected: DisplayIdentity.connectedKeys())
+        musicSettings = lib.musicSpec(display: isPreview ? nil : displayKey, connected: connected)
         renderer?.musicLingerMinutes = musicSettings.linger
         signalFeed.poll()
         let now = Date()
@@ -315,8 +327,8 @@ final class DotSaverView: ScreenSaverView {
         // A span group of the connected displays that spans the screensaver: this view draws its
         // display's part of one picture (every member's saver solves the same layout from the same
         // library.json and screens), on the wall clock so the parts agree.
-        let span = resolveSpan(lib)
-        var target = Playback.effectivePreset(in: lib, now: now, display: displayKey, live: live)
+        let span = resolveSpan(lib, displays: screens.displays)
+        var target = Playback.effectivePreset(in: lib, now: now, display: displayKey, connected: connected, live: live)
         if let span {
             target = span.style.flatMap { id in lib.presets.first { $0.id == id } }
                 ?? Playback.effectivePreset(in: lib, now: now, display: nil, live: live)
@@ -325,7 +337,7 @@ final class DotSaverView: ScreenSaverView {
         if renderer?.span != span?.slice { renderer?.span = span?.slice }
         let spanMoved = span?.layout != spanLayout
         spanLayout = span?.layout
-        let ownStyle = span == nil && lib.pinnedPreset(display: displayKey) != nil
+        let ownStyle = span == nil && lib.pinnedPreset(display: displayKey, connected: connected) != nil
         let ruleID = ownStyle ? nil : lib.activeRule(live: live, now: now)?.rule.id
         let ruleMoved = ruleID != shownRuleID
         shownRuleID = ruleID
@@ -354,6 +366,7 @@ final class DotSaverView: ScreenSaverView {
             // the style's own rate (Auto: the limit), never above Power Saving's limit
             presetFPS = target.playFPS(limit: lib.frameRate ?? 120)
             stepFPS = FramePacing.steppedFPS(target)
+            frameGrid.reset()
             updateInterval()
             shownPreset = target
             // A new style or a library edit (Show music, corner, backdrop, linger): re-present.
@@ -367,9 +380,8 @@ final class DotSaverView: ScreenSaverView {
     /// screensaver: the solved layout (SpanGeometry, from NSScreen + CGDisplayScreenSize — all the
     /// sandbox can see, and all it needs), this display's slice and the group's style. A member
     /// unplugged spans what's left; one display left plays per display.
-    private func resolveSpan(_ lib: Library) -> (layout: SpanLayout, slice: SpanSlice, style: UUID?)? {
+    private func resolveSpan(_ lib: Library, displays: [SpanDisplay]) -> (layout: SpanLayout, slice: SpanSlice, style: UUID?)? {
         guard !isPreview, let key = displayKey, let setups = lib.displaySetups, !setups.isEmpty else { return nil }
-        let displays = SpanDisplay.current()
         let connected = displays.map(\.key)
         guard let setup = lib.displaySetup(for: connected), let group = setup.span(containing: key),
               group.screensaver, let layout = SpanGeometry.solve(group, displays: displays),
@@ -458,35 +470,53 @@ final class DotSaverView: ScreenSaverView {
         if iv != animationTimeInterval { animationTimeInterval = iv }
     }
 
-    /// The preset's fps, clamped for the Settings thumbnail and for battery power. A style that
-    /// steps its own time (Bloom's 24 fps) follows the live wallpaper's rule (FramePacing.rate):
-    /// 24 on 120 Hz, 30 on 60 Hz — a flat 24 on 60 Hz holds steps for 2 and 3 refreshes in turn,
-    /// a visible judder — and under a budget below its step rate (Low Power's 15, the Settings
-    /// thumbnail's 10) a whole fraction of it that divides the refresh: 12 on 60/120/144 Hz, every
-    /// other step evenly, where 15 would drop steps irregularly.
+    /// The preset's fps within the power budget, always an exact divisor of THIS view's display
+    /// refresh (FramePacing.saverRate): an Auto style plays 60 on a 60 Hz panel beside 120 on a
+    /// ProMotion one — never a 120 fps timer on 60 Hz, which backed the drawables up and blocked
+    /// the main thread every display shares. A style that steps its own time (Bloom's 24 fps)
+    /// follows the live wallpaper's rule (FramePacing.rate): 24 on 120 Hz, 30 on 60 Hz, and under
+    /// a budget below its step rate a whole fraction of it that divides the refresh (12).
     private func effectiveInterval() -> TimeInterval {
-        var fps = Double(max(presetFPS, 1))
-        if let step = stepFPS {
-            fps = FramePacing.rate(target: min(fps, budget.maxFPS), step: step, refresh: refreshRate)
-        } else if budget.maxFPS < fps {
-            fps = DotSaverView.divisorFPS(target: budget.maxFPS, refresh: refreshRate)
+#if DOTSTUDIO_PERF
+        if Self.legacyPacing {                       // tools/perf A/B: the 1.7.1 rule
+            var fps = Double(max(presetFPS, 1))
+            if let step = stepFPS {
+                fps = FramePacing.rate(target: min(fps, budget.maxFPS), step: step, refresh: refreshRate)
+            } else if budget.maxFPS < fps {
+                fps = DotSaverView.divisorFPS(target: budget.maxFPS, refresh: refreshRate)
+            }
+            return 1.0 / fps
         }
-        return 1.0 / fps
+#endif
+        return 1.0 / FramePacing.saverRate(target: Double(max(presetFPS, 1)), budget: budget.maxFPS,
+                                           step: stepFPS, refresh: refreshRate)
     }
 
     /// The display's refresh rate (120 on ProMotion, 60 on most externals).
     private var refreshRate: Double {
-        Double((window?.screen ?? NSScreen.main)?.maximumFramesPerSecond ?? 60)
+#if DOTSTUDIO_PERF
+        if let r = perfRefresh { return r }
+#endif
+        return Double((window?.screen ?? NSScreen.main)?.maximumFramesPerSecond ?? 60)
     }
 
-    /// The exact divisor of `refresh` nearest `target`, never above it: every frame is held for
-    /// the same number of refreshes (24 on 120 Hz, 20 on 60 Hz — 24 there would alternate 2 and
-    /// 3 refreshes, a visible judder). Same rule as the live wallpaper's WallpaperPacing.
+    /// The exact divisor of `refresh` at or under `target` (FramePacing.divisorAtMost): every
+    /// frame is held for the same number of refreshes (24 on 120 Hz, 20 on 60 Hz).
     static func divisorFPS(target: Double, refresh: Double) -> Double {
-        guard refresh > 0, target > 0, target < refresh else { return target }
-        let n = max((refresh / target).rounded(.up), 1)
-        return refresh / n
+        FramePacing.divisorAtMost(target: target, refresh: refresh)
     }
+
+#if DOTSTUDIO_PERF
+    /// tools/perf: the display refresh this view paces for (two views, simulated 60 and 120 Hz).
+    var perfRefresh: Double?
+    /// tools/perf: DOTSTUDIO_SAVER_LEGACY=1 restores 1.7.1's pacing — no refresh snapping
+    /// plugged in, blocking draws, time from the encode — for a before/after in one binary.
+    static let legacyPacing = ProcessInfo.processInfo.environment["DOTSTUDIO_SAVER_LEGACY"] == "1"
+    /// tools/perf: every tick (host time, drew, the frame's t, the tick's wall time on this thread).
+    var perfTicks: [(at: Double, drawn: Bool, t: Double, call: Double)] = []
+    var perfSkipped: Int { renderer?.skippedFrames ?? 0 }
+    var perfRenderer: MetalRenderer? { renderer }
+#endif
 
     /// DEV/perf only: DOTSTUDIO_SAVER_FORCE=battery|lowpower|ac pins the power state, to
     /// measure the battery budget on a Mac that's plugged in (tools/perf/run.sh saver).
@@ -573,10 +603,79 @@ final class DotSaverView: ScreenSaverView {
                 updateInterval()                                    // track battery/power changes
             }
             // Straight into the layer: the same frame MTKView.draw() → draw(in:) made, without
-            // its render pass descriptor and drawable bookkeeping every frame.
-            if let layer = metalLayer, let r = renderer { r.draw(to: layer) } else { mv.draw() }
+            // its render pass descriptor and drawable bookkeeping every frame. Never blocking:
+            // every display's view draws on this one thread, so a frame with no drawable or
+            // in-flight slot free is skipped (the last stays up) rather than waited for, and its
+            // time is its place on the frame grid, not when this tick happened to run.
+            if let layer = metalLayer, let r = renderer {
+                let drawn: Bool
+#if DOTSTUDIO_PERF
+                let legacy = Self.legacyPacing
+#else
+                let legacy = false
+#endif
+                if legacy {
+                    drawn = r.draw(to: layer)
+                } else {
+                    let at = frameGrid.time(now: lastFrameAt, interval: animationTimeInterval)
+                    drawn = r.draw(to: layer, presentAt: at, waits: false)
+                }
+                noteFrame(drawn: drawn, renderer: r)
+            } else {
+                mv.draw()
+            }
             fadeInIfDrawn()
         }
+    }
+
+    // MARK: Frame diagnostics
+
+    /// Per-view frame timing, logged every `FrameDiag.period` seconds when debug.enabled is in the
+    /// shared folder (store.debug) or DOTSTUDIO_DIAG=1 is set (NSLog): the display, its refresh,
+    /// the rate asked of the host, the mean / max interval between drawn frames, the longest
+    /// tick on the shared main thread, and the frames skipped rather than blocked on.
+    struct FrameDiag {
+        static let period: CFTimeInterval = 5
+        var since: CFTimeInterval = 0
+        var lastDrawn: CFTimeInterval?
+        var drawn = 0
+        var intervalSum = 0.0
+        var intervalMax = 0.0
+        var callMax = 0.0
+        var skippedBase: Int?
+    }
+
+    private static let diagEnv = ProcessInfo.processInfo.environment["DOTSTUDIO_DIAG"] == "1"
+    private var diagEnabled: Bool { Self.diagEnv || store.debugEnabled }
+
+    private func noteFrame(drawn: Bool, renderer r: MetalRenderer) {
+        let end = CACurrentMediaTime()
+#if DOTSTUDIO_PERF
+        perfTicks.append((lastFrameAt, drawn, r.lastFrameTime, end - lastFrameAt))
+#endif
+        guard diagEnabled else { return }
+        if diag.since == 0 { diag.since = lastFrameAt; diag.skippedBase = r.skippedFrames }
+        diag.callMax = max(diag.callMax, end - lastFrameAt)
+        if drawn {
+            if let last = diag.lastDrawn {
+                let iv = lastFrameAt - last
+                diag.intervalSum += iv
+                diag.intervalMax = max(diag.intervalMax, iv)
+            }
+            diag.lastDrawn = lastFrameAt
+            diag.drawn += 1
+        }
+        guard lastFrameAt - diag.since >= FrameDiag.period else { return }
+        let n = max(diag.drawn - 1, 1)
+        let skipped = r.skippedFrames - (diag.skippedBase ?? r.skippedFrames)
+        let line = String(format: "[%@] diag display=%@ refresh=%.0fHz fps=%.1f (style %d, budget %@) drawn=%d "
+                          + "interval mean=%.2fms max=%.2fms tick max=%.2fms skipped=%d grid resyncs=%d",
+                          logID, displayNumber.map(String.init) ?? "-", refreshRate, 1 / animationTimeInterval,
+                          presetFPS, budget.maxFPS.isFinite ? String(format: "%.0f", budget.maxFPS) : "none",
+                          diag.drawn, diag.intervalSum / Double(n) * 1000, diag.intervalMax * 1000,
+                          diag.callMax * 1000, skipped, frameGrid.resyncs)
+        if store.debugEnabled { store.debug(line) } else { NSLog("DotStudio saver %@", line) }
+        diag = FrameDiag(since: lastFrameAt, lastDrawn: diag.lastDrawn, skippedBase: r.skippedFrames)
     }
 
     // MARK: Fade-in
@@ -653,4 +752,59 @@ final class DotSaverView: ScreenSaverView {
 
     override var hasConfigureSheet: Bool { false }
     override var configureSheet: NSWindow? { nil }
+}
+
+// MARK: - Connected displays (process-wide cache)
+
+/// The connected displays as the saver sees them — each one's key (DisplayIdentity) and the
+/// span solver's view of it (SpanDisplay) — worked out once per screen configuration and shared
+/// by every view in the host process. Each view reloads once a second; without this each asked
+/// CoreGraphics (UUIDs, physical sizes, rotation, mirroring) about every screen several times
+/// over. Dropped when AppKit says the screens changed (didChangeScreenParametersNotification),
+/// and re-checked against a cheap signature of NSScreen's list (number, frame, scale) every call,
+/// so a change that lands before the notification is never missed. Main thread only (the saver's).
+enum SaverScreens {
+    struct Snapshot {
+        /// Each connected display's key, by display number.
+        let keys: [CGDirectDisplayID: String]
+        /// Every connected display's key (DisplayIdentity.connectedKeys()).
+        let connected: [String]
+        /// The displays, as the span solver wants them (SpanDisplay.current()).
+        let displays: [SpanDisplay]
+    }
+
+    private struct Signature: Equatable {
+        let id: CGDirectDisplayID?
+        let frame: CGRect
+        let scale: CGFloat
+    }
+
+    private static var cached: (signature: [Signature], snapshot: Snapshot)?
+    private static var observer: NSObjectProtocol?
+    /// Snapshots built (tools: the cache holds across reloads).
+    private(set) static var builds = 0
+
+    static func current() -> Snapshot {
+        if observer == nil {
+            observer = NotificationCenter.default.addObserver(
+                forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: nil) { _ in
+                    SaverScreens.invalidate()
+                }
+        }
+        let screens = NSScreen.screens
+        let signature = screens.map { Signature(id: DisplayIdentity.displayID($0), frame: $0.frame, scale: $0.backingScaleFactor) }
+        if let c = cached, c.signature == signature { return c.snapshot }
+        let keys = DisplayIdentity.keys(screens)
+        let snapshot = Snapshot(keys: keys, connected: Array(keys.values), displays: SpanDisplay.current(screens))
+        cached = (signature, snapshot)
+        builds += 1
+        return snapshot
+    }
+
+    /// A connected display's key (DisplayIdentity.key).
+    static func key(_ id: CGDirectDisplayID) -> String? {
+        current().keys[id] ?? DisplayIdentity.uuid(id)
+    }
+
+    static func invalidate() { cached = nil }
 }

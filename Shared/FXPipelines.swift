@@ -163,6 +163,8 @@ final class FXPipelines {
         render(fragment + FXPipelines.spanSuffix, wait: wait)
     }
     static let spanSuffix = "_span"
+    /// Where the span copy of `fragment` is (`.failed`: it has none).
+    func spanState(of fragment: String) -> State { state(fragment + FXPipelines.spanSuffix) }
     /// Now Playing (66) on a span with a music display, and the veil's composite on a span.
     static let spanMusicFunction = "fx_music"
     static let spanVeilFunction = "fx_veil"

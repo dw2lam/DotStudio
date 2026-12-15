@@ -10,6 +10,9 @@
 //    saver      DotSaverView.animateOneFrame at each fps (the screensaver's whole tick: polls, overlay)
 //    wallpaper  WallpaperRenderLoop driving an offscreen layer from a display link (continuous, clock)
 //    idle       WallpaperRenderLoop paused / covered / clock: wake-ups and CPU per second
+//    multisaver several DotSaverViews (simulated 60 / 120 Hz displays) on one main thread, Bounce:
+//               frame pacing, skips, judder, lockstep (DOTSTUDIO_SAVER_LEGACY=1: the 1.7.1 before)
+//    spanready  the saver's renderer starting a span cold: frames wait for the span copies, never block
 //  Columns: call = CPU ms in the frame call on its own thread; main = the main thread's CPU per
 //  frame including its run loop (CA commits, timers); proc = the whole process's CPU per frame
 //  (Metal completion threads, decoders); allocs = malloc calls per frame on the frame's thread /
@@ -574,6 +577,146 @@ case "displays":
     loop.removeAll()
     runLoop(until: CACurrentMediaTime() + 0.3)
     print(fails == 0 ? "displays: PASS" : "displays: \(fails) FAILED")
+    exit(fails == 0 ? 0 : 1)
+case "multisaver":
+    // The screensaver with two (or more) displays: one DotSaverView per display, all driven on the
+    // main thread by their own host-style timers (NSTimer at each view's animationTimeInterval,
+    // re-armed when it changes — what legacyScreenSaver does), playing Bounce (Auto fps). Each
+    // view is told its display's refresh (perfRefresh), so a 60 Hz and a 120 Hz display share one
+    // thread with nothing on screen. DOTSTUDIO_SAVER_LEGACY=1 runs 1.7.1's pacing for the before.
+    // Per view: the rate asked of the host, frames drawn / skipped, the interval between drawn
+    // frames, the longest tick on the shared thread, how far each frame's scene-time step is off
+    // a whole number of frame intervals (judder), and how many of its frame times the other view
+    // drew too (lockstep: the same t at the same frame, on the wall-clock time base).
+    let legacy = ProcessInfo.processInfo.environment["DOTSTUDIO_SAVER_LEGACY"] == "1"
+    print("multisaver: \(legacy ? "BEFORE (1.7.1 pacing)" : "AFTER") — Bounce (Auto), views of \(W / 2)x\(H / 2) pt at 2x, \(Int(seconds)) s each, all on the main thread")
+    var bounce = preset("Bounce")
+    bounce.fpsAuto = true
+    final class Host: NSObject {
+        let view: DotSaverView
+        var timer: Timer?
+        init(_ v: DotSaverView) { view = v }
+        func arm() {
+            timer?.invalidate()
+            let t = Timer(timeInterval: view.animationTimeInterval, target: self, selector: #selector(fire), userInfo: nil, repeats: true)
+            RunLoop.main.add(t, forMode: .common)
+            timer = t
+        }
+        @objc func fire() {
+            let iv = view.animationTimeInterval
+            view.animateOneFrame()
+            if view.animationTimeInterval != iv { arm() }
+        }
+    }
+    func runPair(_ label: String, refresh: [Double], wallClock: Bool) {
+        var l = Library()
+        l.presets = [bounce]
+        l.activeID = bounce.id
+        l.music = { var m = MusicSpec(); m.setDisplay(.off); return m }()
+        l.syncTimeBase = wallClock
+        _ = store.save(l)
+        let pts = CGSize(width: CGFloat(W) / 2, height: CGFloat(H) / 2)
+        var hosts: [Host] = []
+        var wins: [NSWindow] = []
+        for r in refresh {
+            let win = NSWindow(contentRect: NSRect(origin: .zero, size: pts), styleMask: [.borderless], backing: .buffered, defer: false)
+            win.isReleasedWhenClosed = false
+            guard let v = DotSaverView(frame: NSRect(origin: .zero, size: pts), isPreview: false) else { print("no saver"); exit(1) }
+            v.perfRefresh = r
+            win.contentView = v
+            wins.append(win)
+            hosts.append(Host(v))
+        }
+        // warm up: pipelines, the logo; then the rate each asks for settles (reload ~1 Hz)
+        for h in hosts { h.arm() }
+        runLoop(until: CACurrentMediaTime() + 3)
+        for h in hosts { h.view.perfTicks.removeAll(); h.view.perfRenderer?.perfDrawableWait = 0; h.view.perfRenderer?.perfDrawableWaitMax = 0}
+        let skipped0 = hosts.map(\.view.perfSkipped)
+        runLoop(until: CACurrentMediaTime() + seconds)
+        for h in hosts { h.timer?.invalidate() }
+        let ticks = hosts.map(\.view.perfTicks)
+        print("  \(label) [\(wallClock ? "wall-clock" : "instance") time base]")
+        for (i, h) in hosts.enumerated() {
+            let v = h.view, tk = ticks[i]
+            let iv = v.animationTimeInterval
+            let drawn = tk.filter(\.drawn)
+            var ivs: [Double] = [], errs: [Double] = []
+            for (a, b) in zip(drawn, drawn.dropFirst()) {
+                ivs.append(b.at - a.at)
+                let dt = b.t - a.t
+                errs.append(abs(dt - iv * max(1, (dt / iv).rounded())))
+            }
+            let mean = ivs.isEmpty ? 0 : ivs.reduce(0, +) / Double(ivs.count)
+            let rms = errs.isEmpty ? 0 : (errs.map { $0 * $0 }.reduce(0, +) / Double(errs.count)).squareRoot()
+            var line = String(format: "    view %d @ %3.0f Hz: asks %5.1f fps | ticks %4d drawn %4d skipped %3d | drawn interval mean %6.2f max %6.2f ms | tick mean %5.2f max %6.2f ms | t-step error rms %5.2f max %5.2f ms",
+                              i + 1, refresh[i], 1 / iv, tk.count, drawn.count, v.perfSkipped - skipped0[i],
+                              mean * 1000, (ivs.max() ?? 0) * 1000,
+                              tk.isEmpty ? 0 : tk.map(\.call).reduce(0, +) / Double(tk.count) * 1000,
+                              (tk.map(\.call).max() ?? 0) * 1000, rms * 1000, (errs.max() ?? 0) * 1000)
+            if let r = v.perfRenderer {
+                line += String(format: " | drawable wait mean %.2f max %.2f ms", r.perfDrawableWait / Double(max(tk.count, 1)) * 1000, r.perfDrawableWaitMax * 1000)
+            }
+            if wallClock, hosts.count > 1 {
+                let other = ticks[(i + 1) % hosts.count].filter(\.drawn).map(\.t).sorted()
+                func has(_ t: Double) -> Bool {
+                    var lo = 0, hi = other.count
+                    while lo < hi { let m = (lo + hi) / 2; if other[m] < t - 0.0003 { lo = m + 1 } else { hi = m } }
+                    return lo < other.count && abs(other[lo] - t) <= 0.0003
+                }
+                // only the overlap of the two runs
+                let lo = max(drawn.first?.t ?? 0, other.first ?? 0) + 0.05, hi = min(drawn.last?.t ?? 0, other.last ?? 0) - 0.05
+                let mine = drawn.map(\.t).filter { $0 >= lo && $0 <= hi }
+                let shared = mine.filter(has).count
+                line += String(format: " | same t as view %d: %d/%d", (i + 1) % hosts.count + 1, shared, mine.count)
+            }
+            print(line)
+        }
+        for h in hosts { h.view.removeFromSuperview() }
+        for w in wins { w.contentView = nil }
+        runLoop(until: CACurrentMediaTime() + 0.3)
+    }
+    runPair("60 Hz + 120 Hz", refresh: [60, 120], wallClock: false)
+    runPair("60 Hz + 120 Hz", refresh: [60, 120], wallClock: true)
+    runPair("60 Hz + 60 Hz", refresh: [60, 60], wallClock: true)
+    runPair("60 + 60 + 120 Hz", refresh: [60, 60, 120], wallClock: false)
+    print("  screens snapshots built: \(SaverScreens.builds) (the connected-display cache, shared by every view)")
+case "spanready":
+    // The saver's renderer (fastStart: never waits on a compile) starting a span with nothing
+    // built: its spanned frames must wait for the span copies (framePipelinesReady), holding the
+    // last frame, never compiling one on the drawing thread. Draws Bounce at 60 fps into an
+    // offscreen layer, then spans it (the right half) and times every draw call.
+    guard let r = MetalRenderer(pixelFormat: .bgra8Unorm, store: store, pipelines: .fastStart),
+          let fx = FXPipelines.shared(device: r.device, format: .bgra8Unorm, makeLibrary: { nil }, loadArchive: { _ in nil })
+    else { print("spanready: no renderer"); exit(1) }
+    let layer = CAMetalLayer()
+    layer.device = r.device; layer.pixelFormat = .bgra8Unorm; layer.framebufferOnly = true
+    layer.maximumDrawableCount = 3
+    layer.drawableSize = CGSize(width: 1280, height: 800)
+    r.apply(preset("Bounce"), source: SourceSpec())
+    var fails = 0
+    func expect(_ ok: Bool, _ what: String) { print((ok ? "ok    " : "FAIL  ") + what); if !ok { fails += 1 } }
+    var t0 = CACurrentMediaTime()
+    while !r.hasDrawnFrame, CACurrentMediaTime() - t0 < 20 {
+        r.draw(to: layer, presentAt: CACurrentMediaTime(), waits: false); runLoop(until: CACurrentMediaTime() + 1 / 60)
+    }
+    expect(r.hasDrawnFrame, String(format: "first frame per display after %.2f s", CACurrentMediaTime() - t0))
+    let fn = ScenePipelines.functionName(EffectKind.bounce.shaderID)!
+    expect(fx.spanState(of: fn) != .ready, "\(fn)_span not built before the span starts")
+    r.span = SpanSlice(rect: CGRect(x: 0.5, y: 0, width: 0.5, height: 1))
+    var held = 0, drawnSpanned = 0, longest = 0.0
+    t0 = CACurrentMediaTime()
+    let skipped0 = r.skippedFrames
+    while drawnSpanned < 30, CACurrentMediaTime() - t0 < 30 {
+        let c0 = CACurrentMediaTime()
+        let ok = r.draw(to: layer, presentAt: c0, waits: false)
+        longest = max(longest, CACurrentMediaTime() - c0)
+        if ok { drawnSpanned += 1 } else if drawnSpanned == 0 { held += 1 }
+        runLoop(until: c0 + 1 / 60)
+    }
+    expect(drawnSpanned == 30, "spanned frames drawn once the copy was built (held \(held) frames, \(r.skippedFrames - skipped0) skipped in all)")
+    expect(fx.spanState(of: fn) == .ready, "\(fn)_span built in the background")
+    expect(longest < 0.012, String(format: "no draw call waited on a compile (longest %.2f ms)", longest * 1000))
+    print(fails == 0 ? "spanready: PASS" : "spanready: \(fails) FAILED")
     exit(fails == 0 ? 0 : 1)
 case "idle":
     print("idle: per SECOND with nothing (or 1 Hz ticks) drawn  [call = render thread CPU]")
