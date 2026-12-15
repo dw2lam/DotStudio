@@ -93,6 +93,9 @@ private struct DisplayPanel: View {
             if roster.displays.count > 1 {
                 SpanRow(key: display.key, setup: setup)
             }
+            // (In this section, not one of its own: a header-less section leaves an empty band
+            // in Console.)
+            DisplayMoreRows(key: display.key, overrides: own)
         } header: {
             DisplayHeader(number: number, name: display.name) {
                 if !own.isEmpty { ResetAllButton(key: display.key) }
@@ -101,7 +104,6 @@ private struct DisplayPanel: View {
         if let group {
             SpanSection(group: group, display: display)
         }
-        DisplayMoreSection(key: display.key, overrides: own)
     }
 }
 
@@ -276,10 +278,10 @@ struct DisplayOwnRows: View {
     }
 }
 
-/// More (closed until opened): the display's frame rate, quality and music on the wallpaper —
-/// while its wallpaper isn't Off — and the lock screen picture. Only with the live wallpaper on
-/// (they're all about it).
-struct DisplayMoreSection: View {
+/// More (closed until opened), the last rows of the display's section: its frame rate,
+/// quality and music on the wallpaper — while its wallpaper isn't Off — and the lock screen
+/// picture. Only with the live wallpaper on (they're all about it). Rows only.
+struct DisplayMoreRows: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject private var wallpaper = WallpaperController.shared
     @ObservedObject private var center = DisplaySetupCenter.shared
@@ -298,7 +300,7 @@ struct DisplayMoreSection: View {
         let w = wallpaper.settings
         if w.enabled {
             let o = overrides
-            Section {
+            Group {
                 Button {
                     withAnimation(Motion.pick(Motion.snappy, reduceMotion: reduceMotion)) { center.moreOpen.toggle() }
                 } label: {
@@ -781,7 +783,10 @@ private struct SetupRow: View {
     var body: some View {
         let x = offset
         content
-            .offset(x: x)
+            // Uncovering the leading edge pushes the row along; the trailing Delete covers the
+            // row's end instead, so the name always reads from its start.
+            .offset(x: max(x, 0))
+            .padding(.trailing, max(-x, 0))
             .frame(maxWidth: .infinity, alignment: .leading)
             // The red Delete in the room the row uncovers (it never takes part in the layout).
             .overlay(alignment: x >= 0 ? .leading : .trailing) {
