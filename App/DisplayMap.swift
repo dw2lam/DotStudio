@@ -1,17 +1,19 @@
 //  DisplayMap.swift — the map at the top of Settings › Displays (issues #7 and #5), in both looks.
 //
 //  Every connected display drawn to scale as a tile — its physical size (SpanGeometry), the
-//  macOS arrangement as the starting layout — labelled with its Identify number and name; the
-//  displays DotStudio remembers but that aren't connected sit under it, dimmed. Clicking a tile
-//  (or a remembered one) selects that display: its rows show under the map. Identify is on the
-//  map.
+//  macOS arrangement as the starting layout — labelled with its Identify number and name, a dot
+//  when it has settings of its own and a mark for a surface that's Off, a colour or an image;
+//  displays that aren't connected aren't shown (owner, #9: their settings stay in the model and
+//  come back when plugged in; dotstudio-mcp's displays.remembered still lists them). Clicking a
+//  tile selects that display: its panel shows under the map. ⇧/⌘-click selects
+//  several (connected) displays, to span them. Identify is on the map.
 //
-//  While the desk plays One picture the map IS the arrangement editor: the picture's displays
-//  are where they sit on the desk (their hand placement, SpanGroup.members), dragged with
-//  snapping to touching edges and aligned tops / bottoms / centres (plus the bezel gap); the
-//  displays left out are dimmed where macOS puts them. "Reset to macOS Arrangement" is on the
-//  map too, and the real displays show alignment lines while the map is up in this mode
-//  (DisplaySetupCenter.openArrangement), following every drag before it's saved.
+//  A span's displays sit where they are on the desk (their hand placement, SpanGroup.members).
+//  While the selected display is in a span the map IS that span's arrangement editor: its
+//  members drag, snapping to touching edges and aligned tops / bottoms / centres (plus the
+//  bezel gap); the displays left out are dimmed. "Reset to macOS Arrangement" is on the map
+//  then. The real displays show alignment lines only WHILE arranging (a drag, following it
+//  before it's saved), fading shortly after (DisplaySetupCenter.showArrangement).
 
 import AppKit
 import SwiftUI
@@ -73,85 +75,35 @@ struct DisplayMapModel: Equatable {
     }
 }
 
-/// The map: the tiles, Identify (and Reset to macOS Arrangement in One picture) on it, and the
-/// remembered displays under it.
+/// The map: the tiles, and Identify (and Reset to macOS Arrangement while a span is selected) on it.
 struct DisplayMap: View {
     @ObservedObject private var center = DisplaySetupCenter.shared
     @ObservedObject private var roster = DisplayRoster.shared
     @Environment(\.consoleSettings) private var console
     @ScaledLength(relativeTo: .body) private var mapHeight: CGFloat = 196
     let setup: DisplaySetup?
-    /// The selected display (connected or remembered).
+    /// The selected display.
     let selected: String?
-    /// The picture group shown while the desk plays One picture.
+    /// ⇧/⌘-selected displays (two or more), else empty.
+    var multi: [String] = []
+    /// The span whose arrangement the map shows (the selected display's, else the desk's first).
     let group: SpanGroup?
+    /// The selected display is in `group`: its members drag, the others dim.
+    var editing = false
 
     var body: some View {
         let displays = center.spanDisplays
         let map = DisplayMapModel.make(displays: displays, group: group)
         VStack(alignment: .leading, spacing: Space.s) {
-            DisplayMapCanvas(map: map, selected: selected, picture: group != nil, setup: setup)
+            DisplayMapCanvas(map: map, selected: selected, multi: multi, picture: editing && group != nil, setup: setup)
                 .frame(height: mapHeight + (console ? 12 : 0))
                 .frame(maxWidth: .infinity)
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Display map")
-            let away = center.remembered
-            if !away.isEmpty {
-                FlowLayout(spacing: Space.xs, lineSpacing: Space.xs) {
-                    Text("Not connected")
-                        .settingsText(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.trailing, Space.xxs)
-                    ForEach(away) { d in
-                        RememberedChip(display: d, selected: d.key == selected)
-                    }
-                }
-            }
         }
         .padding(.vertical, Space.xxs)
-        .onAppear { arrange() }
-        .onChange(of: group) { _, _ in arrange() }
-        .onDisappear { center.closeArrangement() }
-    }
-
-    /// Alignment lines on the real displays while the map edits the picture.
-    private func arrange() {
-        if let group {
-            center.openArrangement(group.id)
-            center.showArrangement(group)
-        } else {
-            center.closeArrangement()
-        }
-    }
-}
-
-/// A remembered display under the map: dimmed, selectable.
-private struct RememberedChip: View {
-    @ObservedObject private var center = DisplaySetupCenter.shared
-    @Environment(\.consoleSettings) private var console
-    let display: KnownDisplay
-    let selected: Bool
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: console ? 3 : 6, style: .continuous)
-        Button { Motion.run { center.select(display.key) } } label: {
-            HStack(spacing: Space.xxs) {
-                Text(display.name ?? "Display").lineLimit(1)
-                if !display.own.isEmpty { OwnSettingsDot() }
-            }
-            .settingsText(.caption)
-            .padding(.horizontal, Space.xs)
-            .padding(.vertical, 3)
-            .background(shape.fill(selected ? (console ? ConsoleInk.surfaceHigh : Color.accentColor.opacity(0.18))
-                                            : (console ? ConsoleInk.surface : Color.secondary.opacity(0.1))))
-            .overlay(shape.strokeBorder(selected ? (console ? ConsoleInk.signal : Color.accentColor) : Color.clear, lineWidth: 1.5))
-            .opacity(selected ? 1 : 0.6)
-            .contentShape(shape)
-        }
-        .buttonStyle(.plain)
-        .help("Not connected — its own settings come back when it's plugged in")
-        .accessibilityLabel("\(display.name ?? "Display"), not connected")
-        .accessibilityAddTraits(selected ? [.isSelected] : [])
+        // The pane went away (another pane, Settings closed): the lines down, the map fresh.
+        .onDisappear { center.paneDisappeared() }
     }
 }
 
@@ -173,6 +125,8 @@ private struct DisplayMapCanvas: View {
     @Environment(\.consoleSettings) private var console
     let map: DisplayMapModel
     let selected: String?
+    let multi: [String]
+    /// The selected display's span is being shown for arranging.
     let picture: Bool
     let setup: DisplaySetup?
 
@@ -212,7 +166,7 @@ private struct DisplayMapCanvas: View {
                 ForEach(map.tiles, id: \.key) { t in tile(t, fit: f) }
                 guides(fit: f)
                 buttons
-                    .frame(width: geo.size.width - 2 * Space.xs, height: buttonRoom, alignment: .bottomTrailing)
+                    .frame(width: geo.size.width - 2 * Space.xs, height: buttonRoom, alignment: .bottom)
                     .offset(x: Space.xs, y: geo.size.height - buttonRoom - Space.xs)
             }
         }
@@ -221,21 +175,31 @@ private struct DisplayMapCanvas: View {
     @ViewBuilder
     private var buttons: some View {
         HStack(spacing: Space.xs) {
+            if picture {
+                Text("Drag to arrange")
+                    .settingsText(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.leading, Space.xs)
+            }
+            Spacer(minLength: Space.xs)
             if picture, let g = map.group {
                 Button(scaled: "Reset to macOS Arrangement") {
                     let id = g.id
                     Motion.run { center.updateSpan(id) { $0 = SpanArrange.reset($0) } }
+                    if let saved = center.current?.spans.first(where: { $0.id == id }) { center.showArrangement(saved) }
                 }
                 .disabled(!g.members.contains { $0.originMM != nil })
                 .help("Place the displays as System Settings › Displays arranges them")
+                .fixedSize()
             }
             if roster.displays.count > 1 {
                 Button(scaled: "Identify") { center.identify() }
                     .help("Shows each display's number on it for a few seconds")
+                    .fixedSize()
             }
         }
         .controlSize(.small)
-        .fixedSize()
     }
 
     private func number(_ key: String) -> Int { (roster.displays.firstIndex { $0.key == key } ?? -1) + 1 }
@@ -243,13 +207,12 @@ private struct DisplayMapCanvas: View {
     private func tile(_ t: DisplayMapModel.Tile, fit f: Fit) -> some View {
         let r = rect(t)
         let w = max(r.width * f.k - 3, 1), h = max(r.height * f.k - 3, 1)
-        // (Same on all has no rows for one display: nothing shows as picked.)
-        let isSelected = t.key == selected && setup?.play != .same
+        let isSelected = multi.isEmpty ? t.key == selected : multi.contains(t.key)
         let out = picture && !t.member
         let name = roster.display(t.key)?.name ?? "Display"
-        // Own settings in effect here (Different on each, or beside / under a span on what it
-        // doesn't cover): the dot, and a mark for a surface that's Off, a colour or an image.
-        let own = setup.map { $0.ownSettingsApply && !center.effectiveOwn(t.key, in: $0).isEmpty } ?? false
+        // Own settings in effect here (all of them, or what its span doesn't cover): the dot, and
+        // a mark for a surface that's Off, a colour or an image.
+        let own = setup.map { !center.effectiveOwn(t.key, in: $0).isEmpty } ?? false
         let marks = setup.map { s in TileMark.marks(DisplaySurface.allCases.map { center.content(t.key, in: s, surface: $0) }) } ?? []
         let shape = RoundedRectangle(cornerRadius: console ? 3 : 6, style: .continuous)
         let fill: Color = console ? (isSelected ? ConsoleInk.surfaceHigh : ConsoleInk.surface)
@@ -264,8 +227,13 @@ private struct DisplayMapCanvas: View {
             .opacity(out ? 0.5 : 1)
             .contentShape(shape)
             .offset(x: f.offset.x + r.minX * f.k + 1.5, y: f.offset.y + r.minY * f.k + 1.5)
-            .onTapGesture { Motion.run { center.select(t.key) } }
+            .onTapGesture {
+                // ⇧ or ⌘: several displays, to span them.
+                let several = !NSEvent.modifierFlags.intersection([.shift, .command]).isEmpty && roster.displays.count > 1
+                Motion.run { several ? center.toggleMulti(t.key) : center.select(t.key) }
+            }
             .gesture(drag(t, k: f.k), including: picture && t.member ? .all : .subviews)
+            .help(roster.displays.count > 1 ? "Click to select · ⇧-click to select several, to span them" : "")
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Display \(number(t.key)), \(name)\(out ? ", not in the picture" : "")"
                                 + (picture && t.member && t.estimated ? ", size estimated" : "")
@@ -296,7 +264,10 @@ private struct DisplayMapCanvas: View {
                 }()
                 dragKey = nil
                 snap = nil
-                if let moved { center.updateSpan(moved.id) { $0 = moved } }
+                if let moved {
+                    center.updateSpan(moved.id) { $0 = moved }
+                    center.showArrangement(moved)   // the lines linger a moment, then fade
+                }
             }
     }
 

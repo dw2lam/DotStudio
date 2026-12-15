@@ -436,23 +436,29 @@ enum UIShots {
             })
         }))
 
-        // Settings › Displays (issues #7 and #5; DisplaysSettingsView.swift, DisplayMap.swift,
-        // SpanArrangeEditor.swift): the map and the one question, in each of its three answers,
-        // with two displays (the first real one + a made-up LG: setDemo) and three (+ a made-up
-        // DELL whose size is estimated: setDemoThree). A remembered projector (not connected)
-        // with settings of its own and a second saved setup. Each its own: the LG selected (its
-        // own styles, music, quality). One picture: every display in it, a bezel, a style; the
-        // DELL selected in the three (its estimated size); the alignment windows built, never
-        // ordered in. Plus the remembered projector selected, and One picture with the built-in
-        // left out. Normal sheet (900×700, and tall to see everything) and the smallest (760×540).
-        // Per-surface content: each-content (the LG: a colour screensaver, a photo wallpaper; music
-        // on the LG, backdrop continuing), each-off (the DELL: both Off); picture-mixed (a
-        // wallpaper-only span of two, the DELL left out with its own rows), picture-member (the
-        // LG in it: its own Screensaver row under "The span covers its wallpaper").
-        // Then the new-display card, "Switched to …", "Not set on …" and the menu-bar items.
+        // Settings › Displays (issues #7, #5 and #9; DisplaysSettingsView.swift, DisplayMap.swift,
+        // SpanArrangeEditor.swift): the map and the selected display's panel. One display (the
+        // first real one: the panel and the Span teaser); two (+ a made-up LG); three (+ a
+        // made-up DELL whose size is estimated: setDemoThree). A remembered projector (not
+        // connected, never shown on the map) with settings of its own and a second saved setup
+        // (Setups lists it). Tags: none (nothing set,
+        // the LG selected), colour (the LG's screensaver a colour), off (the DELL: both Off),
+        // span-image (the first two spanned, the DELL's screensaver a built-in photo, the DELL
+        // selected), span-member (the same desk, the LG selected: the Span section; the lines
+        // shown once, as an edit does — windows built, never ordered in), span-covers (a
+        // wallpaper-only span: the member keeps its own Screensaver row), multi (LG + DELL
+        // ⇧-selected: Span These Displays), more (More open on the LG with settings of its own),
+        // setup-swiped (the Meeting room setup's row swiped open: Delete showing).
+        // Normal sheet (900×700, tall to see everything)
+        // and the smallest (760×540). Then the teardown probe, the new-display card, "Switched
+        // to …", "Not set on …" and the menu-bar items.
         let lgD = DisplayRoster.demoDisplay, dell = DisplayRoster.demoDisplay2
         let displaysBase: (Int) -> (Stage) -> Void = { n in { st in
-            if n == 3 { DisplayRoster.shared.setDemoThree() } else { DisplayRoster.shared.setDemo(n == 2) }
+            switch n {
+            case 1: DisplayRoster.shared.setDemoSingle()
+            case 3: DisplayRoster.shared.setDemoThree()
+            default: DisplayRoster.shared.setDemo(true)
+            }
             DisplaySetupCenter.shared.sync(reason: "shots")
             WallpaperController.shared.update { $0.enabled = true; $0.presetID = st.wallpaper }
             st.model.library.updateOwnSettings("DEMO-PROJECTOR", name: "Epson Projector") {
@@ -473,57 +479,44 @@ enum UIShots {
         let displaysPrep: (Int, String) -> (Stage) -> Void = { n, tag in { st in
             displaysBase(n)(st)
             let c = DisplaySetupCenter.shared
+            let first = DisplayRoster.shared.displays.first?.key ?? ""
+            let photo = DisplayImage.builtInNames().first ?? "01-calahonda-cliff.jpg"
             switch tag {
-            case "each", "remembered":
-                c.setOverride(lgD.key) { $0.screensaverStyle = st.night; $0.wallpaperStyle = st.scene; $0.music = .off; $0.quality = "efficient" }
-                if n == 3 { c.setOverride(dell.key) { $0.wallpaperOn = false } }
-                c.setPlay(.each)
-                c.select(tag == "remembered" ? "DEMO-PROJECTOR" : lgD.key)
-            case "each-content", "each-off":
-                // What a display shows, each surface separately: the LG a colour screensaver and a
-                // built-in photo wallpaper; the DELL's screensaver and wallpaper Off. Music on the
-                // LG, the backdrop continuing onto the others.
-                let photo = DisplayImage.builtInNames().first ?? "01-calahonda-cliff.jpg"
-                c.setOverride(lgD.key) {
-                    $0.screensaver = .color("#1d3557")
-                    $0.wallpaper = .image(DisplayImage(file: photo, builtIn: true, fill: .fit))
-                }
-                if n == 3 { c.setOverride(dell.key) { $0.screensaver = .off; $0.wallpaper = .off } }
-                c.setPlay(.each)
-                c.setMusic(MusicPlacement(target: .one(lgD.key), others: .backdrop))
-                c.select(tag == "each-off" && n == 3 ? dell.key : lgD.key)
-            case "picture-mixed", "picture-member":
-                // Two span the wallpaper, the third plays on its own: the DELL left out with a
-                // colour screensaver and its own style on the wallpaper; the LG (a member) keeps
-                // its own screensaver (the span covers only the wallpaper). Music on every
-                // display: which member carries it inside the span.
-                c.setPlay(.picture)
-                if let id = c.current?.spans.first?.id {
-                    c.updateSpan(id) { $0.bezelMM = 8; $0.style = st.scene; $0.covers = .wallpaper }
-                    if n == 3 { c.setInPicture(dell.key, false) }
-                    c.openArrangement(id)
-                }
-                if n == 3 { c.setOverride(dell.key) { $0.screensaver = .color("#e63946"); $0.wallpaper = .style(st.night) } }
-                c.setOverride(lgD.key) { $0.screensaver = .style(st.night) }
-                c.select(tag == "picture-member" || n < 3 ? lgD.key : dell.key)
-            case "picture", "picture-out":
-                c.setPlay(.picture)
-                if let id = c.current?.spans.first?.id {
-                    c.updateSpan(id) { $0.bezelMM = 8; $0.style = st.scene }
-                    if tag == "picture-out", let first = DisplayRoster.shared.displays.first { c.setInPicture(first.key, false) }
-                    c.openArrangement(id)   // as the map does when it appears (windows built, never ordered in)
-                }
-                c.select(tag == "picture-out" ? DisplayRoster.shared.displays.first?.key : n == 3 ? dell.key : lgD.key)
-            default:
-                c.setPlay(.same)
+            case "colour":
+                c.setOverride(lgD.key) { $0.screensaver = .color("#1d3557") }
                 c.select(lgD.key)
+            case "off":
+                c.setOverride(dell.key) { $0.screensaver = .off; $0.wallpaper = .off }
+                c.select(dell.key)
+            case "span-image", "span-member", "span-covers":
+                // The first two spanned (a bezel, a style), the DELL beside them showing a photo.
+                if let id = c.createSpan([first, lgD.key]) {
+                    c.updateSpan(id) { $0.bezelMM = 8; $0.style = st.scene; if tag == "span-covers" { $0.covers = .wallpaper } }
+                    if tag == "span-member", let g = c.current?.spans.first(where: { $0.id == id }) { c.showArrangement(g) }
+                }
+                c.setOverride(dell.key) { $0.screensaver = .image(DisplayImage(file: photo, builtIn: true, fill: .fit)) }
+                if tag == "span-covers" { c.setOverride(lgD.key) { $0.screensaver = .style(st.night) } }
+                c.select(tag == "span-image" ? dell.key : lgD.key)
+            case "multi":
+                c.select(lgD.key)
+                c.toggleMulti(dell.key)
+            case "setup-swiped":
+                // A saved setup's row swiped open: its red Delete showing.
+                c.select(lgD.key)
+                c.revealedLeading = false
+                c.revealedSetup = st.model.library.displaySetups?.first { $0.displays == ["DEMO-PROJECTOR"] }?.id
+            case "more":
+                c.setOverride(lgD.key) { $0.frameRateLimit = 30; $0.music = .off; $0.wallpaper = .style(st.scene) }
+                c.select(lgD.key)
+                c.moreOpen = true
+            default:
+                c.select(n == 1 ? first : lgD.key)
             }
-            FileHandle.standardOutput.write(Data(("displays-\(n)-\(tag): \(c.current?.play.rawValue ?? "-"), "
+            FileHandle.standardOutput.write(Data(("displays-\(n)-\(tag): \(c.current.map { st.model.library.play(of: $0).rawValue } ?? "-"), "
                 + "alignment windows \(c.alignmentWindowCount) \(c.alignmentSummary)\n").utf8))
         } }
-        let displayShots: [(Int, String)] = [(1, "same"), (2, "same"), (2, "each"), (2, "picture"), (3, "same"), (3, "each"), (3, "picture"),
-                                             (3, "picture-out"), (3, "remembered"), (3, "each-content"), (3, "each-off"),
-                                             (3, "picture-mixed"), (3, "picture-member")]
+        let displayShots: [(Int, String)] = [(1, "none"), (2, "none"), (3, "none"), (3, "colour"), (3, "off"), (3, "span-image"),
+                                             (3, "span-member"), (3, "span-covers"), (3, "multi"), (3, "more"), (3, "setup-swiped")]
         for (n, tag) in displayShots {
             s.append(Screen(name: "displays-\(n)-\(tag)", frame: .fit(width: 900, minHeight: 700), prepare: displaysPrep(n, tag),
                             view: { _ in AnyView(SettingsView().frame(width: 900, height: 700)) }))
@@ -532,6 +525,46 @@ enum UIShots {
             s.append(Screen(name: "displays-\(n)-\(tag)-small", frame: .fit(width: 760, minHeight: 540), prepare: displaysPrep(n, tag),
                             view: { _ in AnyView(SettingsView().frame(width: 760, height: 540)) }))
         }
+        // Issue #9's stuck grid: the alignment lines come down on every way out of arranging —
+        // the pane disappearing, Settings closed / another pane, the app in the background, a
+        // window losing key, and on their own `linger` seconds after the last edit — and the
+        // map's selection resets. Prints "teardown probe: PASS" (or what failed); the PNG is a
+        // plain label. Windows are built, never ordered in.
+        s.append(Screen(name: "displays-teardown", frame: .fixed(CGSize(width: 360, height: 120)), prepare: { st in
+            displaysBase(3)(st)
+            let c = DisplaySetupCenter.shared
+            var fails: [String] = []
+            guard let first = DisplayRoster.shared.displays.first?.key, let id = c.createSpan([first, lgD.key]) else {
+                FileHandle.standardOutput.write(Data("teardown probe: FAIL (no span)\n".utf8)); return
+            }
+            func flash() -> Bool {
+                guard let g = c.current?.spans.first(where: { $0.id == id }) else { return false }
+                c.showArrangement(g)
+                return c.alignmentWindowCount > 0
+            }
+            func expectDown(_ what: String) {
+                if c.alignmentWindowCount != 0 || c.arranging != nil { fails.append(what) }
+            }
+            if !flash() { fails.append("lines never shown") }
+            c.paneDisappeared(); expectDown("pane disappeared")
+            _ = flash(); st.model.settingsPane = .general; expectDown("another pane")
+            st.model.settingsPane = .displays
+            _ = flash(); st.model.settingsPane = nil; expectDown("Settings closed")
+            st.model.settingsPane = .displays
+            _ = flash(); NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp); expectDown("app in the background")
+            let other = NSWindow(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: true)
+            _ = flash(); NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: other); expectDown("a window lost key")
+            _ = flash(); NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: other); expectDown("a window closed")
+            _ = flash()
+            RunLoop.main.run(until: Date().addingTimeInterval(DisplaySetupCenter.linger + 0.5))
+            expectDown("faded after the last edit")
+            c.select(lgD.key); c.toggleMulti(dell.key); c.moreOpen = true
+            st.model.settingsPane = nil
+            if c.selected != nil || !c.multi.isEmpty || c.moreOpen { fails.append("selection kept after Settings closed") }
+            st.model.settingsPane = .displays
+            FileHandle.standardOutput.write(Data(("teardown probe: " + (fails.isEmpty ? "PASS" : "FAIL " + fails.joined(separator: ", "))
+                + " (live alignment windows now \(c.alignmentWindowCount))\n").utf8))
+        }, view: { _ in AnyView(Text("Alignment teardown probe — see the log").padding().frame(width: 360, height: 120)) }))
 
         let newDisplay: (Stage) -> Void = { st in
             DisplayRoster.shared.setDemoThree()

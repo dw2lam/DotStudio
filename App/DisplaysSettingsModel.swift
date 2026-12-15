@@ -7,9 +7,16 @@
 //      pins change → DisplaySetups.sync: the saved setup for this set comes back (or a new one is
 //      made from the one it grew out of), and pins set elsewhere (a card's Displays menu, an
 //      assistant) are taken into the setup.
-//    • Settings › Displays edits the setup itself (`edit`: how the desk plays, the picture) or
-//      a display's own settings (`setOverride`: stored per display, connected or remembered),
-//      then mirrors the pins. `selected` is the display the map has picked.
+//    • Settings › Displays edits the setup itself (`edit`: its spans, music) or a display's own
+//      settings (`setOverride`: stored per display, connected or remembered — they always apply),
+//      then mirrors the pins. `selected` is the display the map has picked (`multi`: several,
+//      ⇧/⌘-clicked, to span); both reset when the pane goes away.
+//    • The alignment lines on the real displays (SpanAlignmentWindows) show only WHILE a span is
+//      being arranged — a drag on the map, a Size or Bezel edit — and fade out `linger` seconds
+//      after the last one. They're torn down whenever the Displays pane goes away (onDisappear,
+//      Settings closed or another pane), a window closes or resigns key, or the app goes to the
+//      background (issue #9: they used to stay up for as long as the map showed a span, and
+//      came back on reopening).
 //    • A display never seen before (Ask): a quiet card — "<Name> connected. DotStudio isn't its
 //      screensaver yet." — only when the wallpaper store says DotStudio isn't its screensaver.
 //    • Which connected displays have DotStudio as their screensaver (macOS keeps it per display and
@@ -69,6 +76,26 @@ final class DisplaySetupCenter: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.refreshChosen() }
             .store(in: &subs)
+        // Leaving Settings › Displays (Done, Esc, another pane): nothing of it stays up, and it
+        // opens fresh next time. ($settingsPane fires in willSet, with the new value.)
+        model.$settingsPane
+            .removeDuplicates()
+            .sink { [weak self] pane in if pane != .displays { self?.paneDisappeared() } }
+            .store(in: &subs)
+        // The lines never outlive the moment: the app in the background, a window closing or
+        // losing key (the main window put away hides the Settings sheet without a disappear).
+        let nc = NotificationCenter.default
+        for name in [NSApplication.didResignActiveNotification, NSApplication.didHideNotification] {
+            nc.publisher(for: name).sink { [weak self] _ in self?.closeArrangement() }.store(in: &subs)
+        }
+        for name in [NSWindow.willCloseNotification, NSWindow.didResignKeyNotification] {
+            nc.publisher(for: name)
+                .sink { [weak self] n in
+                    guard let self, let w = n.object as? NSWindow, !SpanAlignmentWindows.owns(w) else { return }
+                    self.closeArrangement()
+                }
+                .store(in: &subs)
+        }
     }
 
     private var connected: [DisplaySetups.Connected] {
@@ -153,15 +180,24 @@ final class DisplaySetupCenter: ObservableObject {
 
     // MARK: Actions (Settings › Displays)
 
-    /// How the connected displays play: Same on all / Each its own / One picture.
-    func setPlay(_ play: DisplaySetup.Play) {
-        Breadcrumbs.note("displays: \(play.rawValue)")
-        edit { $0.setPlay(play, order: DisplayRoster.shared.displays.map(\.key)) }
-        if play != .picture { closeArrangement() }
+    /// Shots and demos: how the desk plays, as dotstudio-mcp's displays.mode sets it (Settings ›
+    /// Displays no longer asks).
+    func setDemo(play: DisplaySetup.Play) {
+        guard let model else { return }
+        let conn = connected
+        guard !conn.isEmpty else { return }
+        var lib = model.library
+        var wall = WallpaperController.shared.settings.displayStyles
+        DisplaySetups.editAll(&lib, wallpaperPins: &wall, connected: conn) { l, s in
+            DisplaySetups.setPlay(&l, &s, play, order: conn.map(\.key))
+        }
+        if lib != model.library { model.library = lib }
+        if wall != WallpaperController.shared.settings.displayStyles { WallpaperController.shared.update { $0.displayStyles = wall } }
     }
 
-    /// One of a display's own settings (nil = "Uses the default"). It belongs to the display —
-    /// connected or remembered — and doesn't change how the desk plays.
+    /// One of a display's own settings (nil = "Same as others"). It belongs to the display —
+    /// connected or remembered — and plays at once (its desk's `mode` becomes custom, what older
+    /// builds read: takeOwn).
     func setOverride(_ key: String, _ change: (inout DisplayOverrides) -> Void) {
         guard let model else { return }
         let conn = connected
@@ -169,7 +205,7 @@ final class DisplaySetupCenter: ObservableObject {
         var lib = model.library
         let w = WallpaperController.shared
         var wall = w.settings.displayStyles
-        DisplaySetups.editDisplay(&lib, wallpaperPins: &wall, connected: conn, key: key, takeEffect: false, change)
+        DisplaySetups.editDisplay(&lib, wallpaperPins: &wall, connected: conn, key: key, takeEffect: true, change)
         if !conn.isEmpty { lastKeys = conn.map(\.key).sorted() }
         if lib != model.library {
             model.library = lib
@@ -254,18 +290,70 @@ final class DisplaySetupCenter: ObservableObject {
         if selected == key { selected = nil }
     }
 
-    /// Take a display out of its span group.
-    func removeFromSpan(_ key: String) { edit { $0.removeFromSpan(key) } }
+    /// Take a display out of its span group (a group left with one display ends).
+    func leaveSpan(_ key: String) {
+        Breadcrumbs.note("displays: leave a span")
+        if let g = current?.span(containing: key), arranging == g.id { closeArrangement() }
+        edit { $0.removeFromSpan(key) }
+    }
+
+    /// A display joins a span group (leaving any other).
+    func joinSpan(_ key: String, _ id: UUID) {
+        Breadcrumbs.note("displays: join a span")
+        edit { $0.setState(key, .spanned(id)) }
+    }
 
     // MARK: Selection (the display map)
 
     /// The display whose settings show under the map (a connected one, or a remembered one);
     /// nil = the first connected display.
     @Published var selected: String?
+    /// Displays ⇧/⌘-clicked on the map, in click order (two or more: "Span These Displays");
+    /// empty = one display is selected.
+    @Published private(set) var multi: [String] = []
+    /// The selected display's "More" rows are open.
+    @Published var moreOpen = false
 
     func select(_ key: String?) {
+        if !multi.isEmpty { multi = [] }
         guard selected != key else { return }
         selected = key
+    }
+
+    /// ⇧/⌘-click: add a connected display to the selection, or take it out (from one selected
+    /// display, it and the clicked one). Back to one: that one is selected.
+    func toggleMulti(_ key: String) {
+        let roster = DisplayRoster.shared
+        guard roster.display(key) != nil else { select(key); return }
+        var m = multi
+        if m.isEmpty, let s = selected ?? roster.displays.first?.key, roster.display(s) != nil { m = [s] }
+        if let i = m.firstIndex(of: key) { m.remove(at: i) } else { m.append(key) }
+        if m.count < 2 {
+            multi = []
+            selected = m.first ?? key
+        } else {
+            multi = m
+        }
+    }
+
+    /// "Span These Displays": the multi-selection becomes one span group (in the roster's order);
+    /// the first stays selected, so the span's rows show.
+    func spanSelected() {
+        let order = DisplayRoster.shared.displays.map(\.key)
+        let keys = multi.sorted { (order.firstIndex(of: $0) ?? 0) < (order.firstIndex(of: $1) ?? 0) }
+        guard keys.count >= 2 else { return }
+        createSpan(keys)
+        multi = []
+        selected = keys.first
+    }
+
+    /// The Displays pane went away (or Settings closed): the lines down, the map fresh next time.
+    func paneDisappeared() {
+        closeArrangement()
+        if selected != nil { selected = nil }
+        if !multi.isEmpty { multi = [] }
+        if moreOpen { moreOpen = false }
+        if revealedSetup != nil { revealedSetup = nil }
     }
 
     /// Displays DotStudio remembers that aren't connected, the most recently seen first.
@@ -277,24 +365,6 @@ final class DisplaySetupCenter: ObservableObject {
 
     /// A display's own settings (connected or remembered).
     func ownSettings(_ key: String) -> DisplayOverrides { model?.library.ownSettings(key) ?? DisplayOverrides() }
-
-    /// Put a connected display in or out of the picture (the group it's in, else `group`, else
-    /// the first). A group never drops below two displays here.
-    func setInPicture(_ key: String, _ on: Bool, group: UUID? = nil) {
-        edit { s in
-            if on {
-                guard s.span(containing: key) == nil, s.displays.contains(key) else { return }
-                if let id = group ?? s.spans.first?.id {
-                    s.setState(key, .spanned(id))
-                } else {
-                    s.setPlay(.picture, order: DisplayRoster.shared.displays.map(\.key))
-                }
-            } else {
-                guard let g = s.span(containing: key), g.members.count > 2 else { return }
-                s.removeFromSpan(key)
-            }
-        }
-    }
 
     // MARK: Spans (#5)
 
@@ -316,7 +386,7 @@ final class DisplaySetupCenter: ObservableObject {
         }
     }
 
-    /// Unlink: every member plays on its own again (as the setup's mode says).
+    /// Unlink: every member plays on its own again (its own settings, else the same as the others).
     func unlinkSpan(_ id: UUID) {
         if arranging == id { closeArrangement() }
         edit { s in
@@ -346,41 +416,52 @@ final class DisplaySetupCenter: ObservableObject {
         return out
     }
 
-    // MARK: The arrangement editor (#5)
+    // MARK: Arranging a span (#5): the alignment lines on the real displays
 
-    /// The span group whose arrangement editor is open (one at a time).
+    /// The span group being arranged right now (lines up), if any.
     @Published private(set) var arranging: UUID?
     private var alignment: SpanAlignmentWindows?
-
-    /// Open the editor: alignment lines on the real displays until it closes.
-    func openArrangement(_ id: UUID) {
-        guard arranging != id else { return }
-        closeArrangement()
-        arranging = id
-        Breadcrumbs.note("displays: arranging a span")
-        if let g = current?.spans.first(where: { $0.id == id }) { showArrangement(g) }
-    }
+    private var lingerTimer: Timer?
+    /// How long the lines stay after the last edit before they fade.
+    static let linger: TimeInterval = 1.5
 
     /// A drag in progress: the real displays follow `group` — the wallpaper's slices and the
     /// alignment lines — before anything is saved.
     func previewArrangement(_ group: SpanGroup) { arrangement(group, live: true) }
 
-    /// The saved group (after a drop, or a row's edit): the wallpaper plays it as saved; the
-    /// alignment lines follow it.
+    /// An edit made (a drop, Size, Bezel gap, Reset to macOS Arrangement): the wallpaper plays it
+    /// as saved; the lines show it, then fade `linger` seconds later.
     func showArrangement(_ group: SpanGroup) { arrangement(group, live: false) }
 
     private func arrangement(_ group: SpanGroup, live: Bool) {
-        guard arranging == group.id else { return }
         WallpaperController.shared.previewSpan(live ? group : nil)
         let displays = spanDisplays
-        guard let layout = SpanGeometry.solve(group, displays: displays) else { alignment?.close(); alignment = nil; return }
+        guard let layout = SpanGeometry.solve(group, displays: displays) else { closeArrangement(); return }
+        arranging = group.id
         let numbers = Dictionary(DisplayRoster.shared.displays.enumerated().map { ($1.key, $0 + 1) }, uniquingKeysWith: { a, _ in a })
         if alignment == nil { alignment = SpanAlignmentWindows() }
         alignment?.show(layout, numbers: numbers, names: Dictionary(displays.map { ($0.key, $0.name ?? "Display") },
                                                                      uniquingKeysWith: { a, _ in a }))
+        lingerTimer?.invalidate()
+        lingerTimer = Timer.scheduledTimer(withTimeInterval: Self.linger, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.fadeArrangement() }
+        }
     }
 
+    /// The lines fade out and close (a drag still under way keeps its wallpaper preview).
+    private func fadeArrangement() {
+        lingerTimer?.invalidate()
+        lingerTimer = nil
+        guard let a = alignment else { arranging = nil; return }
+        alignment = nil
+        arranging = nil
+        a.fadeOut()
+    }
+
+    /// Everything down at once: the lines, the timer, the wallpaper's preview.
     func closeArrangement() {
+        lingerTimer?.invalidate()
+        lingerTimer = nil
         guard arranging != nil || alignment != nil else { return }
         arranging = nil
         alignment?.close()
@@ -388,8 +469,8 @@ final class DisplaySetupCenter: ObservableObject {
         WallpaperController.shared.previewSpan(nil)
     }
 
-    /// Alignment windows up now (self-tests and shots read it).
-    var alignmentWindowCount: Int { alignment?.count ?? 0 }
+    /// Alignment windows up now, of every SpanAlignmentWindows (self-tests and shots read it).
+    var alignmentWindowCount: Int { SpanAlignmentWindows.live }
     /// The alignment lines drawn on each display now (key → line count), for checks.
     var alignmentSummary: [String: Int] { alignment?.summary ?? [:] }
 
@@ -401,13 +482,33 @@ final class DisplaySetupCenter: ObservableObject {
         model.save()
     }
 
-    /// Forget a saved setup (never the current one: it would only be made again).
-    func delete(_ id: UUID) {
-        guard let model, id != current?.id, var setups = model.library.displaySetups else { return }
-        setups.removeAll { $0.id == id }
+    /// Forget a saved setup (never the current one: it would only be made again). Returns it and
+    /// where it was, for Undo.
+    @discardableResult
+    func delete(_ id: UUID) -> (setup: DisplaySetup, index: Int)? {
+        guard let model, id != current?.id, var setups = model.library.displaySetups,
+              let i = setups.firstIndex(where: { $0.id == id }) else { return nil }
+        Breadcrumbs.note("displays: delete a setup")
+        let gone = setups.remove(at: i)
+        if revealedSetup == id { revealedSetup = nil }
+        model.library.displaySetups = setups
+        model.save()
+        return (gone, i)
+    }
+
+    /// Undo a delete: the setup back where it was (unless one for the same displays exists again).
+    func restore(_ setup: DisplaySetup, at index: Int) {
+        guard let model else { return }
+        var setups = model.library.displaySetups ?? []
+        guard !setups.contains(where: { $0.id == setup.id || $0.displays == setup.displays }) else { return }
+        setups.insert(setup, at: min(max(index, 0), setups.count))
         model.library.displaySetups = setups
         model.save()
     }
+
+    /// The saved setup whose row is swiped open (its Delete showing), and on which side.
+    @Published var revealedSetup: UUID?
+    @Published var revealedLeading = false
 
     var newDisplayPolicy: DisplayPrefs.NewDisplay {
         model?.library.displayPrefsOrDefault.newDisplay ?? .ask
@@ -578,6 +679,9 @@ final class DisplaySetupCenter: ObservableObject {
     func resetForDemo() {
         closeArrangement()
         selected = nil
+        multi = []
+        moreOpen = false
+        revealedSetup = nil
         lastKeys = nil
         switchNote = nil
         demoChosen = nil

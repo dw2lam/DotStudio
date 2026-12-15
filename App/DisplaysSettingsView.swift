@@ -1,29 +1,24 @@
-//  DisplaysSettingsView.swift — Settings › Displays (issues #7 and #5), in both looks.
+//  DisplaysSettingsView.swift — Settings › Displays (issues #7, #5 and #9), in both looks.
 //
 //    1. The display map (DisplayMap.swift): every connected display to scale, numbered as
-//       Identify shows them; remembered displays that aren't connected under it, dimmed. A click
-//       selects a display.
-//    2. One question: how the displays play — Same on each · Different on each · Span across —
-//       and only that choice's rows under it:
-//         • Same on each: nothing more;
-//         • Different on each: the selected display's own settings, each "Default" until it's
-//           changed (a dot and Reset when it is): what its screensaver and its wallpaper show,
-//           each separately — the default, a style, a colour, an image (a built-in photo or a
-//           file copied into the store's media/) or Off — then the wallpaper's frame rate,
-//           quality, music and the lock screen picture. They belong to the display: stored once
-//           per display (Library.knownDisplays) and back on any desk it's plugged into;
-//         • Span across: the map edits the arrangement; the picture's rows (Style, Span: Both /
-//           Screensaver / Wallpaper, Fill, Bezel gap) and the selected display's: Part of the
-//           picture, its size — and its own rows for what the span doesn't cover (a display
-//           left out: all of them, so two can span while the third is off / a colour / an
-//           image / its own style) — SpanArrangeEditor.swift.
-//       A remembered display that isn't connected shows its own settings (and Forget) whatever
-//       the desk plays.
+//       Identify shows them. A click selects a display; ⇧/⌘-click selects several, to span them.
+//       Displays that aren't connected aren't shown (owner, #9): their own settings stay with
+//       them (Library.knownDisplays) and come back when plugged in.
+//    2. The selected display's panel, right under the map (no desk-wide mode first — #9):
+//         • its header: the number, the name, Reset All while it has settings of its own;
+//         • Screensaver and Wallpaper: Same as Others (the default) · a style · Colour · Image ·
+//           Off, each surface separately, with the colour well or the picture under it — for
+//           the surfaces its span doesn't cover;
+//         • Span: Not Spanned · Span with <a display> · Join Span (Displays 2 + 3) — or, in a
+//           span, Spanned with … · Leave Span; then the span's own section (SpanArrangeEditor:
+//           Covers, Style, Fill, Bezel gap, its Size; the map arranges it);
+//         • More (closed until opened): frame rate, quality, music and the lock screen picture.
+//       A display's own settings always apply (Shared/DisplaySetup.swift, "The 1.8 rule"); they
+//       belong to the display (Library.knownDisplays) and come back on any desk.
+//       Several displays selected: "Span These Displays" instead.
 //    3. Music (two displays or more): on every display, or on one (Main / a chosen display) with
-//       what the others do meanwhile (Keep playing · Backdrop continues · Artwork spans · Off) —
-//       DisplaySetup.music. While a span plays and music is on every display, which member
-//       carries music inside the span (SpanGroup.musicDisplay) is asked here too, so music has
-//       one place.
+//       what the others do meanwhile — DisplaySetup.music. With music on every display and the
+//       selected display in a span, which member carries music inside it (SpanGroup.musicDisplay).
 //    4. Setups: when a new display connects, and every saved combination (renamable, Delete).
 //
 //  No prose under the sections (owner, 2026-12): a short inline flag only where something
@@ -40,12 +35,10 @@ struct DisplaysSettingsSection: View {
     @ObservedObject private var roster = DisplayRoster.shared
     @ObservedObject private var center = DisplaySetupCenter.shared
     @ObservedObject private var wallpaper = WallpaperController.shared
-    @ScaledLength(relativeTo: .body) private var segmentWidth: CGFloat = SettingsMetrics.segmentWidth
 
-    /// The display whose rows show: the one picked on the map (connected or remembered), else
-    /// the first connected one.
+    /// The display whose panel shows: the one picked on the map, else the first connected one.
     private var selectedKey: String? {
-        if let s = center.selected, roster.display(s) != nil || model.library.knownDisplay(s) != nil { return s }
+        if let s = center.selected, roster.display(s) != nil { return s }
         return roster.displays.first?.key
     }
 
@@ -53,49 +46,26 @@ struct DisplaysSettingsSection: View {
 
     var body: some View {
         let setup = center.current
-        let play = setup?.play ?? .same
         let sel = selectedKey
-        let group = play == .picture ? (sel.flatMap { setup?.span(containing: $0) } ?? setup?.spans.first) : nil
+        let multi = center.multi.filter { roster.display($0) != nil }
+        let group = multi.count < 2 ? sel.flatMap { setup?.span(containing: $0) } : nil
         Section {
-            DisplayMap(setup: setup, selected: sel, group: group)
-            if setup != nil {
-                SettingsValueRow("How they play", valueWidth: segmentWidth) {
-                    ScaledSegmentedPicker(title: "How they play",
-                                          selection: Binding(get: { play }, set: { p in
-                                              // Span across needs a second display: with one, the
-                                              // choice stays put and the preview below says why
-                                              guard p != .picture || roster.displays.count > 1 else { return }
-                                              Motion.run { center.setPlay(p) }
-                                          }),
-                                          options: playOptions, fills: true)
-                }
-            }
+            DisplayMap(setup: setup, selected: sel, multi: multi.count >= 2 ? multi : [],
+                       group: group ?? setup?.spans.first, editing: group != nil)
         } header: {
             SettingsHeader("Displays", beta: true)
         }
         .consoleModuleSection()
+
+        if multi.count >= 2 {
+            SpanTheseSection(keys: multi)
+        } else if let setup, let sel, let d = roster.display(sel) {
+            DisplayPanel(display: d, number: number(d.key) ?? 1, setup: setup, own: model.library.ownSettings(d.key))
+        }
+        // One display: what spanning is, for when a second one connects.
         if roster.displays.count < 2 {
             OnePictureTeaser()
                 .consoleModuleSection()
-        }
-
-        if let sel, roster.display(sel) == nil, let known = model.library.knownDisplay(sel) {
-            DisplayOwnSettingsSection(key: sel, number: nil, name: known.name ?? "Display", connected: false,
-                                      overrides: known.own)
-        } else if let setup, let sel, let d = roster.display(sel) {
-            switch play {
-            case .same:
-                EmptyView()
-            case .each:
-                DisplayOwnSettingsSection(key: d.key, number: number(d.key), name: d.name, connected: true,
-                                          overrides: model.library.ownSettings(d.key))
-            case .picture:
-                if let group {
-                    PictureSection(group: group, setup: setup)
-                    PictureDisplaySection(display: d, number: number(d.key) ?? 0, group: group, setup: setup,
-                                          own: model.library.ownSettings(d.key))
-                }
-            }
         }
         if let setup, roster.displays.count > 1 {
             MusicPlacementSection(setup: setup, group: group)
@@ -103,11 +73,118 @@ struct DisplaysSettingsSection: View {
 
         SetupsSection(current: setup)
     }
+}
 
-    /// Named for what each does (owner, 2026-12-01: "Same on all" read as one screen; span must be
-    /// an explicit choice). Span across is always offered; with one display it explains instead.
-    private var playOptions: [(title: String, value: DisplaySetup.Play)] {
-        [("Same on each", .same), ("Different on each", .each), ("Span across", .picture)]
+/// The selected (connected) display: its own rows and the Span pop-up; the span's section when
+/// it's in one; More.
+private struct DisplayPanel: View {
+    @ObservedObject private var roster = DisplayRoster.shared
+    let display: DisplayInfo
+    let number: Int
+    let setup: DisplaySetup
+    let own: DisplayOverrides
+
+    var body: some View {
+        let group = setup.span(containing: display.key)
+        // Its own rows for what no span draws on it (a member keeps the other surface's).
+        let free = DisplaySurface.allCases.filter { !(group?.covers($0) ?? false) }
+        Section {
+            DisplayOwnRows(key: display.key, overrides: own, surfaces: free)
+            if roster.displays.count > 1 {
+                SpanRow(key: display.key, setup: setup)
+            }
+        } header: {
+            DisplayHeader(number: number, name: display.name) {
+                if !own.isEmpty { ResetAllButton(key: display.key) }
+            }
+        }
+        if let group {
+            SpanSection(group: group, display: display)
+        }
+        DisplayMoreSection(key: display.key, overrides: own)
+    }
+}
+
+/// Span: whether the display is in a span, and the way in or out — Not Spanned · Span with <a
+/// display> · Join Span (Displays 2 + 3); in a span: Spanned with … · Leave Span.
+private struct SpanRow: View {
+    @ObservedObject private var center = DisplaySetupCenter.shared
+    @ObservedObject private var roster = DisplayRoster.shared
+    let key: String
+    let setup: DisplaySetup
+
+    private enum Choice: Hashable { case none, with(String), join(UUID), current(UUID) }
+
+    private func number(_ k: String) -> Int { (roster.displays.firstIndex { $0.key == k } ?? -1) + 1 }
+    private func name(_ k: String) -> String { roster.display(k)?.name ?? setup.names[k] ?? "Display" }
+
+    /// "LG HDR 4K" for one display, "Displays 2 + 3" for several.
+    private func names(_ keys: [String]) -> String {
+        keys.count == 1 ? menuName(name(keys[0]), limit: 28)
+                        : "Displays " + keys.map { "\(number($0))" }.sorted().joined(separator: " + ")
+    }
+
+    var body: some View {
+        let g = setup.span(containing: key)
+        LabeledContent {
+            ContentPopUp(title: "Span", selection: Binding(get: { g.map { .current($0.id) } ?? .none }, set: pick),
+                         groups: choices(g))
+        } label: {
+            Text("Span")
+        }
+    }
+
+    private func choices(_ g: SpanGroup?) -> [[(title: String, value: Choice)]] {
+        if let g {
+            let others = g.members.map(\.key).filter { $0 != key }
+            return [[("Spanned with \(names(others))", .current(g.id))], [("Leave Span", .none)]]
+        }
+        var ways: [(title: String, value: Choice)] = []
+        for d in roster.displays where d.key != key && setup.span(containing: d.key) == nil {
+            ways.append(("Span with \(menuName(d.name, limit: 28))", .with(d.key)))
+        }
+        for sg in setup.spans {
+            ways.append(("Join Span (\(names(sg.members.map(\.key))))", .join(sg.id)))
+        }
+        return [[("Not Spanned", .none)], ways].filter { !$0.isEmpty }
+    }
+
+    private func pick(_ c: Choice) {
+        let k = key
+        switch c {
+        case .current: return
+        case .none:
+            Motion.run { center.leaveSpan(k) }
+        case .with(let other):
+            let order = roster.displays.map(\.key)
+            let pair = [k, other].sorted { (order.firstIndex(of: $0) ?? 0) < (order.firstIndex(of: $1) ?? 0) }
+            Motion.run { _ = center.createSpan(pair) }
+        case .join(let id):
+            Motion.run { center.joinSpan(k, id) }
+        }
+    }
+}
+
+/// Several displays selected on the map (⇧/⌘-click): span them.
+private struct SpanTheseSection: View {
+    @ObservedObject private var center = DisplaySetupCenter.shared
+    @ObservedObject private var roster = DisplayRoster.shared
+    let keys: [String]
+
+    var body: some View {
+        let numbers = keys.compactMap { k in roster.displays.firstIndex { $0.key == k }.map { $0 + 1 } }.sorted()
+        Section {
+            LabeledContent {
+                Button(scaled: "Span These Displays") { Motion.run { center.spanSelected() } }
+                    .fixedSize()
+            } label: {
+                HStack(spacing: Space.xxs) {
+                    ForEach(numbers, id: \.self) { DisplayNumberBadge(number: $0) }
+                }
+            }
+        } header: {
+            SettingsHeader("\(keys.count) Displays Selected")
+        }
     }
 }
 
@@ -145,44 +222,7 @@ struct OverrideLabel: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(console ? ConsoleInk.signalInk : Color.accentColor)
-                .help("Back to the default")
-            }
-        }
-    }
-}
-
-/// One display's own settings (Each its own, a display beside a span, or a remembered display):
-/// each "Default" until it's changed.
-private struct DisplayOwnSettingsSection: View {
-    @State private var confirmForget = false
-    @ObservedObject private var center = DisplaySetupCenter.shared
-    let key: String
-    let number: Int?
-    let name: String
-    let connected: Bool
-    let overrides: DisplayOverrides
-
-    var body: some View {
-        Section {
-            DisplayOwnRows(key: key, overrides: overrides)
-        } header: {
-            DisplayHeader(number: number, name: name, detail: connected ? nil : "Not connected") {
-                HStack(spacing: Space.s) {
-                    if !overrides.isEmpty { ResetAllButton(key: key) }
-                    if !connected {
-                        Button { confirmForget = true } label: { Text("Forget").settingsText(.caption) }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.red)
-                            .fixedSize()
-                            .help("Forget this display and its settings")
-                            .confirmationDialog("Forget \(name)?", isPresented: $confirmForget) {
-                                Button("Forget", role: .destructive) { Motion.run { center.forget(key) } }
-                                Button("Cancel", role: .cancel) {}
-                            } message: {
-                                Text("Its own settings are removed. If you plug it in again it starts with the default.")
-                            }
-                    }
-                }
+                .help("Back to the same as the others")
             }
         }
     }
@@ -199,14 +239,13 @@ struct ResetAllButton: View {
             .buttonStyle(.plain)
             .foregroundStyle(console ? ConsoleInk.signalInk : Color.accentColor)
             .fixedSize()
-            .help("Every setting of this display back to the default")
+            .help("Every setting of this display back to the same as the others")
     }
 }
 
-/// A display's own rows, for the surfaces no span covers (`surfaces`): what its screensaver and
-/// its wallpaper show — Default · a style · Colour · Image · Off, with the colour or the picture
-/// under it — then, while the wallpaper isn't Off, its frame rate, quality and music, and the
-/// lock screen picture. Rows only (the caller's Section holds them).
+/// A display's own content rows, for the surfaces no span covers (`surfaces`): what its
+/// screensaver and its wallpaper show — Same as Others · a style · Colour · Image · Off, with the
+/// colour or the picture under it. Rows only (the caller's Section holds them).
 struct DisplayOwnRows: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject private var wallpaper = WallpaperController.shared
@@ -225,13 +264,67 @@ struct DisplayOwnRows: View {
             DisplayContentRows(key: key, surface: .wallpaper, content: o.wallpaper,
                                styles: w.followsScreensaver ? model.library.presets.filter { $0.id == o.wallpaper?.styleID }
                                                             : model.library.presets,
-                               defaultName: w.followsScreensaver ? "Same as Screensaver" : wallpaper.currentPreset?.name)
-            if o.wallpaperContent != .off { wallpaperRows(o, w) }
-            Toggle(isOn: Binding(get: { o.lockPicture ?? w.lockScreen },
-                                 set: { v in set { $0.lockPicture = v == w.lockScreen ? nil : v } })) {
-                OverrideLabel(title: "Lock screen picture", overridden: o.lockPicture != nil) { set { $0.lockPicture = nil } }
+                               defaultName: w.followsScreensaver ? nil : wallpaper.currentPreset?.name)
+        }
+    }
+
+    /// The screensaver's default by name: its one style, else "Playlist".
+    private var screensaverDefault: String? {
+        let l = model.library.screensaverLineup
+        guard !l.rotates, l.night == nil, let id = l.playlist.first else { return l.playlist.isEmpty ? nil : "Playlist" }
+        return model.preset(id)?.name
+    }
+}
+
+/// More (closed until opened): the display's frame rate, quality and music on the wallpaper —
+/// while its wallpaper isn't Off — and the lock screen picture. Only with the live wallpaper on
+/// (they're all about it).
+struct DisplayMoreSection: View {
+    @EnvironmentObject var model: AppModel
+    @ObservedObject private var wallpaper = WallpaperController.shared
+    @ObservedObject private var center = DisplaySetupCenter.shared
+    @Environment(\.consoleSettings) private var console
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let key: String
+    let overrides: DisplayOverrides
+
+    /// Settings of its own in here (the header says so while it's closed).
+    private var changed: Bool {
+        let o = overrides
+        return o.frameRateLimit != nil || o.quality != nil || o.music != nil || o.lockPicture != nil
+    }
+
+    var body: some View {
+        let w = wallpaper.settings
+        if w.enabled {
+            let o = overrides
+            Section {
+                Button {
+                    withAnimation(Motion.pick(Motion.snappy, reduceMotion: reduceMotion)) { center.moreOpen.toggle() }
+                } label: {
+                    HStack(spacing: Space.xs) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(console ? ConsoleInk.legend : Color.secondary)
+                            .rotationEffect(.degrees(center.moreOpen ? 90 : 0))
+                        Text("More")
+                        if changed && !center.moreOpen { OwnSettingsDot() }
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("More")
+                .accessibilityValue(center.moreOpen ? "Expanded" : "Collapsed")
+                if center.moreOpen {
+                    if o.wallpaperContent != .off { wallpaperRows(o, w) }
+                    Toggle(isOn: Binding(get: { o.lockPicture ?? w.lockScreen },
+                                         set: { v in set { $0.lockPicture = v == w.lockScreen ? nil : v } })) {
+                        OverrideLabel(title: "Lock screen picture", overridden: o.lockPicture != nil) { set { $0.lockPicture = nil } }
+                    }
+                    .formSwitchSize()
+                }
             }
-            .formSwitchSize()
         }
     }
 
@@ -251,25 +344,18 @@ struct DisplayOwnRows: View {
         }
         LabeledContent {
             SettingsPopUp(title: "Quality", selection: Binding(get: { o.quality }, set: { v in set { $0.quality = v } }),
-                          options: [("Default (\(w.quality.title))", String?.none)]
+                          options: [("Same as Others (\(w.quality.title))", String?.none)]
                             + WallpaperSettings.Quality.allCases.map { ($0.title, String?.some($0.rawValue)) })
         } label: {
             OverrideLabel(title: "Quality", overridden: o.quality != nil) { set { $0.quality = nil } }
         }
         LabeledContent {
             SettingsPopUp(title: "Music", selection: Binding(get: { o.music }, set: { v in set { $0.music = v } }),
-                          options: [("Default (\(defaultMusic))", MusicSpec.Display?.none)]
+                          options: [("Same as Others (\(defaultMusic))", MusicSpec.Display?.none)]
                             + MusicSpec.Display.allCases.map { ($0.label, MusicSpec.Display?.some($0)) })
         } label: {
             OverrideLabel(title: "Music", overridden: o.music != nil) { set { $0.music = nil } }
         }
-    }
-
-    /// The screensaver's default by name: its one style, else "Playlist".
-    private var screensaverDefault: String? {
-        let l = model.library.screensaverLineup
-        guard !l.rotates, l.night == nil, let id = l.playlist.first else { return l.playlist.isEmpty ? nil : "Playlist" }
-        return model.preset(id)?.name
     }
 
     private var defaultMusic: String {
@@ -277,18 +363,18 @@ struct DisplayOwnRows: View {
         return ms.drawsOnWallpaper ? ms.displayMode.label : "Off"
     }
 
-    /// Default, the display's own rate, then every exact divisor under it.
+    /// Same as others, the display's own rate, then every exact divisor under it.
     private var frameRateOptions: [(title: String, value: Double?)] {
         let refresh = DisplayRefresh.rate(key)
         let limit = model.library.frameRate ?? 120
-        var out: [(String, Double?)] = [("Default (\(min(limit, Int(refresh))) fps)", nil),
+        var out: [(String, Double?)] = [("Same as Others (\(min(limit, Int(refresh))) fps)", nil),
                                         ("Display Rate (\(Int(refresh)) fps)", 0)]
         for f in WallpaperBudget.ladder where f < refresh - 0.5 { out.append(("\(Int(f)) fps", f)) }
         return out
     }
 }
 
-/// One surface's content on one display: the pop-up (Default · styles · Colour · Image · Off)
+/// One surface's content on one display: the pop-up (Same as Others · styles · Colour · Image · Off)
 /// and, for a colour, its well; for an image, the picture (a built-in photo or Choose…) and how
 /// it fills the display.
 private struct DisplayContentRows: View {
@@ -385,7 +471,7 @@ private struct DisplayContentRows: View {
     }
 
     private var choices: [[(title: String, value: Choice)]] {
-        let first = defaultName.map { "Default (\(menuName($0, limit: 24)))" } ?? "Default"
+        let first = defaultName.map { "Same as Others (\(menuName($0, limit: 24)))" } ?? "Same as Others"
         var head: [(title: String, value: Choice)] = [(first, .style(nil))]
         head += styles.map { (menuName($0.name), Choice.style($0.id)) }
         // A style of its own that's gone from the list still reads as itself (not blank).
@@ -543,7 +629,7 @@ private struct MusicPlacementSection: View {
     @ObservedObject private var center = DisplaySetupCenter.shared
     @ObservedObject private var roster = DisplayRoster.shared
     let setup: DisplaySetup
-    /// The span shown on the map (Span across), if any.
+    /// The selected display's span, if any.
     let group: SpanGroup?
 
     private var placement: MusicPlacement { setup.music ?? MusicPlacement() }
@@ -621,10 +707,14 @@ private struct MusicPlacementSection: View {
     }
 }
 
-/// When a new display connects, and every saved combination of displays.
+/// When a new display connects, and every saved combination of displays. A setup that isn't in
+/// use is deleted by swiping its row (either way, on a trackpad: Delete shows on the side it
+/// uncovers — tap it, or swipe all the way) or from its context menu (Delete…, confirmed); a
+/// delete can be undone for a few seconds. Clicking a row does nothing; Rename… is in the menu.
 private struct SetupsSection: View {
     @ObservedObject private var center = DisplaySetupCenter.shared
     let current: DisplaySetup?
+    @State private var undo: (setup: DisplaySetup, index: Int)?
 
     var body: some View {
         Section {
@@ -634,67 +724,241 @@ private struct SetupsSection: View {
                               options: [("Ask", DisplayPrefs.NewDisplay.ask), ("Use Same as Others", .same),
                                         ("Do Nothing", .nothing)])
             }
-            ForEach(center.setups) { s in SetupRow(setup: s, isCurrent: s.id == current?.id) }
+            ForEach(center.setups) { s in
+                SetupRow(setup: s, isCurrent: s.id == current?.id) {
+                    if let gone = center.delete(s.id) { withAnimation(.easeOut(duration: 0.2)) { undo = gone } }
+                }
+            }
+            if let u = undo {
+                HStack(spacing: Space.s) {
+                    Text("Deleted “\(u.setup.title)”").settingsText(.callout).foregroundStyle(.secondary).lineLimit(1)
+                    Spacer(minLength: Space.s)
+                    Button(scaled: "Undo") {
+                        center.restore(u.setup, at: u.index)
+                        withAnimation(.easeOut(duration: 0.2)) { undo = nil }
+                    }
+                    .fixedSize()
+                }
+                .task(id: u.setup.id) {
+                    try? await Task.sleep(nanoseconds: 6_000_000_000)
+                    if undo?.setup.id == u.setup.id { withAnimation(.easeOut(duration: 0.2)) { undo = nil } }
+                }
+            }
         } header: {
             SettingsHeader("Setups")
         }
     }
 }
 
-/// One saved setup: its name (editable), what it is, Delete.
+/// One saved setup: its name and what it is. Swipe to delete (not the one in use); a context
+/// menu with Rename… and Delete…. A click does nothing.
 private struct SetupRow: View {
-    @State private var confirmDelete = false
     @ObservedObject private var center = DisplaySetupCenter.shared
+    @Environment(\.consoleSettings) private var console
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let setup: DisplaySetup
     let isCurrent: Bool
+    /// Delete now (Undo follows).
+    let delete: () -> Void
+    @State private var confirmDelete = false
+    @State private var renaming = false
     @State private var text = ""
     @FocusState private var focused: Bool
+    /// The swipe under way (points, + = the row moves right); nil = none.
+    @State private var swipe: CGFloat?
+
+    @ScaledLength(relativeTo: .body) private var revealWidth: CGFloat = 76
+    /// A swipe this long deletes on release, without the tap.
+    private var fullSwipe: CGFloat { revealWidth * 2.6 }
+
+    private var revealed: Bool { center.revealedSetup == setup.id }
+    /// Where the row sits now.
+    private var offset: CGFloat {
+        if let swipe { return swipe }
+        return revealed ? (center.revealedLeading ? revealWidth : -revealWidth) : 0
+    }
 
     var body: some View {
+        let x = offset
+        content
+            .offset(x: x)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // The red Delete in the room the row uncovers (it never takes part in the layout).
+            .overlay(alignment: x >= 0 ? .leading : .trailing) {
+                if x != 0 {
+                    Button { delete() } label: {
+                        Text("Delete")
+                            .settingsText(.bodyEmphasis)
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .fixedSize()
+                            .frame(width: abs(x))
+                            .frame(maxHeight: .infinity)
+                            .background(Color.red)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Delete \(setup.title)")
+                }
+            }
+            .clipped()
+        .background(SwipeCatcher(enabled: !isCurrent && !renaming, changed: { t in
+            swipe = clamp(base + t)
+        }, ended: { t in
+            let end = clamp(base + t)
+            swipe = nil
+            withAnimation(Motion.pick(Motion.snappy, reduceMotion: reduceMotion)) {
+                if abs(end) >= fullSwipe {
+                    center.revealedSetup = nil
+                    delete()
+                } else if abs(end) >= revealWidth / 2 {
+                    center.revealedLeading = end > 0
+                    center.revealedSetup = setup.id
+                } else if revealed {
+                    center.revealedSetup = nil
+                }
+            }
+        }))
+        .contextMenu {
+            Button("Rename…") { startRename() }
+            Button("Delete…", role: .destructive) { confirmDelete = true }
+                .disabled(isCurrent)
+        }
+        .confirmationDialog("Delete “\(setup.title)”?", isPresented: $confirmDelete) {
+            Button("Delete", role: .destructive) { Motion.run { delete() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Its arrangement and spans are removed. The displays keep their own settings.")
+        }
+        .accessibilityAction(named: "Rename") { startRename() }
+        .accessibilityActions {
+            if !isCurrent { Button("Delete") { confirmDelete = true } }
+        }
+    }
+
+    /// The row's offset before this swipe.
+    private var base: CGFloat { revealed ? (center.revealedLeading ? revealWidth : -revealWidth) : 0 }
+
+    private func clamp(_ v: CGFloat) -> CGFloat { min(max(v, -fullSwipe * 1.1), fullSwipe * 1.1) }
+
+    private var content: some View {
         HStack(alignment: .center, spacing: Space.s) {
             VStack(alignment: .leading, spacing: 2) {
-                TextField("Name", text: $text, prompt: Text(setup.autoName))
-                    .textFieldStyle(.plain)
-                    .labelsHidden()          // the name itself, at the row's start (not a "Name" row)
-                    .focused($focused)
-                    .onSubmit(commit)
-                    .onChange(of: focused) { _, f in if !f { commit() } }
-                    .accessibilityLabel("Setup name")
+                if renaming {
+                    TextField("Name", text: $text, prompt: Text(setup.autoName))
+                        .textFieldStyle(.roundedBorder)
+                        .labelsHidden()
+                        .focused($focused)
+                        .onSubmit(commit)
+                        .onExitCommand { renaming = false }
+                        .onChange(of: focused) { _, f in if !f { commit() } }
+                        .accessibilityLabel("Setup name")
+                } else {
+                    Text(setup.title).lineLimit(1)
+                }
                 Text(detail).settingsText(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if !isCurrent {
-                Button { confirmDelete = true } label: { Text("Delete").settingsText(.caption) }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.red)
-                    .help("Forget this setup")
-                    .confirmationDialog("Delete “\(setup.name ?? setup.autoName)”?", isPresented: $confirmDelete) {
-                        Button("Delete", role: .destructive) { Motion.run { center.delete(setup.id) } }
-                        Button("Cancel", role: .cancel) {}
-                    } message: {
-                        Text("Its arrangement and picture are removed. The displays keep their own settings.")
-                    }
-            }
         }
-        .onAppear { text = setup.name ?? "" }
-        .onChange(of: setup.name) { _, n in if !focused { text = n ?? "" } }
+        .contentShape(Rectangle())
+        // A click closes a row swiped open; otherwise it does nothing.
+        .onTapGesture { if revealed { withAnimation(Motion.pick(Motion.snappy, reduceMotion: reduceMotion)) { center.revealedSetup = nil } } }
     }
 
     private var detail: String {
-        let n = setup.displays.count
-        let how: String
-        switch setup.play {
-        case .same: how = "Same on each"
-        case .each: how = "Different on each"
-        case .picture: how = "Span across"
-        }
-        let what = "\(n) display\(n == 1 ? "" : "s") · \(how)"
+        let n = setup.displays.count, k = setup.spans.count
+        var what = "\(n) display\(n == 1 ? "" : "s")"
+        if k > 0 { what += k == 1 ? " · 1 span" : " · \(k) spans" }
         return isCurrent ? "In use · " + what : what
     }
 
+    private func startRename() {
+        text = setup.name ?? ""
+        renaming = true
+        DispatchQueue.main.async { focused = true }
+    }
+
     private func commit() {
+        guard renaming else { return }
+        renaming = false
         guard text != (setup.name ?? "") else { return }
         center.rename(setup.id, to: text)
+    }
+}
+
+/// A trackpad's horizontal two-finger swipe over the view it backs (either way), reported as the
+/// distance the fingers moved (+ = right, whatever the scroll direction setting). Vertical
+/// scrolls, mice and wheels pass through untouched. A local event monitor, live while the view
+/// is in a window — the Form isn't a List (and Console's isn't a table), so `.swipeActions`
+/// can't serve here.
+private struct SwipeCatcher: NSViewRepresentable {
+    var enabled: Bool
+    var changed: (CGFloat) -> Void
+    var ended: (CGFloat) -> Void
+
+    func makeNSView(context: Context) -> CatcherView { CatcherView() }
+
+    func updateNSView(_ v: CatcherView, context: Context) {
+        v.enabled = enabled
+        v.changed = changed
+        v.ended = ended
+    }
+
+    final class CatcherView: NSView {
+        var enabled = true
+        var changed: (CGFloat) -> Void = { _ in }
+        var ended: (CGFloat) -> Void = { _ in }
+        private var monitor: Any?
+        /// nil: not deciding; false: this gesture is vertical (ignored); true: ours.
+        private var mine: Bool?
+        private var total: CGFloat = 0
+        private var swallowMomentum = false
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }   // never takes a click
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] e in
+                guard let self else { return e }
+                return self.handle(e) ? nil : e
+            }
+        }
+
+        deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
+
+        /// True: the event is ours (swallowed).
+        private func handle(_ e: NSEvent) -> Bool {
+            if !e.momentumPhase.isEmpty { return swallowMomentum }
+            guard e.hasPreciseScrollingDeltas, e.window === window else { return false }
+            let dx = e.isDirectionInvertedFromDevice ? e.scrollingDeltaX : -e.scrollingDeltaX
+            if e.phase.contains(.began) {
+                swallowMomentum = false
+                total = 0
+                let p = convert(e.locationInWindow, from: nil)
+                mine = enabled && bounds.contains(p) ? nil : false
+                return false
+            }
+            guard mine != false else { return false }
+            if e.phase.contains(.changed) {
+                if mine == nil {
+                    guard abs(e.scrollingDeltaX) + abs(e.scrollingDeltaY) > 0.5 else { return false }
+                    mine = abs(e.scrollingDeltaX) > abs(e.scrollingDeltaY) * 1.5
+                    guard mine == true else { return false }
+                }
+                total += dx
+                changed(total)
+                return true
+            }
+            if e.phase.contains(.ended) || e.phase.contains(.cancelled) {
+                let was = mine == true
+                mine = false
+                if was { swallowMomentum = true; ended(total) }
+                return was
+            }
+            return mine == true
+        }
     }
 }
 

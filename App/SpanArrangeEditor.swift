@@ -1,41 +1,48 @@
-//  SpanArrangeEditor.swift — Settings › Displays while the desk plays One picture (#5), in both
-//  looks. The arrangement itself is edited on the map (DisplayMap.swift); here are the rows
-//  under it:
+//  SpanArrangeEditor.swift — Settings › Displays, the span the selected display is in (#5), in
+//  both looks. The arrangement itself is dragged on the map (DisplayMap.swift); here are the
+//  span's rows, under the selected display's own (DisplaysSettingsView.swift):
 //
-//    • the picture: Style (flagged when it can't span exactly), Span (what it covers: Both ·
-//      Screensaver · Wallpaper — SpanGroup.covers), Fill, Bezel gap. (Which member carries
-//      music is in the Music section with the rest of music's placement.)
-//    • the display picked on the map: Part of the picture (a picture keeps two displays at
-//      least) and, for a member, its size (flagged when it's estimated: missing or implausible
-//      EDID; a hand size can go back to what the display reports). Then the display's own rows
-//      for what the span doesn't draw there: a display left out of the picture, all of them (it
-//      can be off, a colour, an image or its own style beside the span); a member of a span
-//      covering one surface, the other surface's (DisplayOwnRows).
+//    • Covers (Both · Screensaver · Wallpaper — SpanGroup.covers; the surface it doesn't cover
+//      keeps the display's own row above), Style (flagged when it can't span exactly), Fill,
+//      Bezel gap, and the selected display's Size (flagged when it's estimated: missing or
+//      implausible EDID; a hand size can go back to what the display reports). (Which member
+//      carries music is in the Music section with the rest of music's placement.)
 //
 //  Plus the pieces both use: MMField, and the alignment lines on the real displays
 //  (SpanAlignmentWindows: borderless, click-through, cut by the solver so they continue across
-//  the bezels) that show while the map edits the picture.
+//  the bezels) that show only while the span is being arranged — a drag, a Size or Bezel edit.
 
 import AppKit
 import SwiftUI
 
-// MARK: - The picture
+// MARK: - The span
 
-struct PictureSection: View {
+struct SpanSection: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject private var center = DisplaySetupCenter.shared
     @ScaledLength(relativeTo: .body) private var segmentWidth: CGFloat = SettingsMetrics.segmentWidth
     @Environment(\.consoleSettings) private var console
     let group: SpanGroup
-    let setup: DisplaySetup
+    /// The selected display (a member): its size.
+    let display: DisplayInfo
 
-    private func set(_ change: @escaping (inout SpanGroup) -> Void) {
+    /// Change the group; `arrange`: an edit to the arrangement — the lines show it for a moment.
+    private func set(arrange: Bool = false, _ change: @escaping (inout SpanGroup) -> Void) {
         let id = group.id
         Motion.run { center.updateSpan(id, change) }
+        if arrange, let g = center.current?.spans.first(where: { $0.id == id }) { center.showArrangement(g) }
     }
 
+    private var member: SpanMember? { group.members.first { $0.key == display.key } }
+
     var body: some View {
+        let m = SpanGeometry.solve(group, displays: center.spanDisplays)?.member(display.key)
         Section {
+            SettingsValueRow("Covers", valueWidth: segmentWidth) {
+                ScaledSegmentedPicker(title: "Covers", selection: Binding(get: { group.covers }, set: { v in set { $0.covers = v } }),
+                                      options: [("Both", SpanGroup.Covers.both), ("Screensaver", .screensaver),
+                                                ("Wallpaper", .wallpaper)], fills: true)
+            }
             LabeledContent {
                 SettingsPopUp(title: "Style", selection: Binding(get: { group.style }, set: { v in set { $0.style = v } }),
                               options: styleOptions)
@@ -48,83 +55,13 @@ struct PictureSection: View {
                     }
                 }
             }
-            SettingsValueRow("Span", valueWidth: segmentWidth) {
-                ScaledSegmentedPicker(title: "Span", selection: Binding(get: { group.covers }, set: { v in set { $0.covers = v } }),
-                                      options: [("Both", SpanGroup.Covers.both), ("Screensaver", .screensaver),
-                                                ("Wallpaper", .wallpaper)], fills: true)
-            }
             SettingsValueRow("Fill", valueWidth: segmentWidth) {
                 ScaledSegmentedPicker(title: "Fill", selection: Binding(get: { group.fill }, set: { v in set { $0.fill = v } }),
                                       options: [("Fill", SpanGroup.Fill.fill), ("Fit", .fit), ("Stretch", .stretch)], fills: true)
             }
             LabeledContent("Bezel gap") {
-                MMField(title: "Bezel gap", value: group.bezelMM, range: 0...500) { v in set { $0.bezelMM = v } }
+                MMField(title: "Bezel gap", value: group.bezelMM, range: 0...500) { v in set(arrange: true) { $0.bezelMM = v } }
             }
-        } header: {
-            SettingsHeader("Span Across")
-        }
-    }
-
-    /// A short flag when the style can't span exactly (else nothing).
-    private var spanFlag: String? {
-        let style = group.style.flatMap(model.preset) ?? WallpaperController.shared.currentPreset
-        guard let style else { return nil }
-        switch MetalRenderer.spanSupport(style) {
-        case .exact: return nil
-        case .approximate: return "Spans approximately"
-        case .perDisplay: return "Plays on each display"
-        }
-    }
-
-    private var styleOptions: [(title: String, value: UUID?)] {
-        let shared = WallpaperController.shared.currentPreset?.name
-        let first = shared.map { "Uses the default (\(menuName($0, limit: 24)))" } ?? "Uses the default"
-        return [(first, nil)] + model.library.presets.map { (menuName($0.name), UUID?.some($0.id)) }
-    }
-}
-
-// MARK: - The display picked on the map
-
-struct PictureDisplaySection: View {
-    @ObservedObject private var center = DisplaySetupCenter.shared
-    @ObservedObject private var roster = DisplayRoster.shared
-    @ObservedObject private var wallpaper = WallpaperController.shared
-    @Environment(\.consoleSettings) private var console
-    let display: DisplayInfo
-    let number: Int
-    let group: SpanGroup
-    let setup: DisplaySetup
-    /// The display's own settings (DisplayOwnRows shows those the span leaves to it).
-    let own: DisplayOverrides
-
-    private var member: SpanMember? { group.members.first { $0.key == display.key } }
-    private var hand: CGSize? { member?.sizeMM }
-
-    private func setSize(_ size: CGSize?) {
-        let key = display.key, id = group.id
-        Motion.run {
-            center.updateSpan(id) { g in
-                guard let i = g.members.firstIndex(where: { $0.key == key }) else { return }
-                g.members[i].sizeMM = size
-            }
-        }
-    }
-
-    var body: some View {
-        let layout = SpanGeometry.solve(group, displays: center.spanDisplays)
-        let m = layout?.member(display.key)
-        let inPicture = member != nil
-        // A picture keeps two displays: the last two can't leave it here.
-        let canLeave = !inPicture || group.members.count > 2
-        Section {
-            Toggle(isOn: Binding(get: { inPicture }, set: { v in
-                let key = display.key, id = group.id
-                Motion.run { center.setInPicture(key, v, group: id) }
-            })) {
-                Text("Part of the picture")
-            }
-            .formSwitchSize()
-            .disabled(!canLeave)
             if let m {
                 LabeledContent {
                     HStack(spacing: Space.xxs) {
@@ -142,7 +79,7 @@ struct PictureDisplaySection: View {
                         if m.estimatedSize {
                             Text("Size estimated").settingsText(.caption)
                                 .foregroundStyle(console ? ConsoleInk.signalInk : Color.orange).lineLimit(1)
-                        } else if hand != nil {
+                        } else if member?.sizeMM != nil {
                             Button { setSize(nil) } label: { Text("Use the size it reports").settingsText(.caption) }
                                 .buttonStyle(.plain)
                                 .foregroundStyle(console ? ConsoleInk.signalInk : Color.accentColor)
@@ -151,31 +88,34 @@ struct PictureDisplaySection: View {
                     }
                 }
             }
-            ownRows(inPicture: inPicture)
         } header: {
-            DisplayHeader(number: number, name: display.name) {
-                if !own.isEmpty { ResetAllButton(key: display.key) }
-            }
+            SettingsHeader("Span")
         }
     }
 
-    /// Its own rows for what no span draws on it: everything when it's left out of the picture;
-    /// for a member, the surface the span doesn't cover, under a quiet line saying what it does.
-    @ViewBuilder
-    private func ownRows(inPicture: Bool) -> some View {
-        // (The span on the map is the one it's in, when it's in one: setup.span(containing:).)
-        let g = setup.span(containing: display.key)
-        if !inPicture && g == nil {
-            DisplayOwnRows(key: display.key, overrides: own)
-        } else if let g, g.covers != .both {
-            let free: DisplaySurface = g.covers == .wallpaper ? .screensaver : .wallpaper
-            if free == .screensaver || wallpaper.settings.enabled {
-                Text(g.covers == .wallpaper ? "The span covers its wallpaper" : "The span covers its screensaver")
-                    .settingsText(.caption)
-                    .foregroundStyle(.secondary)
-                DisplayOwnRows(key: display.key, overrides: own, surfaces: [free])
-            }
+    private func setSize(_ size: CGSize?) {
+        let key = display.key
+        set(arrange: true) { g in
+            guard let i = g.members.firstIndex(where: { $0.key == key }) else { return }
+            g.members[i].sizeMM = size
         }
+    }
+
+    /// A short flag when the style can't span exactly (else nothing).
+    private var spanFlag: String? {
+        let style = group.style.flatMap(model.preset) ?? WallpaperController.shared.currentPreset
+        guard let style else { return nil }
+        switch MetalRenderer.spanSupport(style) {
+        case .exact: return nil
+        case .approximate: return "Spans approximately"
+        case .perDisplay: return "Plays on each display"
+        }
+    }
+
+    private var styleOptions: [(title: String, value: UUID?)] {
+        let shared = WallpaperController.shared.currentPreset?.name
+        let first = shared.map { "Same as Others (\(menuName($0, limit: 24)))" } ?? "Same as Others"
+        return [(first, nil)] + model.library.presets.map { (menuName($0.name), UUID?.some($0.id)) }
     }
 }
 
@@ -256,12 +196,21 @@ private struct MMField: View {
 
 // MARK: - Alignment lines on the real displays
 
-/// While the arrangement editor is open: one borderless, click-through window per member on its
-/// real display, drawing the canvas's grid, diagonals and centre lines cut for that display
-/// (SpanAlignment) — continuous across the bezels when the arrangement matches the desk. Never
-/// ordered in for offscreen renders (they read `count` / `summary`).
+/// While a span is being arranged (a drag on the map, a Size or Bezel edit — never just because
+/// the map is up): one borderless, click-through window per member on its real display, drawing
+/// the canvas's grid, diagonals and centre lines cut for that display (SpanAlignment) —
+/// continuous across the bezels when the arrangement matches the desk. DisplaySetupCenter fades
+/// them out shortly after the last edit and closes them whenever the pane goes away. Never
+/// ordered in for offscreen renders (they read `live` / `summary`).
 final class SpanAlignmentWindows {
     private var windows: [String: (window: NSWindow, view: SpanAlignmentView)] = [:]
+
+    /// Alignment windows open right now, across every instance — the teardown checks read it.
+    private(set) static var live = 0
+    private static let title = "DotStudio Span Alignment"
+
+    /// One of these windows (its notifications aren't the user's windows').
+    static func owns(_ w: NSWindow) -> Bool { w.title == title }
 
     var count: Int { windows.count }
     var summary: [String: Int] { windows.mapValues { $0.view.lines.count } }
@@ -275,6 +224,7 @@ final class SpanAlignmentWindows {
             let label = "\(numbers[key].map { "\($0)  " } ?? "")\(names[key] ?? "")"
             if let w = windows[key] {
                 if w.window.frame != screen.frame { w.window.setFrame(screen.frame, display: false) }
+                w.window.alphaValue = 1
                 w.view.update(lines: lines, label: label)
                 continue
             }
@@ -287,24 +237,48 @@ final class SpanAlignmentWindows {
             w.ignoresMouseEvents = true
             w.isReleasedWhenClosed = false
             w.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
-            w.title = "DotStudio Span Alignment"
+            w.title = Self.title
             let v = SpanAlignmentView(frame: CGRect(origin: .zero, size: screen.frame.size))
             v.update(lines: lines, label: label)
             w.contentView = v
             w.setFrame(screen.frame, display: false)
             if !OffscreenCapture.isActive, !DemoHooks.isActive { w.orderFrontRegardless() }
             windows[key] = (w, v)
+            Self.live += 1
         }
         for (k, w) in windows where !seen.contains(k) {
-            w.window.orderOut(nil)
-            w.window.close()
+            Self.drop(w.window)
             windows[k] = nil
         }
     }
 
     func close() {
-        for w in windows.values { w.window.orderOut(nil); w.window.close() }
+        for w in windows.values { Self.drop(w.window) }
         windows = [:]
+    }
+
+    /// Fade out, then close (at once when nothing is on screen).
+    func fadeOut(duration: TimeInterval = 0.35) {
+        let ws = windows.values.map(\.window)
+        windows = [:]
+        guard ws.contains(where: \.isVisible), !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            ws.forEach(Self.drop)
+            return
+        }
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = duration
+            ws.forEach { $0.animator().alphaValue = 0 }
+        }, completionHandler: {
+            ws.forEach(Self.drop)
+        })
+    }
+
+    private static func drop(_ w: NSWindow) {
+        guard w.isVisible || w.contentView != nil else { return }
+        w.orderOut(nil)
+        w.close()
+        w.contentView = nil
+        live = max(live - 1, 0)
     }
 }
 
