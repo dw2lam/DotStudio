@@ -791,6 +791,124 @@ do {
           "only files in our folder count as ours")
 }
 
+// MARK: DesktopStills: the menu-bar still (which screens show a still, what comes back when)
+
+print("DesktopStills (menu-bar still, fake desktop)")
+do {
+    let light = SavedDesktopPicture(url: "file:///System/Library/Desktop%20Pictures/Light.heic", scaling: 3, allowClipping: true, fillColor: nil)
+    let dark = SavedDesktopPicture(url: "file:///Users/x/Pictures/dark.jpg", scaling: 1, allowClipping: false, fillColor: nil)
+    let ours = SavedDesktopPicture(url: "file:///store/lockscreen/lock-1920x1080-1.heic", scaling: 3, allowClipping: true, fillColor: nil)
+    typealias S = DesktopStills.Screen
+    func scr(_ k: String, covered: Bool = true, lock: Bool = false, shown: SavedDesktopPicture?, ours o: Bool = false) -> S {
+        S(key: k, covered: covered, lockPicture: lock, shown: shown, shownIsOurs: o)
+    }
+
+    // The owner's bug: three displays, the lock-screen picture off — every covered display gets a
+    // still anyway (its own picture recorded first), whatever the switch says.
+    let three = [scr("A", shown: light), scr("B", shown: dark), scr("C", shown: light)]
+    var p = DesktopStills.plan(three, saved: [:], phase: .awake)
+    check(p == [.record("A", light), .still("A"), .record("B", dark), .still("B"), .record("C", light), .still("C")],
+          "lock picture off, 3 covered displays: each original recorded, then a still on each")
+    // The old hole: a display with no original on record was skipped — now it's recorded then.
+    p = DesktopStills.plan(three, saved: ["A": light, "B": dark], phase: .awake)
+    check(p == [.still("A"), .still("B"), .record("C", light), .still("C")], "no original on record (C): recorded now, not skipped")
+    // Never one of ours as an original; ours with a record: just refreshed.
+    p = DesktopStills.plan([scr("A", shown: ours, ours: true)], saved: ["A": light], phase: .awake)
+    check(p == [.still("A")], "already showing ours: refreshed, the record kept")
+    p = DesktopStills.plan([scr("A", shown: ours, ours: true)], saved: [:], phase: .awake)
+    check(p == [.still("A")] && !p.contains { if case .record = $0 { return true }; return false },
+          "ours with nothing on record (a lost record): never recorded as an original")
+    // macOS gives no URL (nothing to put back): never replaced.
+    p = DesktopStills.plan([scr("A", shown: nil)], saved: [:], phase: .awake)
+    check(p == [.skip("A")], "no picture URL and nothing on record: left alone")
+    p = DesktopStills.plan([scr("A", shown: nil)], saved: ["A": light], phase: .awake)
+    check(p == [.still("A")], "no picture URL but one on record: still")
+    // The user picked a new picture while covered: that's what comes back.
+    p = DesktopStills.plan([scr("A", shown: dark)], saved: ["A": light], phase: .awake)
+    check(p == [.record("A", dark), .still("A")], "a picture picked meanwhile replaces the record")
+    // The wallpaper off on a display (Settings › Displays) — even with the lock picture on: its own back
+    // (the old leak: lockOn ignored wallpaperOn == false).
+    p = DesktopStills.plan([scr("A", shown: ours, ours: true), scr("D", covered: false, lock: true, shown: ours, ours: true)],
+                           saved: ["A": light, "D": dark], phase: .awake)
+    check(p == [.still("A"), .restore("D")], "wallpaper off on D (lock picture on): D restored, A keeps its still")
+    p = DesktopStills.plan([scr("D", covered: false, lock: true, shown: light)], saved: [:], phase: .awake)
+    check(p.isEmpty, "not covered and nothing on record: nothing touched")
+    // Locked / quitting: only lock-picture displays keep the still.
+    let mixed = [scr("A", lock: true, shown: ours, ours: true), scr("B", lock: false, shown: ours, ours: true)]
+    let rec = ["A": light, "B": dark]
+    check(DesktopStills.plan(mixed, saved: rec, phase: .locked) == [.still("A"), .restore("B")], "locked: B (no lock picture) gets its own back")
+    check(DesktopStills.plan(mixed, saved: rec, phase: .quitting) == [.still("A"), .restore("B")], "quitting: likewise; A keeps the still")
+    check(DesktopStills.plan(mixed, saved: rec, phase: .awake) == [.still("A"), .still("B")], "unlocked again: both show stills")
+    // Wallpaper stopped: nothing covered → everything on record restored.
+    let stopped = mixed.map { var s = $0; s.covered = false; return s }
+    check(DesktopStills.plan(stopped, saved: rec, phase: .awake) == [.restore("A"), .restore("B")], "wallpaper stopped: all restored")
+    check(DesktopStills.plan(stopped, saved: rec, phase: .quitting) == [.restore("A"), .restore("B")],
+          "quit with the wallpaper off: all restored, lock picture or not")
+
+    // End to end against the fake desktop: plan → apply (records, restores) → set the stills.
+    let screens: [LockScreenPicture.Screen] = [
+        .init(key: "A", pixelWidth: 3024, pixelHeight: 1964),
+        .init(key: "B", pixelWidth: 1920, pixelHeight: 1080),
+        .init(key: "C", pixelWidth: 1920, pixelHeight: 1080),
+    ]
+    let desk = FakeDesktop(screens, shown: ["A": light, "B": dark, "C": light])
+    let pic = LockScreenPicture(dir: tmp.appendingPathComponent("stills/lockscreen"), desktop: desk)
+    var saved: [String: SavedDesktopPicture] = [:]
+    var lockOn: Set<String> = []
+    var covered: Set<String> = ["A", "B", "C"]
+    func facts() -> [S] {
+        desk.connected.map { s in
+            let shown = desk.shown[s.key]
+            return S(key: s.key, covered: covered.contains(s.key), lockPicture: lockOn.contains(s.key),
+                     shown: shown, shownIsOurs: shown.map { pic.isOurs($0.url) } ?? false)
+        }
+    }
+    func run(_ phase: DesktopStills.Phase) -> [String: String] {
+        let (stills, outcomes) = pic.apply(DesktopStills.plan(facts(), saved: saved, phase: phase), saved: &saved,
+                                           prune: covered.isEmpty)
+        pic.set(pic.prepare(screens: desk.connected.filter { stills.contains($0.key) }) { solid($0, $1) })
+        return outcomes
+    }
+    _ = run(.awake)
+    check(saved == ["A": light, "B": dark, "C": light] && ["A", "B", "C"].allSatisfy { pic.isOurs(desk.shown[$0]!.url) },
+          "awake, lock picture off: originals recorded, a still on every covered display")
+    _ = run(.awake)
+    check(saved == ["A": light, "B": dark, "C": light], "a refresh never records one of ours")
+    covered.remove("C")                        // wallpaper turned off on C
+    var out = run(.awake)
+    check(desk.shown["C"] == light && saved["C"] == nil && out["C"] == "restored", "wallpaper off on C: C's own picture back")
+    lockOn = ["A"]
+    out = run(.locked)
+    check(pic.isOurs(desk.shown["A"]!.url) && desk.shown["B"] == dark && out["B"] == "restored", "locked: A (lock picture) keeps the still, B restored")
+    _ = run(.awake)
+    check(pic.isOurs(desk.shown["B"]!.url) && saved["B"] == dark, "unlocked: B's still back, its original on record again")
+    // A display unplugged at quit keeps its record (restored when it's back).
+    desk.connected.removeAll { $0.key == "B" }
+    out = run(.quitting)
+    check(pic.isOurs(desk.shown["A"]!.url) && saved.keys.sorted() == ["A", "B"] && out["A"] == nil,
+          "quit: A keeps its still and its record; unplugged B kept on record")
+    desk.connected = screens
+    covered = []
+    lockOn = []
+    out = run(.awake)                          // next launch, wallpaper off
+    check(desk.shown["A"] == light && desk.shown["B"] == dark && saved.isEmpty && pic.files().isEmpty,
+          "wallpaper off: every recorded picture back, our files deleted")
+    // The user changes a covered display's picture: that's what comes back, never the older one.
+    covered = ["A"]
+    _ = run(.awake)
+    desk.shown["A"] = dark                     // picked in System Settings meanwhile
+    _ = run(.awake)
+    check(saved["A"] == dark && pic.isOurs(desk.shown["A"]!.url), "a picture picked while covered becomes the record")
+    covered = []
+    _ = run(.awake)
+    check(desk.shown["A"] == dark, "…and is what comes back")
+    // No URL from macOS: never replaced.
+    desk.shown["C"] = nil
+    covered = ["C"]
+    out = run(.awake)
+    check(desk.shown["C"] == nil && saved["C"] == nil && out["C"]?.hasPrefix("skipped") == true, "no picture URL: left alone (logged as skipped)")
+}
+
 // MARK: Signals: where an AI-made signal's host points (Shared/Signals/Fetch/SignalFetch.swift)
 // A fake resolver only: no real DNS lookup.
 

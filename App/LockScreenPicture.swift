@@ -3,7 +3,8 @@
 //  A live wallpaper can't run on the lock or login screen; macOS shows the desktop picture
 //  there. So, opt-in, a still of the wallpaper's style becomes each screen's desktop picture —
 //  invisible on the desktop itself (the live wallpaper's window covers it), shown when the Mac
-//  locks and at the login window.
+//  locks and at the login window. The same still is set, whatever that switch says, while the
+//  wallpaper covers a screen: the menu bar's tint comes from the desktop picture.
 //
 //  This file is the mechanism, with the desktop behind a protocol so it is tested against a
 //  fake (tools/wallpaper-selftest) and never touches the real desktop there:
@@ -16,8 +17,11 @@
 //      previous one, which macOS may still be reading).
 //    • restore       — puts the recorded pictures back on screens still showing ours (a picture
 //      the user picked meanwhile is left alone), and deletes our files.
-//  WallpaperController decides when (lock, style change, every 15 min for time-of-day styles,
-//  screen changes) — see its "Lock screen picture" section.
+//    • DesktopStills — which screens show a still: every screen the live wallpaper covers (the
+//      "menu-bar still": macOS tints the menu bar from the desktop picture, not our window), and
+//      while locked / after quitting only those whose lock-screen picture is on.
+//  WallpaperController decides when (lock, unlock, style change, every 15 min for time-of-day
+//  styles, screen and Space changes, quit) — see its "Desktop stills" section.
 
 import AppKit
 import ImageIO
@@ -151,6 +155,43 @@ final class LockScreenPicture {
         if pruneFiles, saved.isEmpty { prune(keep: 0) }
     }
 
+    /// Carry out a plan's records and restores (DesktopStills.plan); the stills themselves are
+    /// rendered by the caller. Returns the screens that want a still, and what happened on each
+    /// screen the plan touched (for the log).
+    /// - prune: delete our files once nothing is on record and no screen wants a still.
+    func apply(_ actions: [DesktopStills.Action], saved: inout [String: SavedDesktopPicture],
+               prune pruneFiles: Bool = true) -> (stills: [String], outcomes: [String: String]) {
+        var stills: [String] = []
+        var outcomes: [String: String] = [:]
+        var restoring: [String: SavedDesktopPicture] = [:]
+        for a in actions {
+            switch a {
+            case .record(let key, let p):
+                if !isOurs(p.url) { saved[key] = p }            // never one of ours
+            case .still(let key):
+                stills.append(key)
+            case .restore(let key):
+                if let p = saved[key] { restoring[key] = p }
+            case .skip(let key):
+                outcomes[key] = "skipped (macOS gives no picture to put back)"
+            }
+        }
+        if !restoring.isEmpty {
+            var left = restoring
+            restore(&left, prune: false)
+            for (key, original) in restoring {
+                if left[key] != nil {
+                    outcomes[key] = "restore failed (kept on record)"
+                } else {
+                    saved[key] = nil
+                    outcomes[key] = desktop.picture(for: key) == original ? "restored" : "left (the user's own picture)"
+                }
+            }
+        }
+        if pruneFiles, saved.isEmpty, stills.isEmpty { prune(keep: 0) }
+        return (stills, outcomes)
+    }
+
     // MARK: Files
 
     /// Our files, newest first.
@@ -163,7 +204,7 @@ final class LockScreenPicture {
 
     /// Delete all but the newest `keep` renders of each pixel size (a render = the files of one
     /// stamp: one per style shown at that size).
-    private func prune(keep: Int) {
+    func prune(keep: Int) {
         var stamps: [String: [String]] = [:]       // size → stamps, newest first
         var parsed: [(url: URL, size: String, stamp: String)] = []
         for url in files() {
@@ -199,6 +240,85 @@ final class LockScreenPicture {
         guard let d = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else { return false }
         CGImageDestinationAddImage(d, image, nil)
         return CGImageDestinationFinalize(d)
+    }
+}
+
+// MARK: - Which screens show a still
+
+/// What each screen's desktop picture should be, decided from plain facts (no AppKit; tested in
+/// tools/wallpaper-selftest).
+///
+/// The menu-bar still: while the live wallpaper covers a screen, that screen's desktop picture is
+/// a still of what it plays — whatever the lock-screen picture switch says. macOS draws the menu
+/// bar's backing (the macOS 26 gradient under a transparent menu bar) and picks its text colour
+/// from the DESKTOP PICTURE, not from our window above it: a light picture under a dark wallpaper
+/// shows as a white band below the menu bar.
+///
+/// The lock-screen picture switch keeps its meaning: whether the still stays while the Mac is
+/// locked (the lock screen shows the desktop picture) and after DotStudio quits. Everywhere else
+/// a screen gets its own picture back: the wallpaper stopped or off on that display.
+enum DesktopStills {
+    enum Phase: String {
+        /// The wallpaper plays: every covered screen shows a still.
+        case awake
+        /// The Mac is locked: only screens whose lock-screen picture is on keep theirs.
+        case locked
+        /// DotStudio is quitting: likewise.
+        case quitting
+    }
+
+    struct Screen: Equatable {
+        var key: String
+        /// The live wallpaper's window covers it (running, on for this display, a window up).
+        var covered: Bool
+        /// Its lock-screen picture is on (its own switch, else the shared one).
+        var lockPicture: Bool
+        /// What macOS shows on it now (nil: macOS gives no file URL — nothing could be put back).
+        var shown: SavedDesktopPicture?
+        /// `shown` is one of our stills.
+        var shownIsOurs: Bool
+    }
+
+    enum Action: Equatable {
+        /// Record (or update) the screen's own picture: the user's latest choice is what comes back.
+        case record(String, SavedDesktopPicture)
+        /// Show (or refresh) our still.
+        case still(String)
+        /// Put the recorded picture back (on a screen still showing ours; LockScreenPicture.restore).
+        case restore(String)
+        /// Covered, but its own picture can't be recorded: never replaced.
+        case skip(String)
+    }
+
+    static func wantsStill(_ s: Screen, phase: Phase) -> Bool {
+        guard s.covered else { return false }
+        return phase == .awake || s.lockPicture
+    }
+
+    /// The actions for the connected `screens` (records of screens not connected are left for later).
+    static func plan(_ screens: [Screen], saved: [String: SavedDesktopPicture], phase: Phase) -> [Action] {
+        var out: [Action] = []
+        for s in screens {
+            if wantsStill(s, phase: phase) {
+                // Its own picture, recorded first (and again when the user picked a new one
+                // meanwhile) — never one of ours.
+                var original = saved[s.key]
+                if let shown = s.shown, !s.shownIsOurs, shown != original {
+                    out.append(.record(s.key, shown))
+                    original = shown
+                }
+                // Nothing on record and macOS doesn't say what it shows: replacing it would lose it.
+                // (Already ours with nothing on record — a lost record — can only be refreshed.)
+                if original != nil || s.shownIsOurs {
+                    out.append(.still(s.key))
+                } else {
+                    out.append(.skip(s.key))
+                }
+            } else if saved[s.key] != nil {
+                out.append(.restore(s.key))
+            }
+        }
+        return out
     }
 }
 
