@@ -2,12 +2,15 @@
 //  looks. The arrangement itself is edited on the map (DisplayMap.swift); here are the rows
 //  under it:
 //
-//    • the picture: Style (flagged when it can't span exactly), Music on (the member that carries
-//      music's foreground; Automatic = macOS's main display), Fill, Bezel gap, Also span the
-//      screensaver;
+//    • the picture: Style (flagged when it can't span exactly), Span (what it covers: Both ·
+//      Screensaver · Wallpaper — SpanGroup.covers), Fill, Bezel gap. (Which member carries
+//      music is in the Music section with the rest of music's placement.)
 //    • the display picked on the map: Part of the picture (a picture keeps two displays at
 //      least) and, for a member, its size (flagged when it's estimated: missing or implausible
-//      EDID; a hand size can go back to what the display reports).
+//      EDID; a hand size can go back to what the display reports). Then the display's own rows
+//      for what the span doesn't draw there: a display left out of the picture, all of them (it
+//      can be off, a colour, an image or its own style beside the span); a member of a span
+//      covering one surface, the other surface's (DisplayOwnRows).
 //
 //  Plus the pieces both use: MMField, and the alignment lines on the real displays
 //  (SpanAlignmentWindows: borderless, click-through, cut by the solver so they continue across
@@ -21,7 +24,6 @@ import SwiftUI
 struct PictureSection: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject private var center = DisplaySetupCenter.shared
-    @ObservedObject private var roster = DisplayRoster.shared
     @ScaledLength(relativeTo: .body) private var segmentWidth: CGFloat = SettingsMetrics.segmentWidth
     @Environment(\.consoleSettings) private var console
     let group: SpanGroup
@@ -32,12 +34,7 @@ struct PictureSection: View {
         Motion.run { center.updateSpan(id, change) }
     }
 
-    private func name(_ key: String) -> String {
-        roster.display(key)?.name ?? setup.names[key] ?? group.members.first { $0.key == key }?.name ?? "Display"
-    }
-
     var body: some View {
-        let displays = center.spanDisplays
         Section {
             LabeledContent {
                 SettingsPopUp(title: "Style", selection: Binding(get: { group.style }, set: { v in set { $0.style = v } }),
@@ -51,10 +48,10 @@ struct PictureSection: View {
                     }
                 }
             }
-            LabeledContent("Music on") {
-                SettingsPopUp(title: "Music on",
-                              selection: Binding(get: { group.musicDisplay }, set: { v in set { $0.musicDisplay = v } }),
-                              options: musicOptions(displays))
+            SettingsValueRow("Span", valueWidth: segmentWidth) {
+                ScaledSegmentedPicker(title: "Span", selection: Binding(get: { group.covers }, set: { v in set { $0.covers = v } }),
+                                      options: [("Both", SpanGroup.Covers.both), ("Screensaver", .screensaver),
+                                                ("Wallpaper", .wallpaper)], fills: true)
             }
             SettingsValueRow("Fill", valueWidth: segmentWidth) {
                 ScaledSegmentedPicker(title: "Fill", selection: Binding(get: { group.fill }, set: { v in set { $0.fill = v } }),
@@ -63,10 +60,6 @@ struct PictureSection: View {
             LabeledContent("Bezel gap") {
                 MMField(title: "Bezel gap", value: group.bezelMM, range: 0...500) { v in set { $0.bezelMM = v } }
             }
-            Toggle(isOn: Binding(get: { group.screensaver }, set: { v in set { $0.screensaver = v } })) {
-                Text("Also span the screensaver")
-            }
-            .formSwitchSize()
         } header: {
             SettingsHeader("Span Across")
         }
@@ -88,14 +81,6 @@ struct PictureSection: View {
         let first = shared.map { "Uses the default (\(menuName($0, limit: 24)))" } ?? "Uses the default"
         return [(first, nil)] + model.library.presets.map { (menuName($0.name), UUID?.some($0.id)) }
     }
-
-    private func musicOptions(_ displays: [SpanDisplay]) -> [(title: String, value: String?)] {
-        var auto = group
-        auto.musicDisplay = nil
-        let autoKey = SpanGeometry.solve(auto, displays: displays)?.musicKey
-        let autoTitle = autoKey.map { "Automatic (\(menuName(name($0), limit: 22)))" } ?? "Automatic"
-        return [(autoTitle, nil)] + group.members.map { (menuName(name($0.key), limit: 30), String?.some($0.key)) }
-    }
 }
 
 // MARK: - The display picked on the map
@@ -103,11 +88,14 @@ struct PictureSection: View {
 struct PictureDisplaySection: View {
     @ObservedObject private var center = DisplaySetupCenter.shared
     @ObservedObject private var roster = DisplayRoster.shared
+    @ObservedObject private var wallpaper = WallpaperController.shared
     @Environment(\.consoleSettings) private var console
     let display: DisplayInfo
     let number: Int
     let group: SpanGroup
     let setup: DisplaySetup
+    /// The display's own settings (DisplayOwnRows shows those the span leaves to it).
+    let own: DisplayOverrides
 
     private var member: SpanMember? { group.members.first { $0.key == display.key } }
     private var hand: CGSize? { member?.sizeMM }
@@ -163,8 +151,30 @@ struct PictureDisplaySection: View {
                     }
                 }
             }
+            ownRows(inPicture: inPicture)
         } header: {
-            DisplayHeader(number: number, name: display.name)
+            DisplayHeader(number: number, name: display.name) {
+                if !own.isEmpty { ResetAllButton(key: display.key) }
+            }
+        }
+    }
+
+    /// Its own rows for what no span draws on it: everything when it's left out of the picture;
+    /// for a member, the surface the span doesn't cover, under a quiet line saying what it does.
+    @ViewBuilder
+    private func ownRows(inPicture: Bool) -> some View {
+        // (The span on the map is the one it's in, when it's in one: setup.span(containing:).)
+        let g = setup.span(containing: display.key)
+        if !inPicture && g == nil {
+            DisplayOwnRows(key: display.key, overrides: own)
+        } else if let g, g.covers != .both {
+            let free: DisplaySurface = g.covers == .wallpaper ? .screensaver : .wallpaper
+            if free == .screensaver || wallpaper.settings.enabled {
+                Text(g.covers == .wallpaper ? "The span covers its wallpaper" : "The span covers its screensaver")
+                    .settingsText(.caption)
+                    .foregroundStyle(.secondary)
+                DisplayOwnRows(key: display.key, overrides: own, surfaces: [free])
+            }
         }
     }
 }
