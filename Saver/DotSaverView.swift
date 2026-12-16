@@ -874,6 +874,17 @@ final class DotSaverView: ScreenSaverView {
         let backing = window?.backingScaleFactor ?? 2
         var capped = budget.maxScale < renderScale
         var scale = capped ? budget.maxScale : renderScale
+        // A soft scene's own hint and the 4K pixel cap (Shared/RenderScale.swift, as on the live
+        // wallpaper): a moving scene, not behind music's Full Screen backdrop. Upscaled linearly.
+        var smooth = false
+        if !isPreview, renderScale > 0 {
+            let style = RenderScale.Style(shownPreset, moving: !holdsFrame,
+                                          backdrop: (renderer?.musicBackdrop ?? .none) != .none)
+            let native = Double(bounds.width * backing) * Double(bounds.height * backing)
+            let k = RenderScale.scale(style, base: Double(renderScale), budget: Double(scale / renderScale),
+                                      nativePixels: native)
+            if k.smooth { scale = renderScale * CGFloat(k.scale); smooth = true }
+        }
         // A heavy scene on a big screen (Meadow's weather: ~13 ms a 5K frame on an M5 Pro) draws
         // fewer pixels so its GPU time stays near costBudgetMs: the renderer reports the last
         // frame's estimated cost (WeatherLink.costNsPerPixel), which only changes when its
@@ -898,7 +909,7 @@ final class DotSaverView: ScreenSaverView {
                 // one (battery's 1.67×) with linear, which never doubles every other pixel.
                 let factor = 1 / scale
                 let whole = abs(factor - factor.rounded()) < 0.01
-                layer.magnificationFilter = scale < 1 && (!capped || whole) ? .nearest : .linear
+                layer.magnificationFilter = scale < 1 && (!capped || whole) && !smooth ? .nearest : .linear
             }
         }
     }

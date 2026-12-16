@@ -135,14 +135,17 @@ struct Preset: Codable, Identifiable, Equatable, Hashable {
     var effects: [EffectInstance] = []
     /// The style's own frame rate — never above Power Saving's limit for the power source.
     var fps: Int = 30
-    /// Frame rate Auto: play at Power Saving's limit (`fps` is then only what an older build
-    /// reads). See `playFPS(limit:)`.
+    /// Frame rate Auto: play at Power Saving's limit — or the scene's natural rate when it is a
+    /// slow drift that needs fewer frames (`naturalFPS`, Shared/RenderScale.swift) — (`fps` is then
+    /// only what an older build reads). See `playFPS(limit:)`.
     var fpsAuto = false
 
-    /// The rate this style plays at under `limit`: the limit for Auto, else its own, capped.
-    func playFPS(limit: Int) -> Int { fpsAuto ? limit : Swift.min(fps, limit) }
-    /// For WallpaperBudget / the saver: the style's own rate, 0 for Auto.
-    var ownFPS: Int { fpsAuto ? 0 : fps }
+    /// The rate this style plays at under `limit`: for Auto the limit (or the scene's natural rate
+    /// under it), else its own, capped.
+    func playFPS(limit: Int) -> Int { Swift.min(ownFPS > 0 ? ownFPS : limit, limit) }
+    /// For WallpaperBudget / the saver: the style's own rate — for Auto its natural rate, 0 when it
+    /// has none (= the limit).
+    var ownFPS: Int { fpsAuto ? (naturalFPS ?? 0) : fps }
 
     /// Legacy per-style source — only decoded so old libraries can migrate.
     var source: SourceSpec?

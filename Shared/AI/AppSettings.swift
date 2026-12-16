@@ -125,7 +125,7 @@ enum AppSettings {
                    meaning: "Seconds to blend between styles as the playlist changes and at sunrise/sunset; below 0.05 is Off.",
                    type: .number(min: 0, max: 3), store: .library),
         SettingDef(key: "power.frameRate", label: "Frame rate", place: "Settings ▸ Power Saving",
-                   meaning: "The plugged-in frame rate LIMIT for the screensaver and the live wallpaper (15–120 fps). Each style plays at its own rate (or Auto = the limit) up to it. On battery the wallpaper has its own limit (wallpaper.batteryFrameRate). style (legacy) = 120.",
+                   meaning: "The plugged-in frame rate LIMIT for the screensaver and the live wallpaper (15–120 fps). Each style plays at its own rate (or Auto = the limit, or a slow scene's natural 30/60 fps) up to it. On battery the wallpaper has its own limit (wallpaper.batteryFrameRate). style (legacy) = 120.",
                    type: .choice(["style", "15", "20", "24", "30", "40", "60", "120"]), store: .library),
         SettingDef(key: "screensaver.quality", label: "Quality", place: "Settings ▸ Screensaver Performance",
                    meaning: "The screensaver's render resolution: full (native Retina), balanced (0.75×), efficient (0.5×) — less GPU memory and battery, same look. On battery it also caps its frame rate by itself.",
