@@ -1141,6 +1141,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
                 drawableSize = ds
                 (texA, texB) = makeOffscreen(width: Int(ds.width), height: Int(ds.height), format: layer.pixelFormat)
             }
+            shareTex = nil                        // (a shared draw's frame: not needed for this one)
 #if DOTSTUDIO_PERF
             let w0 = CACurrentMediaTime()
 #endif
@@ -1186,6 +1187,86 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         return prefetcher
     }
 
+    // MARK: Draw once, show on twins (the live wallpaper)
+
+    /// The frame a shared draw renders once (draw(to:mirrors:)), then copies to every drawable.
+    /// Dropped by the next ordinary draw.
+    private var shareTex: MTLTexture?
+
+    /// A twin display's drawable for a frame another renderer draws (draw(to:mirrors:)): the one
+    /// its own prefetcher fetched since its last frame, never waiting (nil: it skips this frame,
+    /// counted in its skippedFrames). The renderer that owns `layer` hands it out, so the layer
+    /// keeps one prefetcher whichever renderer draws its frames.
+    func mirrorDrawable(for layer: CAMetalLayer) -> CAMetalDrawable? {
+        let ds = layer.drawableSize
+        guard ds.width > 0, ds.height > 0, let fetcher = prefetcher(for: layer, make: true) else { return nil }
+        guard let d = fetcher.take(size: ds, refill: true) else { skippedFrames += 1; return nil }
+        return d
+    }
+
+    /// A twin display a shared draw copies its frame to: its own renderer (which hands out the
+    /// layer's drawables: mirrorDrawable) and layer.
+    struct Mirror {
+        let renderer: MetalRenderer
+        let layer: CAMetalLayer
+    }
+
+    /// One frame for several displays showing the very same picture (WallpaperRenderLoop's twins):
+    /// rendered once, offscreen, at `layer`'s drawable size, then copied into this layer's drawable
+    /// and each mirror's — the twins' own renderers stay idle. Never blocks (draw(to:waits: false)'s
+    /// rules: no slot or drawable for `layer`, nothing is drawn; a mirror without a drawable free
+    /// just misses this frame). Each mirror's drawable must be `layer`'s size and pixel format.
+    /// A mirror is presented at `presentAt` (the leader's display-link target): its own display
+    /// shows the frame at its first refresh from then — the same instant on twins at one rate, and
+    /// a steady phase whatever the GPU's finishing time.
+    /// - Returns: nil if nothing was drawn, else for each mirror whether it got the frame.
+    func draw(to layer: CAMetalLayer, mirrors: [Mirror], presentAt: CFTimeInterval?) -> [Bool]? {
+        autoreleasepool {
+            let ds = layer.drawableSize
+            guard preset != nil, ds.width > 0, ds.height > 0, !mediaPending, drewOnce else { return nil }
+            guard framePipelinesReady() else { skippedFrames += 1; return nil }
+            if texA == nil || texB == nil || drawableSize != ds {
+                drawableSize = ds
+                (texA, texB) = makeOffscreen(width: Int(ds.width), height: Int(ds.height), format: layer.pixelFormat)
+            }
+            guard inFlight.wait(timeout: .now()) == .success else { skippedFrames += 1; return nil }
+            guard let own = prefetcher(for: layer, make: true)?.take(size: ds, refill: true) else {
+                inFlight.signal()
+                skippedFrames += 1
+                return nil
+            }
+            let copies = mirrors.map { $0.renderer.mirrorDrawable(for: $0.layer) }
+            guard copies.contains(where: { $0 != nil }) else {
+                // No twin has a drawable free: an ordinary frame for this display alone.
+                shareTex = nil
+                return encodeFrame(final: .texture(own.texture), drawable: own, size: ds, format: layer.pixelFormat,
+                                   presentAt: presentAt, slotHeld: true) != nil ? copies.map { _ in false } : nil
+            }
+            if shareTex?.width != Int(ds.width) || shareTex?.height != Int(ds.height) || shareTex?.pixelFormat != layer.pixelFormat {
+                let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: layer.pixelFormat, width: Int(ds.width),
+                                                                 height: Int(ds.height), mipmapped: false)
+                d.usage = [.shaderRead, .renderTarget]
+                d.storageMode = .private
+                shareTex = device.makeTexture(descriptor: d)
+            }
+            guard let tex = shareTex else { inFlight.signal(); return nil }
+            let presented = onPresented
+            let drawn = encodeFrame(final: .texture(tex), drawable: nil, size: ds, format: layer.pixelFormat,
+                                    presentAt: presentAt, slotHeld: true) { [self] cmd in
+                // The copies: the shared frame into each drawable (a full-screen pass — drawables
+                // are framebuffer-only, no blits), this display's presented as usual.
+                encodeBlend(cmd, final: .texture(own.texture), newTex: tex, oldTex: tex, progress: 1, size: ds)
+                if let presented { own.addPresentedHandler { presented($0.presentedTime) } }
+                cmd.present(own)
+                for case let d? in copies {
+                    encodeBlend(cmd, final: .texture(d.texture), newTex: tex, oldTex: tex, progress: 1, size: ds)
+                    if let presentAt { cmd.present(d, atTime: presentAt) } else { cmd.present(d) }
+                }
+            } != nil
+            return drawn ? copies.map { $0 != nil } : nil
+        }
+    }
+
     /// One live frame — the same path as `draw(to:)`: time base, crossfades, slideshow
     /// clock, track-change fade — rendered offscreen and read back. For checks in the gallery
     /// tool; it resizes the renderer's working textures, so never call it between live draws.
@@ -1209,10 +1290,11 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     /// Encode and commit one frame of the current preset into `final` (presenting
     /// `drawable` when there is one). Returns the committed command buffer.
     /// - slotHeld: the caller already took this frame's in-flight slot (a non-blocking draw).
+    /// - finish: encodes the frame's last passes before it is committed (a shared draw's copies).
     @discardableResult
     private func encodeFrame(final: PassTarget, drawable: MTLDrawable?, size ds: CGSize, format: MTLPixelFormat,
                              settled: Bool = false, presentAt: CFTimeInterval? = nil,
-                             slotHeld: Bool = false) -> MTLCommandBuffer? {
+                             slotHeld: Bool = false, finish: ((MTLCommandBuffer) -> Void)? = nil) -> MTLCommandBuffer? {
         guard framePipelinesReady() else { if slotHeld { inFlight.signal() }; return nil }
         startPendingTransition(CACurrentMediaTime(), settled: settled)
         guard let preset = preset, let texA = texA, let texB = texB else { if slotHeld { inFlight.signal() }; return nil }
@@ -1299,6 +1381,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             } else if let enc = makeClearingEncoder(cmd, final) {
                 enc.endEncoding()                // black: one clear, nothing drawn
             }
+            finish?(cmd)
             if let drawable {
                 if let onPresented { drawable.addPresentedHandler { onPresented($0.presentedTime) } }
                 cmd.present(drawable)
@@ -1399,6 +1482,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             encodeBlend(cmd, final: final, newTex: blackTexture, oldTex: styleTex, progress: Float(backdrop),
                         size: drawableSize)
         }
+        finish?(cmd)
         if let drawable {
             if let onPresented { drawable.addPresentedHandler { onPresented($0.presentedTime) } }
             cmd.present(drawable)
@@ -1537,9 +1621,32 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     /// The GPU-time completion block (opt-in accounting), made once.
     private lazy var accumulateGPUTime: MTLCommandBufferHandler = { [weak self] cb in
         let dt = max(cb.gpuEndTime - cb.gpuStartTime, 0)
+#if DOTSTUDIO_PERF
+        MetalRenderer.perfNoteGPUSpan(cb.gpuStartTime, cb.gpuEndTime)
+#endif
         guard let self else { return }
         self.gpuLock.lock(); self.gpuAccum += dt; self.gpuLock.unlock()
     }
+#if DOTSTUDIO_PERF
+    /// tools/perf: every measured frame's GPU span, from every renderer — their union is the time
+    /// the GPU was busy with this process's frames (summing per-buffer spans counts twice wherever
+    /// queues overlap).
+    private static let perfSpanLock = NSLock()
+    private static var perfSpans: [(Double, Double)] = []
+    static func perfNoteGPUSpan(_ a: Double, _ b: Double) {
+        guard b > a else { return }
+        perfSpanLock.lock(); perfSpans.append((a, b)); perfSpanLock.unlock()
+    }
+    /// The union of the spans noted since the last call, in seconds.
+    static func perfTakeGPUBusy() -> Double {
+        perfSpanLock.lock(); let spans = perfSpans.sorted { $0.0 < $1.0 }; perfSpans.removeAll(); perfSpanLock.unlock()
+        var total = 0.0, end = -Double.infinity
+        for (a, b) in spans {
+            if a >= end { total += b - a; end = b } else if b > end { total += b - end; end = b }
+        }
+        return total
+    }
+#endif
     private lazy var accumulatePrepassGPUTime: MTLCommandBufferHandler = { [weak self] cb in
         let dt = max(cb.gpuEndTime - cb.gpuStartTime, 0)
         guard let self else { return }

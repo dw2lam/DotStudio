@@ -130,6 +130,10 @@ final class WallpaperRenderLoop {
             sources = [:]
             musicSpans = [:]
             musicUnspanned = []
+#if DOTSTUDIO_PERF
+            simulatedVsync?.invalidate()
+            simulatedVsync = nil
+#endif
         }
     }
 
@@ -158,6 +162,7 @@ final class WallpaperRenderLoop {
                 s.backdrop = b
                 s.renderer.setMusicBackdrop(b, animated: animated)
             }
+            setPlans()          // (twins: the same backdrop or none)
         }
     }
 
@@ -172,6 +177,7 @@ final class WallpaperRenderLoop {
         thread.async { [self] in
             timeBase = base
             for s in surfaces.values { s.renderer.timeBase = s.span != nil || s.renderer.musicSpan != nil ? .wallClock : base }
+            setPlans()
         }
     }
 
@@ -183,6 +189,7 @@ final class WallpaperRenderLoop {
         thread.async { [self] in
             spans = slices
             for s in surfaces.values { applySpan(s) }
+            setPlans()          // (a spanned display has no twin)
         }
     }
 
@@ -197,6 +204,7 @@ final class WallpaperRenderLoop {
             musicSpans = slices
             musicUnspanned = unspanned
             for s in surfaces.values { applySpan(s) }
+            setPlans()
         }
     }
 
@@ -236,6 +244,7 @@ final class WallpaperRenderLoop {
                     s.warming = true
                 }
             }
+            setPlans()          // twins: each draws its own until its new style's first frame is up
         }
     }
 
@@ -283,6 +292,11 @@ final class WallpaperRenderLoop {
         var span: SpanSlice?
         /// The renderer's skippedFrames at the last stats line.
         var skippedLogged = 0
+        /// Draw once for twins: the display whose renderer draws this one's frames (its own link
+        /// is paused), or — on that display — the twins it copies each frame to (regroupTwins).
+        var leader: CGDirectDisplayID?
+        var twins: [CGDirectDisplayID] = []
+        var mirrors: [MetalRenderer.Mirror] = []
 
         init(id: CGDirectDisplayID, token: UInt64, layer: CAMetalLayer, link: CADisplayLink,
              renderer: MetalRenderer, config: WallpaperSurfaceConfig) {
@@ -335,7 +349,7 @@ final class WallpaperRenderLoop {
         if surfaces[id] != nil { removeSurface(id) }
         let made: MetalRenderer? = boosted {   // shader pipeline, atlases, the style's media
             guard let r = MetalRenderer(pixelFormat: layer.pixelFormat, store: store, device: device) else { return nil }
-            r.measuresGPUTime = debug
+            r.measuresGPUTime = debug || debugCounts
             r.location = location
             r.timeBase = timeBase
             r.reduceMotion = reduceMotion
@@ -426,7 +440,9 @@ final class WallpaperRenderLoop {
         let rateChanged = s.config.refreshRate != config.refreshRate
         s.config = config
         setDrawableSize(s, config.drawableSize)
-        if rateChanged, s.plan.isContinuous { setPlans() }   // re-derive the divisor
+        if rateChanged || !s.twins.isEmpty || s.leader != nil || s.plan.isContinuous {
+            setPlans()        // re-derive the divisor; twins need the same size and rate
+        }
     }
 
     private func setDrawableSize(_ s: Surface, _ size: CGSize) {
@@ -479,13 +495,16 @@ final class WallpaperRenderLoop {
     private func setPlans() {
         let now = Date()
         var soonest: TimeInterval?
+        for s in surfaces.values { s.plan = plan(for: s) }
+        regroupTwins()
         for s in surfaces.values {
-            let p = plan(for: s)
-            s.plan = p
+            let p = s.plan
             switch p {
             case .continuous(let fps):
                 let step = state.pacing(s.id).stepFPS
-                runLink(s, at: WallpaperPacing.rate(target: fps, step: step, refresh: s.config.refreshRate))
+                // A twin's frames come from its leader's link (regroupTwins): its own rests.
+                if s.leader != nil { pauseLink(s) }
+                else { runLink(s, at: WallpaperPacing.rate(target: fps, step: step, refresh: s.config.refreshRate)) }
                 s.due = .distantFuture
             case .after(let delay):
                 pauseLink(s)
@@ -504,6 +523,83 @@ final class WallpaperRenderLoop {
             clockTimer?.fireDate = .distantFuture
         }
         setActive(state.canDraw && surfaces.values.contains { $0.plan != .none })
+    }
+
+    // MARK: Draw once for twins
+
+    /// DEV / A-B: DOTSTUDIO_WALLPAPER_NO_TWINS=1 draws every display itself (tools/perf compares;
+    /// read when the loop is made).
+    private let noTwins = ProcessInfo.processInfo.environment["DOTSTUDIO_WALLPAPER_NO_TWINS"] == "1"
+    /// A twin became able to join a group (its first frame, or its new style's, is up).
+    private var needsRegroup = false
+
+    /// Two displays show the very same picture at the same moments, so one render serves both:
+    /// the same style, source and music backdrop, no span or music slice of their own, the same
+    /// drawable size and pixel format on the same GPU, the same refresh and frame pacing (the
+    /// links fire on one grid: Settings › Displays' own quality or frame rate breaks it), the same
+    /// time base — and both have drawn their own first frame of it. The location, the weather,
+    /// the music and Reduce Motion are the same for every display. (Overlays — music's Compact
+    /// card, Settings' alignment lines — are layers of their own windows: always per display.)
+    private func twins(_ a: Surface, _ b: Surface) -> Bool {
+        guard case .continuous(let fa) = a.plan, case .continuous(let fb) = b.plan, fa == fb,
+              a.hasDrawn, b.hasDrawn, !a.warming, !b.warming,
+              let pa = a.preset, pa == b.preset, a.source == b.source else { return false }
+        return a.config == b.config
+            && state.pacing(a.id) == state.pacing(b.id)
+            && a.layer.pixelFormat == b.layer.pixelFormat
+            && a.layer.colorspace?.name == b.layer.colorspace?.name
+            && a.renderer.device === b.renderer.device
+            && a.span == nil && b.span == nil
+            && a.renderer.musicSpan == nil && b.renderer.musicSpan == nil
+            && !musicUnspanned.contains(a.id) && !musicUnspanned.contains(b.id)
+            && a.backdrop == b.backdrop
+            && a.renderer.timeBase == b.renderer.timeBase
+    }
+
+    /// Groups the displays that are twins (each led by its lowest display ID); every other display
+    /// draws itself. Run with every plan (setPlans), so a change on any side splits a group at once.
+    private func regroupTwins() {
+        needsRegroup = false
+        var before: [CGDirectDisplayID: CGDirectDisplayID] = [:]
+        for s in surfaces.values {
+            if debug, let l = s.leader { before[s.id] = l }
+            s.leader = nil
+            if !s.twins.isEmpty { s.twins = []; s.mirrors = [] }
+        }
+        // (a clock ticking once a second regroups nothing: no allocation unless two displays move)
+        if !noTwins, surfaces.values.lazy.filter({ $0.plan.isContinuous }).count >= 2 {
+            let order = surfaces.values.sorted { $0.id < $1.id }
+            for (i, a) in order.enumerated() where a.leader == nil {
+                for b in order[(i + 1)...] where b.leader == nil && twins(a, b) {
+                    b.leader = a.id
+                    a.twins.append(b.id)
+                    a.mirrors.append(MetalRenderer.Mirror(renderer: b.renderer, layer: b.layer))
+                }
+            }
+        }
+        guard debug else { return }
+        let after = surfaces.values.reduce(into: [CGDirectDisplayID: CGDirectDisplayID]()) { $0[$1.id] = $1.leader }
+        if after != before {
+            log("twins " + (after.isEmpty ? "none" : after.map { "\($0.key)→\($0.value)" }.sorted().joined(separator: " ")))
+        }
+    }
+
+    /// A leader's link frame: one render, copied to its twins (MetalRenderer.draw(to:mirrors:)).
+    /// Never blocks; a twin without a drawable free misses this frame (the leader's still draws).
+    private func drawTwins(_ s: Surface, presentAt: CFTimeInterval) -> Bool {
+        let pacing = s.pacing
+        s.renderer.onPresented = debug ? { pacing.presented($0) } : nil
+        s.renderer.settlesClocks = state.still
+        guard let got = s.renderer.draw(to: s.layer, mirrors: s.mirrors, presentAt: presentAt) else { return false }
+        framesDrawn += 1
+        framesDrawnTotal += 1
+        if debugCounts { framesDrawnPerDisplay[s.id, default: 0] += 1 }
+        for (id, ok) in zip(s.twins, got) where ok {
+            framesDrawn += 1
+            framesDrawnTotal += 1
+            if debugCounts { framesDrawnPerDisplay[id, default: 0] += 1 }
+        }
+        return true
     }
 
     private func runLink(_ s: Surface, at fps: Double) {
@@ -528,9 +624,13 @@ final class WallpaperRenderLoop {
     fileprivate func linkFired(_ id: CGDirectDisplayID, presentAt: CFTimeInterval) {
         guard let s = surfaces[id] else { return }
         guard state.canDraw, state.visible.contains(id) else { pauseLink(s); return }
+        guard s.leader == nil else { pauseLink(s); return }      // its leader draws its frames
         if debug { s.pacing.tick() }
-        let drawn = draw(s, fromLink: true, presentAt: presentAt)
+        let drawn = !s.twins.isEmpty && s.hasDrawn && !s.warming
+            ? drawTwins(s, presentAt: presentAt)
+            : draw(s, fromLink: true, presentAt: presentAt)
         noteStats()
+        if needsRegroup { setPlans() }
         // A clock only animates around a change; hand back to the 1 Hz timer after — with the
         // frame it holds actually drawn (a link frame may have been skipped, see `draw`).
         if case .clock = state.pacing(id).profile, plan(for: s) != s.plan {
@@ -558,6 +658,7 @@ final class WallpaperRenderLoop {
         let drawn = s.warming ? boosted { s.renderer.draw(to: s.layer, settled: settled, presentAt: presentAt, waits: waits) }
                               : s.renderer.draw(to: s.layer, settled: settled, presentAt: presentAt, waits: waits)
         guard drawn else { return false }
+        if s.warming || !s.hasDrawn { needsRegroup = true }    // it may join twins now
         s.warming = false
         framesDrawn += 1
         framesDrawnTotal += 1
@@ -657,6 +758,42 @@ final class WallpaperRenderLoop {
         store.debug("wallpaper", message())
     }
 
+#if DOTSTUDIO_PERF
+    /// tools/perf: each display's GPU seconds since the last call (its renderer's command buffers,
+    /// gpuStartTime…gpuEndTime — a twin group's copies count on the leader), read on the render
+    /// thread (the caller waits).
+    func takeGPUSeconds() -> [CGDirectDisplayID: Double] {
+        thread.sync { [self] in surfaces.mapValues { $0.renderer.takeGPUSeconds() } }
+    }
+
+    /// tools/perf with the displays asleep (no display link fires): a `hz` timer on the render
+    /// thread stands in for the vsync, firing each display whose link runs at its rate's divisor,
+    /// with the grid's next tick as the target timestamp — as one shared refresh would.
+    func simulateVsync(hz: Double) {
+        thread.async { [self] in
+            var tick = 0
+            let t0 = CACurrentMediaTime()
+            let t = Timer(timeInterval: 1 / hz, repeats: true) { [weak self] _ in
+                guard let self else { return }
+                tick += 1
+                let target = t0 + Double(tick + 1) / hz
+                for s in surfaces.values where !s.link.isPaused && s.linkRate > 0 {
+                    let every = max(1, Int((hz / s.linkRate).rounded()))
+                    if tick % every == 0 { autoreleasepool { self.linkFired(s.id, presentAt: target) } }
+                }
+            }
+            RunLoop.current.add(t, forMode: .common)
+            simulatedVsync = t
+        }
+    }
+    private var simulatedVsync: Timer?
+
+    /// tools/perf: which displays draw their twins' frames (display → its leader).
+    func twinLeaders() -> [CGDirectDisplayID: CGDirectDisplayID] {
+        thread.sync { [self] in surfaces.compactMapValues { $0.leader } }
+    }
+#endif
+
     // MARK: Display link target
 
     /// Created on the main thread (NSView.displayLink is AppKit API), fired on the
@@ -687,6 +824,15 @@ private final class RenderThread: Thread {
     private var queue: [() -> Void] = []
     private var runLoop: CFRunLoop?
     private var source: CFRunLoopSource?
+
+    /// Runs `work` on this thread and waits for it (tools/perf only: the app never waits on it).
+    func sync<T>(_ work: @escaping () -> T) -> T {
+        var out: T?
+        let done = DispatchSemaphore(value: 0)
+        async { out = work(); done.signal() }
+        done.wait()
+        return out!
+    }
 
     func async(_ work: @escaping () -> Void) {
         lock.lock()
