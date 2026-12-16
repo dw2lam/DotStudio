@@ -34,6 +34,9 @@ struct MusicArtRequest {
     /// Player running + Automation allowed ⇒ try Apple Events first (addressed by `pid`).
     var useAppleEvents = false
     var pid: pid_t?
+    /// The player is paused (asked at the track change): a skip while paused is when a player
+    /// can still answer the art read with the previous track's cover (staleAppleEventsArt).
+    var paused = false
 }
 
 struct MusicArtResult {
@@ -204,8 +207,17 @@ actor MusicArtworkResolver {
     func setSimulateOffline(_ on: Bool) { config.simulateOffline = on }
 
     /// Resolves art for `req`. Honors Task cancellation at every step (a cancelled lookup
-    /// returns `.none`; the monitor drops it anyway).
+    /// returns `.none`; the monitor drops it anyway). Whatever is found — cache, Apple Events or
+    /// a public lookup — is remembered as the cover SHOWN for this track (staleAppleEventsArt).
     func resolve(_ req: MusicArtRequest) async -> MusicArtOutcome {
+        let outcome = await resolveArt(req)
+        if case .found(let r) = outcome, !Task.isCancelled, let image = r.image, let look = MusicArtLook(image) {
+            noteShownArt(req, look, album: Self.albumKey(req), rejected: false)
+        }
+        return outcome
+    }
+
+    private func resolveArt(_ req: MusicArtRequest) async -> MusicArtOutcome {
         let primary = Self.primaryKey(req)
         let albumKey = Self.albumKey(req)
         // 1. Disk cache.
@@ -222,33 +234,26 @@ actor MusicArtworkResolver {
                 stats.appleEventTimeouts += 1
                 log("art: Apple Events read took over \(config.appleEventsTimeout) s — trying the public lookups")
             }
-            let fingerprint: String?
+            var data: Data?
             switch payload.value {
-            case .data(let data)?: fingerprint = "data:" + Self.hash(data)
-            case .url(let url)?: fingerprint = "url:" + url.absoluteString
-            case nil: fingerprint = nil
+            case .data(let d)?: data = d
+            case .url(let url)?:
+                if Task.isCancelled { return .none }
+                data = await download(url)
+            case nil: break
             }
-            if let fingerprint, isStaleAppleEventsArt(req, fingerprint) {
-                // A player skipped while PAUSED can still answer with the previous track's cover
-                // (its "current track" names the new id before its artwork catches up) — kept, it
-                // would be cached under the new track for good (#9). Look this one up instead.
-                stats.appleEventStale += 1
-                log("art: Apple Events gave the previous track's cover for \(req.title ?? req.trackKey) — looking it up instead")
-            } else {
-                switch payload.value {
-                case .data(let data)?:
-                    if Task.isCancelled { return .none }
-                    if let r = store(data, keys: [primary], origin: "appleEvents") {
-                        noteAppleEventsArt(req, fingerprint)
-                        return .found(r)
-                    }
-                case .url(let url)?:
-                    if Task.isCancelled { return .none }
-                    if let data = await download(url), let r = store(data, keys: [primary], origin: "appleEvents") {
-                        noteAppleEventsArt(req, fingerprint)
-                        return .found(r)
-                    }
-                case nil: break
+            if Task.isCancelled { return .none }
+            if let data {
+                if let look = MusicArtLook(data), let prev = staleAppleEventsArt(req, look) {
+                    // A player skipped while PAUSED can still answer with the previous track's cover
+                    // (its "current track" names the new id before its artwork catches up) — kept, it
+                    // would be cached under the new track for good (#9). Look this one up instead;
+                    // the note moves to this track (the cover still the previous album's).
+                    stats.appleEventStale += 1
+                    noteShownArt(req, look, album: prev.album, rejected: true)
+                    log("art: Apple Events gave the previous track's cover for \(req.title ?? req.trackKey) — looking it up instead")
+                } else if let r = store(data, keys: [primary], origin: "appleEvents") {
+                    return .found(r)
                 }
             }
         }
@@ -345,29 +350,31 @@ actor MusicArtworkResolver {
 
     // MARK: Stale Apple Events artwork
 
-    /// The last cover each player's Apple Events read gave: for which track (and album), and
-    /// what it was (the URL, or a hash of the bytes).
-    private var lastAppleEventsArt: [MusicSource: (trackKey: String, album: String?, fingerprint: String)] = [:]
-
-    /// The read for `req` gave exactly what the same player gave for a DIFFERENT track that
-    /// isn't known to be from the same album: the previous track's cover, not this one's.
-    func isStaleAppleEventsArt(_ req: MusicArtRequest, _ fingerprint: String) -> Bool {
-        guard let prev = lastAppleEventsArt[req.source], prev.trackKey != req.trackKey,
-              prev.fingerprint == fingerprint else { return false }
-        let album = Self.albumKey(req)
-        return album == nil || prev.album != album
+    /// The cover last SHOWN for each player — from the cache, Apple Events or a public lookup —
+    /// for which track (and the album it belongs to), what it looked like, and whether it was an
+    /// Apple Events answer rejected as stale (then `album` is still the previous track's).
+    private var lastShownArt: [MusicSource: ShownArt] = [:]
+    struct ShownArt {
+        var trackKey: String
+        var album: String?
+        var look: MusicArtLook
+        var rejected: Bool
     }
 
-    private func noteAppleEventsArt(_ req: MusicArtRequest, _ fingerprint: String?) {
-        guard let fingerprint else { return }
-        lastAppleEventsArt[req.source] = (req.trackKey, Self.albumKey(req), fingerprint)
+    /// The Apple Events read for `req` looks like the cover shown for a DIFFERENT track — the
+    /// previous track's, not this one's — when the albums are known to differ, or (album not
+    /// known: internet radio, a station logo, tracks without metadata) only while paused, the
+    /// one time players lag. The same album's cover again is fine; so is a playing stream's
+    /// logo. Returns what it matched (nil: not stale).
+    func staleAppleEventsArt(_ req: MusicArtRequest, _ look: MusicArtLook) -> ShownArt? {
+        guard let prev = lastShownArt[req.source], prev.look.matches(look) else { return nil }
+        if prev.trackKey == req.trackKey { return prev.rejected && req.paused ? prev : nil }
+        if let album = Self.albumKey(req), let was = prev.album { return album != was ? prev : nil }
+        return req.paused ? prev : nil
     }
 
-    /// FNV-1a 64 of bytes.
-    static func hash(_ data: Data) -> String {
-        var h: UInt64 = 0xcbf2_9ce4_8422_2325
-        for b in data { h ^= UInt64(b); h = h &* 0x100_0000_01b3 }
-        return String(format: "%016llx", h)
+    private func noteShownArt(_ req: MusicArtRequest, _ look: MusicArtLook, album: String?, rejected: Bool) {
+        lastShownArt[req.source] = ShownArt(trackKey: req.trackKey, album: album, look: look, rejected: rejected)
     }
 
     /// FNV-1a 64 — stable across launches (Swift's Hasher is seeded per process).
@@ -383,8 +390,9 @@ actor MusicArtworkResolver {
 
     /// Part of every cache key: bumped when covers cached by an older build can't be trusted —
     /// 2: before it, a skip while paused could cache the previous track's cover under the new
-    /// track (isStaleAppleEventsArt, #9). Old files age out of the LRU.
-    static let cacheGeneration = "2|"
+    /// track (staleAppleEventsArt, #9); 3: 2 still did when the previous cover had come from the
+    /// cache (only Apple Events answers were remembered). Old files age out of the LRU.
+    static let cacheGeneration = "3|"
 
     private func cached(_ key: String) -> MusicArtResult? {
         let h = Self.hash(Self.cacheGeneration + key)
@@ -610,6 +618,35 @@ actor MusicArtworkResolver {
 }
 
 // MARK: - Image helpers
+
+/// What a cover looks like, coarsely: 8×8 sRGB. Compares the same artwork across sources and
+/// encodings (the player's own bytes vs the normalized JPEG cached from them or from a public
+/// lookup) — byte hashes can't. `matches`: mean channel difference ≤ 10 of 255.
+struct MusicArtLook: Equatable {
+    static let side = 8
+    let rgb: [UInt8]
+
+    init?(_ image: CGImage) {
+        guard let px = MusicArtImage.rgba(image, side: Self.side) else { return nil }
+        var rgb: [UInt8] = []
+        rgb.reserveCapacity(Self.side * Self.side * 3)
+        for i in stride(from: 0, to: px.count, by: 4) { rgb += [px[i], px[i + 1], px[i + 2]] }
+        self.rgb = rgb
+    }
+
+    init?(_ data: Data) {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = MusicArtImage.thumbnail(src, maxPixels: 64) else { return nil }
+        self.init(image)
+    }
+
+    func matches(_ other: MusicArtLook) -> Bool {
+        guard rgb.count == other.rgb.count, !rgb.isEmpty else { return false }
+        var sum = 0
+        for i in rgb.indices { sum += abs(Int(rgb[i]) - Int(other.rgb[i])) }
+        return Double(sum) / Double(rgb.count) <= 10
+    }
+}
 
 enum MusicArtImage {
     static let srgb = CGColorSpace(name: CGColorSpace.sRGB)!

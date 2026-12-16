@@ -13,8 +13,10 @@
 //      ⇧/⌘-clicked, to span); both reset when the pane goes away.
 //    • The alignment lines on the real displays (SpanAlignmentWindows) show only WHILE a span is
 //      being arranged — a drag on the map, a Size or Bezel edit — and fade out `linger` seconds
-//      after the last one. They're torn down whenever the Displays pane goes away (onDisappear,
-//      Settings closed or another pane), a window closes or resigns key, or the app goes to the
+//      after the last saved one (a drag held still keeps them). They're torn down whenever the
+//      map goes away (onDisappear — lines only: the grouped Form also fires it on scrolling the
+//      map out of view) or the Displays pane does (Settings closed or another pane: the selection
+//      resets too), a window closes or resigns key, or the app goes to the
 //      background (issue #9: they used to stay up for as long as the map showed a span, and
 //      came back on reopening).
 //    • A display never seen before (Ask): a quiet card — "<Name> connected. DotStudio isn't its
@@ -443,12 +445,16 @@ final class DisplaySetupCenter: ObservableObject {
         alignment?.show(layout, numbers: numbers, names: Dictionary(displays.map { ($0.key, $0.name ?? "Display") },
                                                                      uniquingKeysWith: { a, _ in a }))
         lingerTimer?.invalidate()
+        lingerTimer = nil
+        // A drag held still keeps its lines: they fade only after the drop (a fade mid-drag would
+        // leave the wallpaper on an unsaved preview with nothing up to take it down).
+        guard !live else { return }
         lingerTimer = Timer.scheduledTimer(withTimeInterval: Self.linger, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated { self?.fadeArrangement() }
         }
     }
 
-    /// The lines fade out and close (a drag still under way keeps its wallpaper preview).
+    /// The lines fade out and close (only after a saved edit: a live drag never schedules it).
     private func fadeArrangement() {
         lingerTimer?.invalidate()
         lingerTimer = nil
@@ -458,15 +464,16 @@ final class DisplaySetupCenter: ObservableObject {
         a.fadeOut()
     }
 
-    /// Everything down at once: the lines, the timer, the wallpaper's preview.
+    /// Everything down at once: the lines, the timer, the wallpaper's preview. The preview is
+    /// cleared even with no lines up (previewSpan(nil) is a no-op when none is showing).
     func closeArrangement() {
         lingerTimer?.invalidate()
         lingerTimer = nil
+        WallpaperController.shared.previewSpan(nil)
         guard arranging != nil || alignment != nil else { return }
         arranging = nil
         alignment?.close()
         alignment = nil
-        WallpaperController.shared.previewSpan(nil)
     }
 
     /// Alignment windows up now, of every SpanAlignmentWindows (self-tests and shots read it).

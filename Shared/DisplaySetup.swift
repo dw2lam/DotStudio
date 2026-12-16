@@ -48,7 +48,8 @@
 //      DisplaySetups.setPlay(&lib, &setup, .same | .each | .picture) — dotstudio-mcp's
 //        displays.mode (Settings › Displays no longer asks it): picture spans (the groups kept
 //        from last time, else every display); same ends the spans (kept in spansOff) and puts
-//        the desk's displays' own settings ASIDE (KnownDisplay.putAside: kept, not applied) so
+//        the desk's displays' own settings ASIDE (KnownDisplay.putAside: kept, not applied — on
+//        disk still inside `own`, the fields named in `aside`; see Compatibility) so
 //        every display plays the same; each ends the spans and brings put-aside settings back.
 //        DisplaySetup.setPlay is the setup-only half (spans + `mode`). setSpanning = spans only.
 //      DisplaySetups.takeOwn — a card pin or an assistant's display.<key>.<field>: stored on the
@@ -80,6 +81,13 @@
 //      applies them always (rule 2). A setting made here sets mode .custom (takeOwn), so 1.7.x
 //      plays it too. setPlay(.picture) no longer forces mode .same.
 //    • DisplaySetup.music is new (1.7.1 shows music on every display).
+//    • Put-aside settings are written inside KnownDisplay's `own` — the one place 1.7.x keeps —
+//      and marked dormant by `aside` (field names), which 1.7.x drops on a rewrite. 1.7.x only
+//      put them aside on Same-on-all desks, where it applies no own settings anyway, so it plays
+//      the same. Back here, the marker gone, they read as own settings — of a setup whose
+//      `settled` the same rewrite dropped, so the next sync settles it again and puts them aside
+//      again: nothing lost, nothing flips. (1.8 pre-releases wrote them under a key of their own,
+//      `putAside` — still read — which a 1.7.x rewrite dropped, settings and all.)
 //    • The pins (Library.displayStyles, WallpaperSettings.displayStyles) mirror what plays as a
 //      style: a surface a span covers, a colour, an image or off has no pin.
 //
@@ -516,7 +524,13 @@ struct KnownDisplay: Codable, Equatable, Identifiable {
     var own = DisplayOverrides()
     /// Own settings put aside (kept, not applied): 1.7.x's dormant settings on a desk that played
     /// Same on all (Library.settleSetups), or displays.mode same. displays.mode custom brings
-    /// them back (Library.bringBack). nil = none. Older builds ignore it.
+    /// them back (Library.bringBack). nil = none.
+    /// Written INSIDE `own` (which every build keeps), with the fields that are aside named in
+    /// `aside` (which 1.7.x drops when it rewrites the library): a downgrade round trip never
+    /// loses them. 1.7.x plays a Same-on-all desk without own settings anyway; back here, a lost
+    /// `aside` reads them as own settings of a setup that lost `settled` too, so the next sync
+    /// settles it again and puts them back aside (settleSetups — the same rule, what plays
+    /// unchanged).
     var putAside: DisplayOverrides?
     /// When it was last seen connected (seconds since 1970).
     var seen: Double?
@@ -532,15 +546,20 @@ struct KnownDisplay: Codable, Equatable, Identifiable {
         self.seen = seen
     }
 
-    private enum CodingKeys: String, CodingKey { case key, name, builtIn, own, putAside, seen }
+    /// (`putAside`: written only by pre-release 1.8 builds — read, never written.)
+    private enum CodingKeys: String, CodingKey { case key, name, builtIn, own, aside, putAside, seen }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         key = try c.decode(String.self, forKey: .key)
         name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? nil
         builtIn = (try? c.decodeIfPresent(Bool.self, forKey: .builtIn)) ?? nil
-        own = (try? c.decodeIfPresent(DisplayOverrides.self, forKey: .own)) ?? DisplayOverrides()
-        putAside = ((try? c.decodeIfPresent(DisplayOverrides.self, forKey: .putAside)) ?? nil).flatMap { $0.isEmpty ? nil : $0 }
+        let stored = (try? c.decodeIfPresent(DisplayOverrides.self, forKey: .own)) ?? DisplayOverrides()
+        let aside = Set((try? c.decodeIfPresent([String].self, forKey: .aside)) ?? [])
+        own = stored.without(aside)
+        var away = stored.only(aside)
+        if let old = (try? c.decodeIfPresent(DisplayOverrides.self, forKey: .putAside)) ?? nil { away = away.filling(from: old) }
+        putAside = away.without(Set(own.fieldsSet)).nilIfEmpty
         seen = (try? c.decodeIfPresent(Double.self, forKey: .seen)) ?? nil
     }
 
@@ -549,9 +568,19 @@ struct KnownDisplay: Codable, Equatable, Identifiable {
         try c.encode(key, forKey: .key)
         try c.encodeIfPresent(name, forKey: .name)
         if let builtIn { try c.encode(builtIn, forKey: .builtIn) }
-        if !own.isEmpty { try c.encode(own, forKey: .own) }
-        if let putAside, !putAside.isEmpty { try c.encode(putAside, forKey: .putAside) }
+        // Own and put-aside settings together (a field set in both: own's — bringBack keeps it).
+        let away = (putAside ?? DisplayOverrides()).without(Set(own.fieldsSet))
+        let stored = own.filling(from: away)
+        if !stored.isEmpty { try c.encode(stored, forKey: .own) }
+        if !away.isEmpty { try c.encode(away.fieldsSet, forKey: .aside) }
         try c.encodeIfPresent(seen, forKey: .seen)
+    }
+
+    /// A setting made while others are aside: the aside one for that field is superseded
+    /// (bringBack would keep the new one anyway) — so it reads back exactly as written.
+    mutating func dropSupersededAside() {
+        guard let a = putAside else { return }
+        putAside = a.without(Set(own.fieldsSet)).nilIfEmpty
     }
 }
 
@@ -709,6 +738,7 @@ extension Library {
         if !list.contains(where: { $0.key == key }) { list.append(KnownDisplay(key: key, name: name)) }
         guard let i = list.firstIndex(where: { $0.key == key }) else { return false }
         change(&list[i].own)
+        list[i].dropSupersededAside()
         if let name, list[i].name != name { list[i].name = name }
         guard list != (knownDisplays ?? []) else { return false }
         knownDisplays = list
@@ -777,6 +807,7 @@ extension Library {
             for (k, o) in setups[i].custom.sorted(by: { $0.key < $1.key }) where !o.isEmpty && !taken.contains(k) {
                 if let j = index[k] {
                     list[j].own = o
+                    list[j].dropSupersededAside()
                 } else {
                     list.append(KnownDisplay(key: k, name: setups[i].names[k], own: o, seen: setups[i].seen))
                     index[k] = list.count - 1
@@ -855,6 +886,40 @@ extension Library {
 }
 
 extension DisplayOverrides {
+    /// The names of the fields set (KnownDisplay's `aside` marker).
+    var fieldsSet: [String] {
+        var f: [String] = []
+        if screensaver != nil { f.append("screensaver") }
+        if wallpaper != nil { f.append("wallpaper") }
+        if frameRateLimit != nil { f.append("frameRateLimit") }
+        if music != nil { f.append("music") }
+        if quality != nil { f.append("quality") }
+        if lockPicture != nil { f.append("lockPicture") }
+        return f
+    }
+
+    /// These settings without the named fields.
+    func without(_ fields: Set<String>) -> DisplayOverrides {
+        guard !fields.isEmpty else { return self }
+        var o = self
+        if fields.contains("screensaver") { o.screensaver = nil }
+        if fields.contains("wallpaper") { o.wallpaper = nil }
+        if fields.contains("frameRateLimit") { o.frameRateLimit = nil }
+        if fields.contains("music") { o.music = nil }
+        if fields.contains("quality") { o.quality = nil }
+        if fields.contains("lockPicture") { o.lockPicture = nil }
+        return o
+    }
+
+    /// Only the named fields of these settings.
+    func only(_ fields: Set<String>) -> DisplayOverrides {
+        without(Set(DisplayOverrides.allFields).subtracting(fields))
+    }
+
+    static let allFields = ["screensaver", "wallpaper", "frameRateLimit", "music", "quality", "lockPicture"]
+
+    var nilIfEmpty: DisplayOverrides? { isEmpty ? nil : self }
+
     /// These settings, each one that's unset taken from `other`.
     func filling(from other: DisplayOverrides) -> DisplayOverrides {
         var o = self

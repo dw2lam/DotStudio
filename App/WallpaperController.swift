@@ -77,7 +77,7 @@ final class WallpaperController: ObservableObject {
     /// (SpanHosting.plan: re-keyed, solved; a missing member spans what's left).
     private(set) var spanPlans: [String: SpanHostPlan] = [:]
     /// The arrangement editor's unsaved group: drawn on the real displays in place of the saved one.
-    private var editingSpan: SpanGroup?
+    private(set) var editingSpan: SpanGroup?
     /// What the plans were solved from (re-solved only when it changes).
     private var spanInput: (displays: [SpanDisplay], spans: [SpanGroup], editing: SpanGroup?)?
 

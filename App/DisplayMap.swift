@@ -102,8 +102,11 @@ struct DisplayMap: View {
                 .accessibilityLabel("Display map")
         }
         .padding(.vertical, Space.xxs)
-        // The pane went away (another pane, Settings closed): the lines down, the map fresh.
-        .onDisappear { center.paneDisappeared() }
+        // The map went away: the lines and any drag preview down. Only that — Settings' grouped
+        // Form is List-backed, so this also fires when the map row merely scrolls out of view;
+        // the selection, ⇧-multi-selection and More reset only on leaving the pane / closing
+        // Settings (DisplaySetupCenter's $settingsPane sink).
+        .onDisappear { center.closeArrangement() }
     }
 }
 
@@ -267,6 +270,8 @@ private struct DisplayMapCanvas: View {
                 if let moved {
                     center.updateSpan(moved.id) { $0 = moved }
                     center.showArrangement(moved)   // the lines linger a moment, then fade
+                } else {
+                    center.closeArrangement()       // nothing to save: no preview left behind
                 }
             }
     }

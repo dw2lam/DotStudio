@@ -325,6 +325,57 @@ enum MusicSelfTest {
         check(skipped?.result == nil && staleStats?.appleEventStale == 1,
               "the same cover again for a track from ANOTHER album is the previous track's — not used, not cached (\(skipped?.result?.origin ?? "none"))")
         check(sameAlbum?.result?.origin == "appleEvents", "…the same cover for the next track of the SAME album is used")
+        // The previous cover usually came from the DISK CACHE (a new resolver per start): what
+        // was shown is remembered whatever its source, so A's cover for B is still caught.
+        func cover(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> Data {
+            let ctx = CGContext(data: nil, width: 96, height: 96, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.setFillColor(red: r, green: g, blue: b, alpha: 1); ctx.fill(CGRect(x: 0, y: 0, width: 96, height: 96))
+            ctx.setFillColor(red: 1 - r, green: 1 - g, blue: 1 - b, alpha: 1); ctx.fill(CGRect(x: 24, y: 24, width: 48, height: 30))
+            let d = NSMutableData()
+            let dst = CGImageDestinationCreateWithData(d, "public.png" as CFString, 1, nil)!
+            CGImageDestinationAddImage(dst, ctx.makeImage()!, nil); CGImageDestinationFinalize(dst)
+            return d as Data
+        }
+        let coverA = cover(0.9, 0.2, 0.3), coverB = cover(0.1, 0.6, 0.2)
+        let cacheDirA = out.appendingPathComponent("cache-shown", isDirectory: true)
+        try? FileManager.default.removeItem(at: cacheDirA)
+        final class Answer: @unchecked Sendable { var data: Data = Data() }
+        let answer = Answer()
+        let seed = MusicArtworkResolver(cacheDir: cacheDirA, config: staleCfg) { _ in .data(answer.data) }
+        func noAlbum(_ id: String, paused: Bool) -> MusicArtRequest {
+            var r = MusicArtRequest(source: .music, trackKey: "music|music:\(id)")
+            r.trackID = "music:\(id)"; r.title = "Track \(id)"
+            r.useAppleEvents = true; r.pid = getpid(); r.paused = paused
+            return r
+        }
+        answer.data = coverA
+        let seeded = awaitOutcome(seed, noAlbum("CA", paused: false))
+        let fresh = MusicArtworkResolver(cacheDir: cacheDirA, config: staleCfg) { _ in .data(answer.data) }
+        let fromCache = awaitOutcome(fresh, noAlbum("CA", paused: false))
+        let lagged = awaitOutcome(fresh, noAlbum("CB", paused: true))            // still A's cover
+        answer.data = coverB
+        let caughtUp = awaitOutcome(fresh, noAlbum("CB", paused: true))          // B's own cover now
+        let shownStats: MusicArtStats? = awaitValue { await fresh.currentStats() }
+        check(seeded?.result?.origin == "appleEvents" && fromCache?.result?.origin == "cache",
+              "a cover cached earlier comes back from the cache (\(fromCache?.result?.origin ?? "none"))")
+        check(lagged?.result == nil && shownStats?.appleEventStale == 1,
+              "skipped while paused, the player's answer is the CACHED previous cover — caught, not cached for the new track (\(lagged?.result?.origin ?? "none"))")
+        check(caughtUp?.result?.origin == "appleEvents",
+              "…and once the player catches up, the new track's own cover is used (\(caughtUp?.result?.origin ?? "none"))")
+        // Internet radio / a station logo / no album metadata: the same art for every track while
+        // PLAYING is right — every track keeps it (only a paused skip is suspect).
+        answer.data = coverA
+        let radio = MusicArtworkResolver(cacheDir: out.appendingPathComponent("cache-radio-\(UUID().uuidString)", isDirectory: true),
+                                         config: staleCfg) { _ in .data(answer.data) }
+        let logos = ["R1", "R2", "R3", "R4"].map { awaitOutcome(radio, noAlbum($0, paused: false))?.result?.origin ?? "none" }
+        let pausedSkip = awaitOutcome(radio, noAlbum("R5", paused: true))
+        let afterPause = awaitOutcome(radio, noAlbum("R6", paused: false))
+        let radioStats: MusicArtStats? = awaitValue { await radio.currentStats() }
+        check(logos.allSatisfy { $0 == "appleEvents" },
+              "a station's logo for every track (no album) while playing is used each time (\(logos.joined(separator: ", ")))")
+        check(pausedSkip?.result == nil && afterPause?.result?.origin == "appleEvents" && radioStats?.appleEventStale == 1,
+              "…a paused skip with the same logo is held back once, and the next playing track has it again")
 
         say("\n[start]")
         check(m.start(store: store), "start(store:) monitors with default settings (card on by default)")

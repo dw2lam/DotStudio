@@ -832,6 +832,7 @@ func renderChecks() {
     }
 
     mixedDeskMusic()
+    fitVeilMusic()
 
     print("— render: the single-display path vs the span path's whole picture (rounding only)")
     for n in ["Aurora", "Halftone", "Flip Clock"] {
@@ -931,6 +932,71 @@ func mixedDeskMusic() {
     }
 }
 
+// MARK: - (b3) The veil spans with music's picture, not the style's (#9)
+
+/// A .fit group's style is letterboxed into a 16:9 picture; Full Screen music's backdrop covers
+/// the desk edge to edge (SpanSlice.musicBackdrop). The veil's vignette and falloff must be drawn
+/// in that same picture — the art chain's — not the style's letterboxed one. Two displays stacked
+/// (a width-limited fit: the picture is half the desk's height, so its vignette would be twice as
+/// tight) over a flat grey photo: inside the picture the .fit veil must match the .fill one, and
+/// the falloff from the music display must be continuous across the seam.
+func fitVeilMusic() {
+    print("— render: Full Screen music's veil on a .fit span — music's picture, not the letterboxed style's")
+    let mm = CGSize(width: 320, height: 180)          // 2 px per mm at 640 × 360
+    let desk = [disp("A", 0, 0, 640, 360, mm: mm, main: true), disp("B", 0, 360, 640, 360, mm: mm)]
+    guard let fitL = SpanGeometry.solve(group(["A", "B"], fill: .fit), displays: desk),
+          let fillL = SpanGeometry.solve(group(["A", "B"]), displays: desk) else { check(false, "fit veil: no layout"); return }
+    // A flat mid-grey photo: what the veil does is all that varies.
+    let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 64, height: 64, mipmapped: false)
+    d.usage = .shaderRead
+    guard let grey = renderer.device.makeTexture(descriptor: d) else { check(false, "fit veil: no texture"); return }
+    let bytes = [UInt8](repeating: 150, count: 64 * 64 * 4)
+    grey.replace(region: MTLRegionMake2D(0, 0, 64, 64), mipmapLevel: 0, withBytes: bytes, bytesPerRow: 64 * 4)
+    let plain = Preset(name: "Plain photo")
+    func veil(_ l: SpanLayout, _ k: String) -> Img? {
+        renderer.span = l.slice(for: k)
+        defer { renderer.span = nil }
+        return Img(renderer.renderThumbnail(preset: plain, source: photoSource, width: 640, height: 360, time: 4.2,
+                                            sourceTexOverride: grey, musicBackdrop: .veil))
+    }
+    // Each display's top on the desk, in pixels (music's picture: the canvas share).
+    func top(_ l: SpanLayout, _ k: String) -> Int {
+        Int(MetalRenderer.spanFrame(l.slice(for: k)!.musicBackdrop, size: CGSize(width: 640, height: 360)).origin.y)
+    }
+    var desk2 = Img(w: 640, h: 720), worst = 0
+    var sum = 0.0, n = 0.0
+    let musicOnTop = top(fitL, "A") == 0
+    for k in ["A", "B"] {
+        guard let f = veil(fitL, k), let g = veil(fillL, k) else { check(false, "fit veil: no render of \(k)"); return }
+        let y0 = top(fitL, k)
+        desk2.paste(f, 0, y0)
+        // The picture is desk rows 180…540 (16:9 across the full width); its blur reaches in from
+        // the letterbox, so compare well inside it: desk rows 300…420, every column.
+        for y in max(300 - y0, 0)..<min(420 - y0, 360) where y >= 0 {
+            for x in 0..<640 { for c in 0..<3 {
+                let i = (y * 640 + x) * 4 + c
+                let dv = abs(Int(f.px[i]) - Int(g.px[i]))
+                worst = max(worst, dv); sum += Double(dv); n += 1
+            } }
+        }
+    }
+    check(worst <= 3, String(format: "a .fit span's veil inside the picture = the .fill one's (music's picture): max %d, mean %.3f", worst, sum / max(n, 1)))
+    // The falloff from the music display (A) runs on across the seam (desk row 360).
+    func rowMean(_ y: Int) -> Double {
+        var t = 0.0
+        for x in 0..<640 { for c in 0..<3 { t += Double(desk2.px[(y * 640 + x) * 4 + c]) } }
+        return t / (640 * 3)
+    }
+    let step = abs(rowMean(359) - rowMean(360))
+    var typical = 0.0
+    for y in 330..<390 where y != 359 { typical = max(typical, abs(rowMean(y) - rowMean(y + 1))) }
+    let upper = (300..<340).map(rowMean).reduce(0, +) / 40, lower = (380..<420).map(rowMean).reduce(0, +) / 40
+    let (near, far) = musicOnTop ? (upper, lower) : (lower, upper)
+    check(near > far && step <= max(typical * 3, 2.0),
+          String(format: "…its falloff from the music display is continuous across the seam: step %.2f vs %.2f within; mean %.1f near vs %.1f far",
+                 step, typical, near, far))
+}
+
 // MARK: - (c) Same time across renderers
 
 func timeChecks() {
@@ -1002,6 +1068,7 @@ func costChecks() {
 
 let only = ProcessInfo.processInfo.environment["SPAN_SELFTEST_ONLY"]
 if only == nil || only == "render" { renderChecks() }
+if only == "veil" { fitVeilMusic() }
 if only == nil || only == "time" { timeChecks() }
 if only == nil || only == "cost" { costChecks() }
 print("contact sheets: \(sheets.path)")

@@ -264,7 +264,8 @@ fragment float4 fx_veil_span(VOut in [[stage_in]],
     float2 pres = fxSpan.frame.zw;
     float2 q = (puv - 0.5) * float2(pres.x / pres.y, 1.0);
     k *= 1.0 - a * 0.34 * smoothstep(0.30, 1.25, length(q * float2(0.85, 1.0)));
-    if (fxSpan.info.y > 0.5) k *= mix(1.0, mix(0.22, 1.0, fx_musicFalloff(puv, pres, fxSpan.music)), a);
+    // (music placement's backdrop fills the desk — flags.y — so no falloff there, as fx_music_span)
+    if (fxSpan.info.y > 0.5 && fxSpan.flags.y < 0.5) k *= mix(1.0, mix(0.22, 1.0, fx_musicFalloff(puv, pres, fxSpan.music)), a);
     float3 col = c * sqrt(k);                                 // = sqrt(lin · k)
     if (u.p0.z > 0.5) col = mix(col, art.sample(samp, uv).rgb, a);
     return float4(col + bandDither(in.pos.xy), 1.0);

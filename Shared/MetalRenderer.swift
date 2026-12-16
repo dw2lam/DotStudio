@@ -561,6 +561,12 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
            pipelines.spanCopy(of: name, wait: false) == nil, pipelines.spanState(of: name) != .failed {
             ready = false
         }
+        // …and the veil over it spans with it (even when the style plays per display).
+        if musicBackdropTarget.usesVeil || musicBackdropKind.usesVeil, artSlice != nil,
+           pipelines.spanCopy(of: FXPipelines.spanVeilFunction, wait: false) == nil,
+           pipelines.spanState(of: FXPipelines.spanVeilFunction) != .failed {
+            ready = false
+        }
         if ready { readyConfig = pipelineConfig }
         return ready
     }
@@ -921,9 +927,11 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     /// this amount's blur needs), then one full-size composite that blends the two nearest
     /// levels (progressive blur while it eases in), dims in linear light with a soft
     /// highlight compression (a bright Look lands as low as a dark scene), vignettes, and —
-    /// for Album Art — cross-fades into `art`.
+    /// for Album Art — cross-fades into `art`. `span`: music's picture (makeMusicFrameSpan —
+    /// the slice the art chain drew), nil per display.
     private func encodeVeil(_ cmd: MTLCommandBuffer, style: MTLTexture, final: PassTarget,
-                            size: CGSize, amount: Double, art: MTLTexture?, pyramid: inout [MTLTexture]) {
+                            size: CGSize, amount: Double, art: MTLTexture?, span: SpanFrame?,
+                            pyramid: inout [MTLTexture]) {
         let w = Int(size.width), h = Int(size.height)
         let blur = amount * Self.veilBlurLevels(height: h)
         let need = Int(saturating: blur - 1e-6, .up)
@@ -948,10 +956,12 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         var u = FXUniforms()
         u.p0 = simd_float4(Float(amount), Float(hiTex == nil ? 0 : frac), art == nil ? 0 : 1, 0)
         u.p1 = simd_float4(lo == 0 ? 1 : 0, 0, 0, 0)
-        // (spanning: the vignette and the falloff from the music display are the picture's)
-        // (music on this display alone — musicUnspanned — veils it as its own picture)
+        // (spanning: the vignette and the falloff from the music display are MUSIC's picture —
+        // the same slice the art chain drew (artSlice: the whole desk edge to edge), not the
+        // style's own, which a .fit/.stretch group letterboxes or stretches and a per-display
+        // style doesn't have; music on this display alone — musicUnspanned — has none)
         var sp = MetalRenderer.spanOff
-        if let f = frameSpan, !musicUnspanned { sp = f.uniform(targetOrigin: f.origin, source: nil) }
+        if let f = span { sp = f.uniform(targetOrigin: f.origin, source: nil) }
         encodeVeilPass(cmd, target: final, size: size, u: u, src: loTex, next: hiTex, art: art, span: sp)
     }
 
@@ -977,7 +987,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
                     encodeBlend(cmd, final: .texture(dst), newTex: src, oldTex: src, progress: 0.5, size: size)
                 } else {
                     encodeVeil(cmd, style: src, final: .texture(dst), size: size, amount: amount, art: nil,
-                               pyramid: &pyramid)
+                               span: nil, pyramid: &pyramid)
                 }
             }
             cmd.commit()
@@ -1394,7 +1404,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         }
         if veiled {
             encodeVeil(cmd, style: styleTex, final: final, size: drawableSize, amount: backdrop,
-                       art: artTex, pyramid: &veilLevels)
+                       art: artTex, span: artSpan, pyramid: &veilLevels)
         } else if dimmed {
             encodeBlend(cmd, final: final, newTex: blackTexture, oldTex: styleTex, progress: Float(backdrop),
                         size: drawableSize)
@@ -2361,7 +2371,8 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             encodePasses(cmd, final: .texture(out), pingA: pingA, pingB: pingB,
                          size: size, time: time, preset: preset, source: source, sourceTex: thumbTex, slides: slides)
             var pyramid: [MTLTexture] = []
-            encodeVeil(cmd, style: out, final: .descriptor(desc), size: size, amount: amount, art: artTex, pyramid: &pyramid)
+            encodeVeil(cmd, style: out, final: .descriptor(desc), size: size, amount: amount, art: artTex,
+                       span: artSpan, pyramid: &pyramid)
         } else {
             encodePasses(cmd, final: .descriptor(desc), pingA: pingA, pingB: pingB, size: size, time: time,
                          preset: preset, source: source, sourceTex: thumbTex, slides: slides)

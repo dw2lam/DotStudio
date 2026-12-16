@@ -850,6 +850,7 @@ final class MusicMonitor: ObservableObject {
         req.isLocal = t.isLocal; req.isAd = t.isAd; req.isEpisode = t.isEpisode
         req.useAppleEvents = canUseAppleEvents(source)
         req.pid = pid(for: source)
+        req.paused = !r.isPlaying
         let gen = artGeneration[source, default: 0] + 1
         artGeneration[source] = gen
         let key = t.key

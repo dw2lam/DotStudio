@@ -558,6 +558,18 @@ enum UIShots {
             _ = flash()
             RunLoop.main.run(until: Date().addingTimeInterval(DisplaySetupCenter.linger + 0.5))
             expectDown("faded after the last edit")
+            // A drag held still past `linger`: the lines stay with the live preview, and leaving
+            // (the app in the background) takes the WALLPAPER's preview down too.
+            if let g = c.current?.spans.first(where: { $0.id == id }) {
+                var moved = g; moved.bezelMM += 3
+                c.previewArrangement(moved)
+                RunLoop.main.run(until: Date().addingTimeInterval(DisplaySetupCenter.linger + 0.5))
+                if c.arranging == nil || c.alignmentWindowCount == 0 { fails.append("lines faded mid-drag") }
+                if WallpaperController.shared.editingSpan != moved { fails.append("drag preview not up") }
+                NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+                expectDown("held drag, app in the background")
+                if WallpaperController.shared.editingSpan != nil { fails.append("wallpaper kept the drag preview") }
+            }
             c.select(lgD.key); c.toggleMulti(dell.key); c.moreOpen = true
             st.model.settingsPane = nil
             if c.selected != nil || !c.multi.isEmpty || c.moreOpen { fails.append("selection kept after Settings closed") }

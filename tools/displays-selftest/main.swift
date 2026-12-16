@@ -180,6 +180,52 @@ do {
     let again = DisplaySetups.sync(&lib, wallpaperPins: &wall, connected: [builtIn, lg], previous: [A, B].sorted(), now: at(1))
     check(!again.settled && !again.changed, "once: the next sync changes nothing")
 
+    // A downgrade round trip: 1.7.x (app or saver) rewrites the library with only the keys it
+    // knows — a remembered display's key / name / builtIn / own / seen, a setup without `settled`.
+    // The put-aside settings ride in `own`, so they survive; the `aside` marker doesn't.
+    let settledJSON = libraryJSON(lib)
+    let settledKnown = settledJSON["knownDisplays"] as? [[String: Any]] ?? []
+    let bJSON = settledKnown.first { $0["key"] as? String == B }
+    check((bJSON?["own"] as? [String: Any])?["screensaverStyle"] as? String == aurora.uuidString
+          && (bJSON?["own"] as? [String: Any])?["quality"] as? String == "efficient"
+          && Set(bJSON?["aside"] as? [String] ?? []) == ["screensaver", "quality"] && bJSON?["putAside"] == nil,
+          "put-aside settings are written inside own (which 1.7.x keeps), marked by aside")
+    func olderBuildRewrite(_ json: [String: Any]) -> [String: Any] {
+        var o = json
+        let known = (json["knownDisplays"] as? [[String: Any]] ?? []).map { k -> [String: Any] in
+            var r = k.filter { ["key", "name", "builtIn", "seen"].contains($0.key) }
+            if let own = k["own"] as? [String: Any], let data = try? JSONSerialization.data(withJSONObject: own),
+               let old = try? JSONDecoder().decode(Old171Overrides.self, from: data),
+               let back = try? JSONSerialization.jsonObject(with: JSONEncoder().encode(old)) { r["own"] = back }
+            return r
+        }
+        o["knownDisplays"] = known
+        o["displaySetups"] = (json["displaySetups"] as? [[String: Any]] ?? []).map { var w = $0; w["settled"] = nil; return w }
+        return o
+    }
+    guard var downgraded = decode(olderBuildRewrite(settledJSON)) else { check(false, "a 1.7.x rewrite decodes"); exit(1) }
+    check(downgraded.knownDisplay(B)?.own == DisplayOverrides(screensaverStyle: aurora, quality: "efficient")
+          && downgraded.knownDisplay(B)?.putAside == nil && downgraded.displaySetups?.allSatisfy { !$0.settled } == true,
+          "after a 1.7.x rewrite: the LG's settings are all still there (as own settings), the marker and settled gone")
+    check(downgraded.screensaverContent(display: B, connected: [A, B]) == .style(nil),
+          "…until the next sync 1.7.x's rule holds: Home (Same on all) still plays the default")
+    var wallDown: [String: DisplayPin] = [:]
+    DisplaySetups.sync(&downgraded, wallpaperPins: &wallDown, connected: [builtIn, lg], previous: [A, B].sorted(), now: at(1))
+    check(downgraded.displaySetups?.allSatisfy(\.settled) == true && downgraded.ownSettings(B).isEmpty
+          && downgraded.knownDisplay(B)?.putAside == DisplayOverrides(screensaverStyle: aurora, quality: "efficient"),
+          "the next sync settles again: the LG's settings put back aside, nothing lost")
+    check(downgraded.screensaverContent(display: B, connected: [A, B]) == .style(nil) && downgraded.displayStyles?[B] == nil
+          && wallDown[B] == nil && downgraded.ownSettings(C).music == .off && downgraded.knownDisplay(C)?.putAside == nil,
+          "…what plays never changed (Home's LG the default, the projector's own music still in effect)")
+    var revived = downgraded
+    revived.bringBack([B])
+    check(revived.ownSettings(B) == DisplayOverrides(screensaverStyle: aurora, quality: "efficient") && revived.knownDisplay(B)?.putAside == nil,
+          "…and displays.mode custom still brings them back")
+    // A pre-release 1.8 library (put-aside settings under their own key) still reads.
+    let pre = decodeJSON(KnownDisplay.self, "{\"key\":\"K\",\"own\":{\"music\":\"off\"},\"putAside\":{\"quality\":\"efficient\",\"music\":\"corner\"}}")
+    check(pre?.own == DisplayOverrides(music: .off) && pre?.putAside == DisplayOverrides(quality: "efficient"),
+          "a pre-release putAside key is read (a field set again since: the newer one)")
+
     // The 1.8 rule itself: a setting made on a settled Same-on-all desk plays at once.
     DisplaySetups.editDisplay(&lib, wallpaperPins: &wall, connected: [builtIn, lg], key: B, takeEffect: false, now: at(2)) {
         $0.wallpaper = .color("#112233")
@@ -197,7 +243,8 @@ do {
     let written = out["displaySetups"] as? [[String: Any]] ?? []
     let known = out["knownDisplays"] as? [[String: Any]] ?? []
     check(written.allSatisfy { $0["settled"] as? Bool == true }, "settled is written")
-    check(known.first { $0["key"] as? String == B }?["putAside"] != nil, "put-aside settings are written (putAside)")
+    check(Set(known.first { $0["key"] as? String == B }?["aside"] as? [String] ?? []) == ["screensaver", "quality"],
+          "put-aside settings are marked (aside)")
     let back = try! JSONDecoder().decode(Library.self, from: JSONEncoder().encode(lib))
     check(back == lib, "…and read back the same")
     var rewritten = out
