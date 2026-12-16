@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.7.3 — Displays, simpler
+
+### New
+- **Settings › Displays, redesigned.** Click a display on the map to see its options right there:
+  what its screensaver and wallpaper show (a style, a colour, a picture or Off), whether it spans
+  with another display, and More for frame rate, quality, music and the lock screen picture.
+  ⇧-click several displays to span them. No more "How they play" switch to pick first.
+- **Swipe to delete a setup.** Swipe a saved display setup on the trackpad to reveal Delete, or
+  right-click it to Rename or Delete.
+- Displays that aren't connected no longer show in Settings › Displays (their settings are still
+  remembered for when they're back).
+
+### Fixed
+- Full Screen music across several displays is sized for each display again, and the album art
+  continues cleanly across screens of different sizes.
+- Music set to one display no longer spreads across a span.
+- When you skip a track while paused, the album cover changes too, not just the title.
+- The alignment grid no longer stays on screen after arranging displays or when Settings reopens.
+- The menu-bar icon is the same size as the system's icons, whichever one you pick, and no longer
+  shifts when the wallpaper starts or stops.
+
 ## 1.7.2 — Every display, your way
 
 ### New
