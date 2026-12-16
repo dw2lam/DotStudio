@@ -192,7 +192,7 @@ enum AppSettings {
                    meaning: "balanced = 30 fps; smooth = the display's own refresh (120 on ProMotion) — more battery.",
                    type: .choice(["balanced", "smooth"]), store: .wallpaper),
         SettingDef(key: "wallpaper.quality", label: "Quality", place: "Settings ▸ Live Wallpaper",
-                   meaning: "Render resolution: full (native), balanced (1.5 px per point), efficient (1 px per point).",
+                   meaning: "Render resolution: full (native), balanced (1.5 px per point), efficient (1 px per point). A moving scene never draws more than a 4K frame per display, and soft scenes (Lava Lamp, Currents, Liquid Chrome…) draw smaller still — see read_guide power.",
                    type: .choice(["full", "balanced", "efficient"]), store: .wallpaper),
         SettingDef(key: "wallpaper.onBattery", label: "On Battery", place: "Settings ▸ Live Wallpaper",
                    meaning: "Unplugged: efficient (20 fps, lower resolution), full (as on power, at most 30 fps), or still (pause: hold a frame).",
