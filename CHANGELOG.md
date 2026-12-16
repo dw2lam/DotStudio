@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.7.4 — Lighter on the GPU
+
+### Improved
+- **Much less GPU work on big multi-display desks.** On three displays (two 6K, one built-in) the
+  live wallpaper went from maxing out the GPU and dropping frames to about 40% GPU at a steady
+  frame rate:
+  - Displays showing the same style at the same size now share one drawing instead of each drawing
+    its own.
+  - Soft, slow-moving styles (Currents, Liquid Chrome, Lava Lamp, Soap Film and others) draw at a
+    lower resolution and scale up, where you can't tell the difference.
+  - Under Auto, slow styles play at their natural frame rate (30 or 60 fps) instead of always 120.
+    A frame rate you set on a style still wins.
+  - No display draws more than 4K per frame; 5K and 6K panels scale up from it. Clocks, DVD Pong
+    and Looks stay at full resolution.
+
 ## 1.7.3 — Displays, simpler
 
 ### New
