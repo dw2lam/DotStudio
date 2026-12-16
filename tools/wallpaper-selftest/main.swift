@@ -285,6 +285,66 @@ do {
     check(!WallpaperPacing.changesWithTimeOfDay(p("Liquid Chrome")), "Liquid Chrome doesn't")
 }
 
+// MARK: RenderScale: soft scenes, the pixel cap, natural frame rates (Shared/RenderScale.swift)
+
+print("RenderScale")
+do {
+    let all = DefaultPresets.makeLibrary().presets + DefaultPresets.coolPack() + SceneCatalog.presets
+    func named(_ n: String) -> Preset { var p = all.first { $0.name == n }!; p.fpsAuto = true; return p }
+    let currents = named("Currents"), lava = named("Lava Lamp"), bounce = named("Bounce"), chrome = named("Liquid Chrome")
+    let silk = named("Silk"), flip = named("Flip Clock"), film = named("Film"), afterglow = named("Afterglow")
+    check(RenderScale.softHint(lava) == 0.5 && RenderScale.softHint(currents) == 0.75 && RenderScale.softHint(chrome) == 0.75,
+          "soft hints: Lava Lamp 0.5, Currents and Liquid Chrome 0.75")
+    check(RenderScale.softHint(silk) == 1 && RenderScale.softHint(bounce) == 1 && RenderScale.softHint(afterglow) == 1
+          && RenderScale.softHint(film) == 1, "not soft: Silk, Bounce, Mesh Gradient with grain, a Look")
+    var noGrain = afterglow; noGrain.effects[0].params["grain"] = 0
+    check(RenderScale.softHint(noGrain) == 0.5, "Mesh Gradient with Grain off: 0.5")
+    var dotted = lava; dotted.effects.append(EffectInstance(.halftone))
+    check(RenderScale.softHint(dotted) == 1, "a soft scene under a dot effect keeps every pixel")
+    check(!RenderScale.capsPixels(bounce) && !RenderScale.capsPixels(flip) && !RenderScale.capsPixels(film)
+          && RenderScale.capsPixels(currents), "pixel cap: scenes, not Bounce, clocks or Looks")
+    // The owner's desk at Quality Full: 3008×1692 pt @2x (6016×3384) and 1800×1169 pt @2x.
+    let six = CGSize(width: 3008, height: 1692), builtIn = CGSize(width: 1800, height: 1169)
+    func px(_ z: CGSize) -> Double { Double(z.width * z.height) }
+    let moving = RenderScale.Style(currents, moving: true, backdrop: false)
+    let d6 = WallpaperBudget.drawable(points: six, backing: 2, quality: .full, style: moving)
+    check(px(d6.size) <= RenderScale.pixelCap * 1.001 && px(d6.size) > RenderScale.pixelCap * 0.99 && d6.filter == .linear,
+          "Currents on a 6016×3384 display: capped to a 4K frame (\(Int(d6.size.width))×\(Int(d6.size.height))), linear upscale")
+    let dB = WallpaperBudget.drawable(points: builtIn, backing: 2, quality: .full, style: moving)
+    check(dB.size == CGSize(width: 2700, height: 1754), "Currents on the 3600×2338 built-in: its 0.75 hint (\(dB.size))")
+    let bo = WallpaperBudget.drawable(points: builtIn, backing: 2, quality: .full,
+                                      style: RenderScale.Style(bounce, moving: true, backdrop: false))
+    check(bo.size == CGSize(width: 3600, height: 2338) && bo.filter == .nearest, "Bounce keeps every pixel")
+    let b6 = WallpaperBudget.drawable(points: six, backing: 2, quality: .full,
+                                      style: RenderScale.Style(bounce, moving: true, backdrop: false))
+    check(b6.size == CGSize(width: 6016, height: 3384), "Bounce on 6K: native (exempt from the cap)")
+    let held = WallpaperBudget.drawable(points: six, backing: 2, quality: .full,
+                                        style: RenderScale.Style(currents, moving: false, backdrop: false))
+    check(held.size == CGSize(width: 6016, height: 3384), "a held frame keeps every pixel")
+    let music = WallpaperBudget.drawable(points: builtIn, backing: 2, quality: .full,
+                                         style: RenderScale.Style(lava, moving: true, backdrop: true))
+    check(music.size == CGSize(width: 3600, height: 2338), "behind music's Full Screen backdrop: every pixel")
+    let bal = WallpaperBudget.drawable(points: builtIn, backing: 2, quality: .balanced,
+                                       style: RenderScale.Style(lava, moving: true, backdrop: false))
+    check(bal.size == CGSize(width: 1350, height: 877), "Balanced multiplies the hint (1.5 × 0.5 px/pt: \(bal.size))")
+    let eff = WallpaperBudget.drawable(points: builtIn, backing: 2, quality: .efficient, budget: 0.6,
+                                       style: RenderScale.Style(lava, moving: true, backdrop: false))
+    check(eff.size == CGSize(width: 900, height: 585), "never under a quarter of the display's resolution (\(eff.size))")
+    let plain = WallpaperBudget.drawable(points: builtIn, backing: 2, quality: .efficient)
+    check(plain.size == CGSize(width: 1800, height: 1169) && plain.filter == .nearest, "no style: Quality alone, crisp 2× upscale")
+    // Natural frame rates under Auto
+    check(currents.naturalFPS == 60 && lava.naturalFPS == 30 && bounce.naturalFPS == nil && flip.naturalFPS == nil,
+          "natural fps: Currents 60, Lava Lamp 30, Bounce and clocks the limit")
+    check(currents.playFPS(limit: 120) == 60 && currents.playFPS(limit: 40) == 40 && bounce.playFPS(limit: 120) == 120,
+          "Auto plays min(limit, natural)")
+    var own = currents; own.fpsAuto = false; own.fps = 120
+    check(own.playFPS(limit: 120) == 120 && own.ownFPS == 120, "a style's own frame rate still wins")
+    var fast = lava; fast.effects[0].params["speed"] = (fast.effects[0].kind.params.first { $0.key == "speed" }?.def ?? 1) * 2.5
+    check(fast.naturalFPS == nil, "Lava Lamp at 2.5× its default Speed: back to the limit (\(String(describing: fast.naturalFPS)))")
+    check(WallpaperBudget.fps(WallpaperSettings(), presetFPS: currents.ownFPS, onBattery: false, universal: 120) == 60,
+          "the wallpaper's budget plays Auto Currents at 60 under a 120 limit")
+}
+
 // MARK: Per-display styles (Shared/DisplayPins.swift, WallpaperPick)
 
 print("per-display styles")

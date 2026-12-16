@@ -705,6 +705,23 @@ enum WallpaperBudget {
         return efficientScale
     }
 
+    /// A display's drawable and the filter the compositor upscales it with: its points × Quality's
+    /// pixels per point × `budget` (renderScale), then the style's own soft hint and the pixel cap
+    /// (Shared/RenderScale.swift: the smallest wins — a soft scene or a 6K display draws fewer pixels).
+    /// Whole-number upscales of Quality alone stay crisp with nearest; anything the hint or the cap
+    /// shrank, or a fractional factor, upscales linearly.
+    static func drawable(points: CGSize, backing: CGFloat, quality: WallpaperSettings.Quality, budget: CGFloat = 1,
+                         style: RenderScale.Style = .native) -> (size: CGSize, filter: CALayerContentsFilter) {
+        let q = quality.pixelsPerPoint(backing: backing)
+        let native = Double(points.width * backing) * Double(points.height * backing)
+        let (s, smooth) = RenderScale.scale(style, base: Double(q / max(backing, 0.01)), budget: Double(budget),
+                                            nativePixels: native)
+        let ppp = q * CGFloat(s)
+        let size = CGSize(width: max((points.width * ppp).rounded(), 1), height: max((points.height * ppp).rounded(), 1))
+        let factor = backing / ppp
+        return (size, !smooth && abs(factor - factor.rounded()) < 0.01 ? .nearest : .linear)
+    }
+
     /// Another app is in front and this power source's Another App Focused is Slow Down.
     static func slowed(_ settings: WallpaperSettings, _ s: WallpaperPowerMonitor.State) -> Bool {
         s.otherAppFront && (s.onBattery ? settings.otherAppOnBattery : settings.otherAppPluggedIn) == .efficient

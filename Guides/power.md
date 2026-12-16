@@ -56,6 +56,15 @@ The wallpaper (App/WallpaperController.swift, App/WallpaperPower.swift) only run
 - **Still Looks**: a Look over a still photo whose effects never read time is drawn once.
 - Rendering runs on its own thread, on the GPU that drives each display.
 
+## Big and many displays (wallpaper and screensaver)
+
+Per display, a moving built-in scene renders at the smallest of: Quality's scale (times the power budget), its own soft hint, and the pixel cap — then the compositor upscales it (`Shared/RenderScale.swift`):
+
+- **Soft hint**: scenes with no pixel-sized detail render smaller with no visible change — Lava Lamp, Soap Film and Mesh Gradient with Grain off at 0.5 per axis; Currents, Liquid Chrome, Pleats, Dichroic and Shallows at 0.75. Balanced and Efficient multiply it further. Grain, stars, hairlines, type and dots keep every pixel.
+- **Pixel cap**: no display draws more than a 4K frame (8.3 million pixels) of a moving scene, even at Full: a 6016x3384 HiDPI mode renders at 0.64 per axis (on a 4K panel that is all the panel shows anyway). Clocks, Bounce, Penguin and every Look are exempt. There is no "Native" Quality above Full.
+- **Natural frame rate**: under Auto, slow scenes play at their own rate, never above the limit — 30 fps for Mesh Gradient, Aurora, Lava Lamp, Soap Film, Pleats, Dichroic, Topography; 60 for Currents, Liquid Chrome, Silk, Shallows, Black Hole (scaled up with Speed). A style's own Frame Rate still wins.
+- **Draw once**: wallpaper displays that show the very same picture (same style, source, size, refresh and frame rate, no span, no music backdrop) are drawn once and copied to each.
+
 ## What makes a shader expensive
 
 Cost is per pixel, and 5K is 14.7 million pixels. In rough order of impact:

@@ -105,7 +105,7 @@ The app draws the style in a desktop-level window on every display and Space, be
 - `enabled`, `presetID` (the shared pick).
 - `followsScreensaver` ("Match Screensaver" / SYNC): show exactly what the screensaver would show on each display, rotation and night style included, on the shared wall-clock time base (`Library.syncTimeBase`), so the screensaver starts on the very frame the desktop was showing. While on, `presetID` and the wallpaper's own display pins are kept but unused.
 - `frameRate`: `30` (Balanced, default) or `120` (Smooth, the display's own refresh).
-- `quality`: `"full"`, `"balanced"` (default, 1.5 px per point), `"efficient"` (1 px per point).
+- `quality`: `"full"`, `"balanced"` (default, 1.5 px per point), `"efficient"` (1 px per point). Moving scenes never draw more than a 4K frame per display, and soft scenes draw smaller still (see `power`).
 - `batteryMode`: `"efficient"` (default: 20 fps at reduced resolution), `"full"` (at most 30 fps), `"still"`.
 - `lockScreen`: opt-in; a still of the wallpaper becomes the lock and login screen picture.
 - `displayStyles`: per-display wallpaper styles.

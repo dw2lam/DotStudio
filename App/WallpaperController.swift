@@ -226,6 +226,9 @@ final class WallpaperController: ObservableObject {
     /// Per display, the multiplier on Quality's pixels per point its drawable is sized with
     /// (WallpaperBudget.renderScale; reevaluate resizes them when it changes). Missing = 1.
     private var renderScales: [CGDirectDisplayID: CGFloat] = [:]
+    /// Per display, what its style asks of its resolution (RenderScale.Style: a soft scene's hint,
+    /// the pixel cap). Missing = native.
+    private var renderStyles: [CGDirectDisplayID: RenderScale.Style] = [:]
 
     /// The render thread, started the first time a wallpaper turns on, then kept
     /// (an idle run loop costs nothing).
@@ -577,6 +580,7 @@ final class WallpaperController: ObservableObject {
         spanInput = nil
         profiles.removeAll()
         renderScales.removeAll()
+        renderStyles.removeAll()
         musicToken = nil
         musicSnapshot = .empty
         presentations.removeAll()
@@ -672,7 +676,8 @@ final class WallpaperController: ObservableObject {
             let link = h.view.displayLink(target: WallpaperRenderLoop.linkTarget(loop, display: id),
                                           selector: WallpaperRenderLoop.linkSelector)
             loop.addDisplay(id, token: h.token, layer: h.metalLayer, link: link, device: device,
-                            config: h.surfaceConfig(quality: quality(h.key), scale: renderScales[id] ?? 1))
+                            config: h.surfaceConfig(quality: quality(h.key), scale: renderScales[id] ?? 1,
+                                                    style: renderStyles[id] ?? .native))
         }
         for (id, h) in hosts where !seen.contains(id) {
             loop.removeDisplay(id)
@@ -690,6 +695,7 @@ final class WallpaperController: ObservableObject {
     private func forgetDisplay(_ id: CGDirectDisplayID) {
         profiles[id] = nil
         renderScales[id] = nil
+        renderStyles[id] = nil
         presentations[id] = nil
         hiddenSince[id] = nil
     }
@@ -697,7 +703,8 @@ final class WallpaperController: ObservableObject {
     /// Hand a display's current drawable size and refresh rate to the render thread.
     private func configure(_ h: WallpaperHost) {
         renderLoop?.configure(h.displayID, h.surfaceConfig(quality: quality(h.key),
-                                                           scale: renderScales[h.displayID] ?? 1))
+                                                           scale: renderScales[h.displayID] ?? 1,
+                                                           style: renderStyles[h.displayID] ?? .native))
     }
 
     // MARK: Style
@@ -1052,18 +1059,23 @@ final class WallpaperController: ObservableObject {
             if slowed || (onBattery && settings.batteryMode == .efficient),
                (applied?.styles[id] ?? applied?.fallback)?.isFilmScene == true { profile = .still }
             let scale = WallpaperBudget.renderScale(settings, onBattery: onBattery, profile: profile, slowed: slowed)
-            if scale != (renderScales[id] ?? 1) {
+            let preset = applied?.styles[id] ?? applied?.fallback
+            // A soft scene's own hint and the pixel cap (RenderScale): a moving scene, not behind
+            // music's Full Screen backdrop.
+            let style = RenderScale.Style(preset, moving: profile == .motion,
+                                          backdrop: (presentations[id]?.backdrop ?? .none) != .none)
+            if scale != (renderScales[id] ?? 1) || style != (renderStyles[id] ?? .native) {
                 renderScales[id] = scale
+                renderStyles[id] = style
                 configure(h)
                 force = true
             }
-            let preset = applied?.styles[id] ?? applied?.fallback
             pacing[id] = .init(profile: profile, fps: targetFPS(preset, display: h.key),
                                stepFPS: preset.flatMap(WallpaperPacing.steppedFPS))
         }
 
         let perDisplay = pacing.keys.sorted().map { id in
-            "\(id):\(pacing[id]!.fps)@\(renderScales[id] ?? 1)"
+            "\(id):\(pacing[id]!.fps)@\(renderScales[id] ?? 1)\((renderStyles[id] ?? .native) == .native ? "" : " \(renderStyles[id]!)")"
         }.joined(separator: ",")
         let stateLine = "hard=\(hard ?? "-") visible=\(visible.count)/\(hosts.count) still=\(still ?? "-") fps@scale=\(perDisplay)"
         if stateLine != lastLoggedState { lastLoggedState = stateLine; log("state \(stateLine)") }
@@ -1509,19 +1521,16 @@ final class WallpaperHost {
     }
 
     /// Drawable = display points × Quality's pixel density × `scale` (WallpaperBudget.renderScale:
-    /// 0.6 for Efficient on battery); the compositor upscales it.
+    /// 0.6 for Efficient on battery), then the style's soft hint and the pixel cap (`style`;
+    /// WallpaperBudget.drawable); the compositor upscales it.
     /// Also sets the layer's upscale filter (a compositing property, owned here).
-    func surfaceConfig(quality: WallpaperSettings.Quality, scale: CGFloat = 1) -> WallpaperSurfaceConfig {
+    func surfaceConfig(quality: WallpaperSettings.Quality, scale: CGFloat = 1,
+                       style: RenderScale.Style = .native) -> WallpaperSurfaceConfig {
         let backing = window.screen?.backingScaleFactor ?? window.backingScaleFactor
-        let ppp = quality.pixelsPerPoint(backing: backing) * scale
-        let size = window.frame.size
-        let target = CGSize(width: max((size.width * ppp).rounded(), 1),
-                            height: max((size.height * ppp).rounded(), 1))
-        // Whole-number upscales stay crisp with nearest; fractional ones need linear.
-        let factor = backing / ppp
-        let filter: CALayerContentsFilter = abs(factor - factor.rounded()) < 0.01 ? .nearest : .linear
-        if metalLayer.magnificationFilter != filter { metalLayer.magnificationFilter = filter }
-        return WallpaperSurfaceConfig(drawableSize: target, refreshRate: refreshRate)
+        let d = WallpaperBudget.drawable(points: window.frame.size, backing: backing, quality: quality,
+                                         budget: scale, style: style)
+        if metalLayer.magnificationFilter != d.filter { metalLayer.magnificationFilter = d.filter }
+        return WallpaperSurfaceConfig(drawableSize: d.size, refreshRate: refreshRate)
     }
 
     func fadeIn() {

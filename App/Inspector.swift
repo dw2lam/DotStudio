@@ -547,6 +547,9 @@ struct EffectStackView: View {
         let battery = WallpaperController.shared.settings.batteryTopFPS
         let a = preset.playFPS(limit: plugged), b = preset.playFPS(limit: battery)
         let plays = a == b ? "Plays at \(a) fps." : "Plays at \(a) fps plugged in,\n\(b) on battery."
+        if preset.fpsAuto, let n = preset.naturalFPS, n < plugged {
+            return plays + "\nAuto: a slow scene looks as smooth at \(n)."
+        }
         if preset.fpsAuto { return plays + "\nAuto follows Power Saving." }
         if preset.fps > plugged { return plays + "\nPower Saving limits it to \(plugged)." }
         return plays + "\nPower Saving sets the limit."

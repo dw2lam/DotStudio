@@ -19,6 +19,9 @@
 //               views hold (≤ 2 frames, then 0 fps), off draws nothing (PNGs in PERF_OUT)
 //    deskmusic  music placed on one display, the others' backdrop / artwork / black / nothing:
 //               seams of neighbouring slices agree, black holds
+//    walldesk   the owner's three-display desk (3600x2338 + 2x 6016x3384 @120 Hz) on the wallpaper's
+//               render loop: GPU ms per second and frames per display, each cost saving added in turn
+//               (draw once for twins, soft hint, natural fps, pixel cap); PERF_REPS runs, median
 //  Columns: call = CPU ms in the frame call on its own thread; main = the main thread's CPU per
 //  frame including its run loop (CA commits, timers); proc = the whole process's CPU per frame
 //  (Metal completion threads, decoders); allocs = malloc calls per frame on the frame's thread /
@@ -588,6 +591,106 @@ case "displays":
     runLoop(until: CACurrentMediaTime() + 0.3)
     print(fails == 0 ? "displays: PASS" : "displays: \(fails) FAILED")
     exit(fails == 0 ? 0 : 1)
+case "walldesk":
+    // The owner's desk on the live wallpaper's path: a 3600×2338 built-in (1800×1169 pt @2x) and two
+    // identical 6016×3384 (3008×1692 pt @2x) displays at 120 Hz, one style on all three, Auto frame
+    // rate under a 120 fps limit, Quality Full, plugged in (Frame Rate Mode Forced: the load
+    // governor isn't simulated). Three offscreen layers on the main screen's display link (made-up
+    // IDs; nothing is shown). The policy is the controller's: WallpaperBudget.fps / .drawable with
+    // RenderScale. Each style runs once per configuration, cumulative — every cost saving off, then
+    // twins (draw once), soft hint, natural frame rate, pixel cap — and reports GPU ms per second:
+    // busy = the union of the command buffers' gpuStartTime…gpuEndTime spans (the GPU time this
+    // process's frames held), sum = the spans added up (overlapping queues count twice — far over
+    // 1000 when the GPU is saturated); anything else on the GPU stretches both, so compare medians
+    // of PERF_REPS runs. And frames per display per second.
+    let screen = NSScreen.main!
+    let realID = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
+    let desk: [(id: CGDirectDisplayID, points: CGSize, name: String)] = [
+        (realID, CGSize(width: 1800, height: 1169), "built-in"),
+        (realID &+ 7001, CGSize(width: 3008, height: 1692), "6K-a"),
+        (realID &+ 7002, CGSize(width: 3008, height: 1692), "6K-b"),
+    ]
+    let device = WallpaperGPU.device(for: realID)!
+    let reps = Int(ProcessInfo.processInfo.environment["PERF_REPS"] ?? "3") ?? 3
+    // A display that's asleep fires no display link: a 120 Hz timer on the render thread stands in
+    // (WallpaperRenderLoop.simulateVsync). PERF_VSYNC=link forces the real links.
+    let simulated = CGDisplayIsAsleep(realID) != 0 || ProcessInfo.processInfo.environment["PERF_VSYNC"] == "sim"
+    if simulated { print("walldesk: display asleep — simulated 120 Hz vsync on the render thread") }
+    struct Config { var name: String; var twins = false, soft = false, natural = false, cap = false }
+    let configs = [Config(name: "before (none)"),
+                   Config(name: "+ draw once (twins)", twins: true),
+                   Config(name: "+ soft hint", twins: true, soft: true),
+                   Config(name: "+ natural fps", twins: true, soft: true, natural: true),
+                   Config(name: "+ pixel cap (all)", twins: true, soft: true, natural: true, cap: true),
+                   Config(name: "all but draw once", twins: false, soft: true, natural: true, cap: true)]
+    var settings = WallpaperSettings()
+    settings.quality = .full
+    let deskScenarios = ["Currents", "Liquid Chrome", "Bounce"].map { name -> Scenario in
+        var p = preset(name); p.fpsAuto = true
+        return Scenario(name: name, preset: p)
+    }.filter { s in only.isEmpty || only.contains { s.name.lowercased().contains($0) } }
+    print("walldesk: 1800x1169pt + 2x 3008x1692pt @2x, 120 Hz, Quality Full, limit 120, AC, Auto fps; \(Int(seconds)) s x \(reps) runs (median)")
+    for s in deskScenarios {
+        for c in configs {
+            setenv("DOTSTUDIO_WALLPAPER_NO_TWINS", c.twins ? "0" : "1", 1)
+            let profile = WallpaperPacing.profile(for: s.preset, source: s.source)
+            var presetFPS = s.preset.ownFPS
+            if !c.natural { presetFPS = s.preset.fpsAuto ? 0 : s.preset.fps }
+            let fps = WallpaperBudget.fps(settings, presetFPS: presetFPS, onBattery: false, universal: 120)
+            var style = RenderScale.Style(s.preset, moving: profile == .motion, backdrop: false)
+            if !c.soft { style.hint = 1 }
+            if !c.cap { style.caps = false }
+            var sizes: [CGDirectDisplayID: CGSize] = [:]
+            var gpuRuns: [Double] = [], busyRuns: [Double] = [], frameRuns: [[CGDirectDisplayID: Double]] = []
+            var groups = ""
+            for _ in 0..<reps {
+                let loop = WallpaperRenderLoop(store: store)
+                var pacing: [CGDirectDisplayID: WallpaperFrameState.Pacing] = [:]
+                for d in desk {
+                    let layer = CAMetalLayer()
+                    layer.device = device; layer.pixelFormat = .bgra8Unorm; layer.framebufferOnly = true
+                    layer.maximumDrawableCount = 3; layer.allowsNextDrawableTimeout = true
+                    layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+                    let ds = WallpaperBudget.drawable(points: d.points, backing: 2, quality: settings.quality, style: style).size
+                    sizes[d.id] = ds
+                    let link = screen.displayLink(target: WallpaperRenderLoop.linkTarget(loop, display: d.id),
+                                                  selector: WallpaperRenderLoop.linkSelector)
+                    loop.addDisplay(d.id, token: UInt64(d.id), layer: layer, link: link, device: device,
+                                    config: WallpaperSurfaceConfig(drawableSize: ds, refreshRate: 120))
+                    pacing[d.id] = .init(profile: profile, fps: fps, stepFPS: WallpaperPacing.steppedFPS(s.preset))
+                }
+                loop.setStyle(s.preset, source: s.source, location: nil)
+                loop.update(WallpaperFrameState(canDraw: true, visible: Set(desk.map(\.id)), still: false, displays: pacing),
+                            forceDraw: true)
+                if simulated { loop.simulateVsync(hz: 120) }
+                runLoop(until: CACurrentMediaTime() + 1.5)       // warm: pipelines, first frames, twins form
+                _ = loop.takeGPUSeconds(); _ = MetalRenderer.perfTakeGPUBusy()
+                let f0 = loop.framesDrawnPerDisplay, t0 = CACurrentMediaTime()
+                runLoop(until: t0 + seconds)
+                let gpu = loop.takeGPUSeconds().values.reduce(0, +)
+                let busy = MetalRenderer.perfTakeGPUBusy()
+                let span = CACurrentMediaTime() - t0
+                let f1 = loop.framesDrawnPerDisplay
+                gpuRuns.append(gpu / span * 1000)
+                busyRuns.append(busy / span * 1000)
+                frameRuns.append(Dictionary(uniqueKeysWithValues: desk.map { ($0.id, Double((f1[$0.id] ?? 0) - (f0[$0.id] ?? 0)) / span) }))
+                let leaders = loop.twinLeaders()
+                groups = leaders.isEmpty ? "" : " twins " + leaders.map { l in
+                    "\(desk.first { $0.id == l.key }!.name)→\(desk.first { $0.id == l.value }!.name)" }.sorted().joined(separator: ",")
+                loop.removeAll()
+                runLoop(until: CACurrentMediaTime() + 0.4)
+            }
+            func median(_ v: [Double]) -> Double { let s = v.sorted(); return s[s.count / 2] }
+            let per = desk.map { d in
+                String(format: "%@ %.0fx%.0f %.0f fps", d.name, sizes[d.id]!.width, sizes[d.id]!.height,
+                       median(frameRuns.map { $0[d.id] ?? 0 }))
+            }.joined(separator: " | ")
+            print(String(format: "%@ %@ GPU busy %5.1f ms/s [%@] sum %6.1f ms/s | %@%@", s.name.padding(toLength: 14, withPad: " ", startingAt: 0),
+                         c.name.padding(toLength: 20, withPad: " ", startingAt: 0), median(busyRuns),
+                         busyRuns.map { String(format: "%.0f", $0) }.joined(separator: " "), median(gpuRuns), per, groups))
+        }
+    }
+    unsetenv("DOTSTUDIO_WALLPAPER_NO_TWINS")
 case "wallstill":
     // The live wallpaper's render loop with a display whose wallpaper is a colour (Settings ›
     // Displays: WallpaperRenderLoop.setStyles' per-display source) and one that goes black behind

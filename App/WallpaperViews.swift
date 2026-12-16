@@ -158,7 +158,7 @@ struct WallpaperSettingsSection: View {
                 otherAppRow(\.otherAppPluggedIn)
             }
         } footer: {
-            SettingsNote("The plugged-in limit is the screensaver's too. Each style plays at its own frame rate (Customize › Frame rate) up to the limit — Auto plays at the limit.")
+            SettingsNote("The plugged-in limit is the screensaver's too. Each style plays at its own frame rate (Customize › Frame rate) up to the limit — Auto plays at the limit, or at a slow scene's natural 30 or 60 fps.")
         }
         .consoleModuleSection()
 
@@ -280,7 +280,7 @@ struct WallpaperSettingsSection: View {
         } header: {
             PowerSourceHeader(source: .pluggedIn, summary: sourceSummary(onBattery: false))
         } footer: {
-            SettingsNote("The plugged-in limit is the screensaver's too. Each style plays at its own frame rate (Customize › Frame rate) up to the limit — Auto plays at the limit.")
+            SettingsNote("The plugged-in limit is the screensaver's too. Each style plays at its own frame rate (Customize › Frame rate) up to the limit — Auto plays at the limit, or at a slow scene's natural 30 or 60 fps.")
         }
 
         Section {
