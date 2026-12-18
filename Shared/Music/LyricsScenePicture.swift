@@ -1,13 +1,1742 @@
 //  LyricsScenePicture.swift — the lyrics styles whose words draw a picture: Terminal, Branch, Web,
-//  Constellation (LyricScene has the rules).
+//  Constellation (LyricScene has the rules). `PictureScene` is what they share: when each line
+//  takes the stage, how warm each word is, and a window of built lines around the cursor.
 
 import AppKit
 import QuartzCore
+import CoreText
 
-final class TerminalLyricScene: LyricScene {}
+// MARK: - Shared
 
-final class BranchLyricScene: LyricScene {}
+private typealias E = LyricsEase
 
-final class WebLyricScene: LyricScene {}
+/// One line's layers, in coordinates of its own.
+private class PictureLine {
+    let layer = CALayer()
+}
 
-final class ConstellationLyricScene: LyricScene {}
+/// The lines near the cursor, built when they're first needed and dropped when they've gone by.
+private final class LineWindow<L: PictureLine> {
+    private(set) var live: [Int: L] = [:]
+    private var range = 0..<0
+    private let host: CALayer, count: Int, make: (Int) -> L
+
+    init(host: CALayer, count: Int, make: @escaping (Int) -> L) { self.host = host; self.count = count; self.make = make }
+
+    func keep(_ lo: Int, _ hi: Int) {
+        let a = min(max(lo, 0), count), r = a..<max(min(hi + 1, count), a)
+        guard r != range else { return }
+        range = r
+        for (i, l) in live where !r.contains(i) { l.layer.removeFromSuperlayer(); live[i] = nil }
+        for i in r where live[i] == nil {
+            let l = make(i)
+            live[i] = l
+            // Song order, whichever way the song was sought.
+            if let above = live.filter({ $0.key > i }).min(by: { $0.key < $1.key })?.value { host.insertSublayer(l.layer, below: above.layer) }
+            else { host.addSublayer(l.layer) }
+        }
+    }
+}
+
+/// A curve as points, measured along itself (so `strokeEnd` and a point on it agree).
+private struct Curve {
+    private(set) var points: [CGPoint]
+    private(set) var along: [CGFloat] = []
+    var length: CGFloat { along.last ?? 0 }
+
+    init(_ p: [CGPoint]) {
+        points = p
+        var sum: CGFloat = 0
+        for i in p.indices { if i > 0 { sum += hypot(p[i].x - p[i - 1].x, p[i].y - p[i - 1].y) }; along.append(sum) }
+    }
+
+    static func bezier(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint, _ d: CGPoint, steps: Int = 24) -> [CGPoint] {
+        (0...steps).map { i in
+            let t = CGFloat(i) / CGFloat(steps), s = 1 - t
+            let k0 = s * s * s, k1 = 3 * s * s * t, k2 = 3 * s * t * t, k3 = t * t * t
+            return CGPoint(x: k0 * a.x + k1 * b.x + k2 * c.x + k3 * d.x, y: k0 * a.y + k1 * b.y + k2 * c.y + k3 * d.y)
+        }
+    }
+
+    /// The point a share of the way along, and the direction there.
+    func at(_ f: Double) -> (point: CGPoint, angle: CGFloat) {
+        guard points.count > 1 else { return (points.first ?? .zero, 0) }
+        let want = CGFloat(E.clamp(f)) * length
+        var lo = 1, hi = points.count - 1
+        while lo < hi { let m = (lo + hi) / 2; if along[m] < want { lo = m + 1 } else { hi = m } }
+        let a = points[lo - 1], b = points[lo], d = along[lo] - along[lo - 1]
+        let k = d > 0 ? (want - along[lo - 1]) / d : 0
+        return (CGPoint(x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k), atan2(b.y - a.y, b.x - a.x))
+    }
+
+    var path: CGPath {
+        let p = CGMutablePath()
+        p.addLines(between: points)
+        return p
+    }
+}
+
+private extension CALayer {
+    /// Opacity in whole 8-bit steps, so a settled layer isn't touched again.
+    func fade(_ v: Double) {
+        let o = Float((E.clamp(v) * 255).rounded() / 255)
+        if opacity != o { opacity = o }
+        if isHidden != (o == 0) { isHidden = o == 0 }
+    }
+    func move(_ p: CGPoint) { if position != p { position = p } }
+    func size(_ k: CGFloat, turn: CGFloat = 0) {
+        let m = CATransform3DMakeAffineTransform(CGAffineTransform(rotationAngle: turn).scaledBy(x: k, y: k))
+        if !CATransform3DEqualToTransform(transform, m) { transform = m }
+    }
+}
+
+private extension CAShapeLayer {
+    func draw(_ from: Double = 0, to end: Double) {
+        let a = CGFloat(E.clamp(from)), b = CGFloat(E.clamp(end))
+        if strokeStart != a { strokeStart = a }
+        if strokeEnd != b { strokeEnd = b }
+        let gone = b <= a
+        if isHidden != gone { isHidden = gone }
+    }
+}
+
+/// A shape that takes the word's colour: cold, sung, or anything between that and being sung.
+private final class Tinted {
+    let layer: CAShapeLayer
+    private let cold: RGBA, hot: RGBA, stroke: Bool
+    private var step = -1
+
+    init(_ l: CAShapeLayer, cold: RGBA, hot: RGBA, stroke: Bool = false) {
+        layer = l; self.cold = cold; self.hot = hot; self.stroke = stroke
+        heat(0)
+    }
+
+    func heat(_ h: Double) {
+        let s = Int((E.clamp(h) * 48).rounded())
+        guard s != step else { return }
+        step = s
+        let c = cold.mixed(hot, Double(s) / 48).cg
+        if stroke { layer.strokeColor = c } else { layer.fillColor = c }
+    }
+}
+
+private class PictureScene: LyricScene {
+    let u: CGFloat, colors: LyricsColors, still: Bool
+    /// When each line takes the stage: a moment before its first word, once the line before is done.
+    let enter: [Double]
+    /// When each word gives the highlight up, and how long it takes to.
+    private let cool: [[(at: Double, over: Double)]]
+
+    init(track: LyricsTrack, context: LyricSceneContext, lead: Double) {
+        u = context.unit; colors = context.colors; still = context.reduceMotion
+        var enter: [Double] = [], cool: [[(at: Double, over: Double)]] = []
+        for (i, l) in track.lines.enumerated() {
+            let first = l.words[0].start, before = i > 0 ? track.lines[i - 1].words.last!.end : -.infinity
+            enter.append(max(min(max(first - lead, before), first), enter.last ?? -.infinity))
+            let after = i + 1 < track.lines.count ? track.lines[i + 1].words[0].start : .infinity
+            cool.append(l.words.indices.map { k in
+                let w = l.words[k], next = k + 1 < l.words.count ? l.words[k + 1].start : after
+                return (min(next, max(w.end, w.start + 0.4) + 0.4), min(max(next - w.start, 0.05), 0.2))
+            })
+        }
+        self.enter = enter; self.cool = cool
+        super.init(track: track, context: context)
+    }
+
+    /// The line that has the stage.
+    func onStage(_ t: Double) -> Int? {
+        var lo = 0, hi = enter.count
+        while lo < hi { let m = (lo + hi) / 2; if enter[m] <= t { lo = m + 1 } else { hi = m } }
+        return lo > 0 ? lo - 1 : nil
+    }
+
+    /// How many lines have come since line `i`, the latest counting in over `d` seconds.
+    func age(_ i: Int, _ t: Double, over d: Double) -> Double {
+        var a = 0.0, j = i + 1
+        while j < enter.count, enter[j] <= t { a += t >= enter[j] + d ? 1 : E.smooth((t - enter[j]) / d); j += 1 }
+        return a
+    }
+
+    /// 1 while the word is being sung.
+    func heat(_ t: Double, _ i: Int, _ k: Int) -> Double {
+        guard t >= track.lines[i].words[k].start else { return 0 }
+        let c = cool[i][k]
+        return 1 - E.smooth((t - c.at) / c.over)
+    }
+
+    func word(_ i: Int, _ k: Int) -> LyricsTrack.Word { track.lines[i].words[k] }
+
+    func between(_ table: [Double], _ x: Double) -> Double {
+        let i = Int(x), last = table.count - 1
+        return i >= last ? table[last] : table[i] + (table[i + 1] - table[i]) * (x - Double(i))
+    }
+
+    // Layers
+
+    func box(_ p: CGPath, pad: CGFloat) -> CAShapeLayer {
+        let l = CAShapeLayer(), b = p.isEmpty ? .zero : p.boundingBoxOfPath.insetBy(dx: -pad, dy: -pad)
+        l.bounds = b
+        l.position = CGPoint(x: b.midX, y: b.midY)
+        l.path = p
+        l.contentsScale = context.scale
+        return l
+    }
+
+    func stroke(_ p: CGPath, _ width: CGFloat, _ c: RGBA) -> CAShapeLayer {
+        let w = max(width, 0.6), l = box(p, pad: w)
+        l.fillColor = nil
+        l.strokeColor = c.cg
+        l.lineWidth = w
+        l.lineCap = .round
+        l.lineJoin = .round
+        return l
+    }
+
+    /// A filled shape drawn about the origin, which is its anchor.
+    func shape(_ p: CGPath, _ c: RGBA) -> CAShapeLayer {
+        let b = p.boundingBoxOfPath, r = max(abs(b.minX), abs(b.maxX), abs(b.minY), abs(b.maxY), 0.5) + 1
+        let l = CAShapeLayer()
+        l.bounds = CGRect(x: -r, y: -r, width: 2 * r, height: 2 * r)
+        l.path = p
+        l.fillColor = c.cg
+        l.contentsScale = context.scale
+        return l
+    }
+
+    /// A soft round light.
+    static func glow(_ c: RGBA) -> CGImage? {
+        let n = 128, space = CGColorSpace(name: CGColorSpace.sRGB)!
+        guard let g = CGContext(data: nil, width: n, height: n, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        let stops = stride(from: 0.0, through: 1.0, by: 0.1).map { $0 }
+        let cs = stops.map { x in RGBA(c.r, c.g, c.b, pow(1 - x, 2.6)).cg } as CFArray
+        guard let grad = CGGradient(colorsSpace: space, colors: cs, locations: stops.map { CGFloat($0) }) else { return nil }
+        let m = CGPoint(x: n / 2, y: n / 2)
+        g.drawRadialGradient(grad, startCenter: m, startRadius: 0, endCenter: m, endRadius: CGFloat(n / 2), options: [])
+        return g.makeImage()
+    }
+
+    func sprite(_ i: CGImage?, radius r: CGFloat) -> CALayer {
+        let l = CALayer()
+        l.bounds = CGRect(x: 0, y: 0, width: 2 * r, height: 2 * r)
+        l.contents = i
+        return l
+    }
+
+    /// A four-pointed glint.
+    static func glint(_ r: CGFloat) -> CGPath {
+        let p = CGMutablePath(), w = r * 0.045
+        for k in 0..<4 {
+            let a = CGFloat(k) * .pi / 2, tip = CGPoint(x: cos(a) * r, y: sin(a) * r), m = CGPoint(x: cos(a + .pi / 4) * w * 1.6, y: sin(a + .pi / 4) * w * 1.6)
+            if k == 0 { p.move(to: tip) } else { p.addLine(to: tip) }
+            p.addLine(to: m)
+        }
+        p.closeSubpath()
+        return p
+    }
+
+    // Type
+
+    /// A word's outline at `size`, smaller if it must be to fit `width`.
+    func type(_ s: String, size: CGFloat, width: CGFloat, weight: NSFont.Weight = .semibold) -> LyricsText.Outline {
+        let o = LyricsText.outline(s, font: LyricsText.font(context.font, size: size, weight: weight))
+        guard o.width > width else { return o }
+        return LyricsText.outline(s, font: LyricsText.font(context.font, size: max(size * width / o.width * 0.995, 1), weight: weight))
+    }
+
+    static func isRTL(_ s: String) -> Bool {
+        for c in s.unicodeScalars where c.properties.isAlphabetic {
+            return (0x590...0x8FF).contains(c.value) || (0xFB1D...0xFEFC).contains(c.value)
+        }
+        return false
+    }
+
+    /// Widths dealt in order into at most `rows` rows, as evenly as they go.
+    static func rows(_ widths: [CGFloat], space: CGFloat, rows n: Int) -> [Range<Int>] {
+        func deal(_ limit: CGFloat) -> [Range<Int>] {
+            var out: [Range<Int>] = [], from = 0, x: CGFloat = 0
+            for (i, w) in widths.enumerated() {
+                if i > from, x + space + w > limit { out.append(from..<i); from = i; x = w } else { x += (i > from ? space : 0) + w }
+            }
+            if from < widths.count { out.append(from..<widths.count) }
+            return out
+        }
+        var lo = widths.max() ?? 0, hi = widths.reduce(0, +) + space * CGFloat(widths.count)
+        for _ in 0..<16 { let m = (lo + hi) / 2; if deal(m).count <= n { hi = m } else { lo = m } }
+        return deal(hi)
+    }
+}
+
+// MARK: - Terminal
+
+/// The song as a source file: a statement for every line, typed under a block cursor.
+final class TerminalLyricScene: LyricScene {
+    private let body: TerminalPicture
+    override init(track: LyricsTrack, context: LyricSceneContext) {
+        body = TerminalPicture(track: track, context: context, lead: 0.55)
+        super.init(track: track, context: context)
+        root.addSublayer(body.root)
+    }
+    override func render(at t: Double) { body.render(at: t) }
+}
+
+private final class TerminalPicture: PictureScene {
+    private enum Tone { case mark, keyword, name, note }
+    private enum Part { case word(Int, bare: Bool), quiet(String, Tone), icon(Int, String), newline(Int) }
+
+    /// A run of characters in one place and one colour.
+    private struct Token {
+        var chars: [String]
+        /// Cells from the token's left to each character, and past the last.
+        var cells: [Int]
+        /// When each is typed.
+        var times: [Double] = []
+        var row: Int, col: Int
+        var word: Int?, icon: String?
+        var tone: Tone
+    }
+
+    private struct Statement {
+        var row: Int, rows: Int, tokens: [Token] = []
+    }
+
+    private final class Typed {
+        let token: Token, ink: Tinted?, layer: CALayer
+        var shown = -1
+        init(_ t: Token, ink: Tinted?, layer: CALayer) { token = t; self.ink = ink; self.layer = layer }
+    }
+
+    private final class Block: PictureLine {
+        var typed: [Typed] = [], numbers: [(layer: CAShapeLayer, at: Double)] = []
+    }
+
+    private let size: CGFloat, cell: CGFloat, pitch: CGFloat, cols: Int, gutter: Int
+    private let font: CTFont
+    private var left: CGFloat = 0, home: CGFloat = 0
+    private var statements: [Statement] = []
+    private var rowTimes: [Double] = []
+    /// Where the cursor goes, and when.
+    private var stops: [(at: Double, row: Int, col: Int)] = []
+    /// reduceMotion: the first row of each statement's page, and when the page turns.
+    private var pages: [(first: Int, at: Double)] = [], pageOf: [Int] = []
+    private var pageRows = 8
+    private var glyphs: [String: CGPath] = [:]
+    private let file = CALayer(), cursor = CALayer(), band = CALayer(), tildes = CALayer()
+    private let status = CAShapeLayer()
+    private var statusText = ""
+    private let smallFont: CTFont
+    private var window: LineWindow<Block>!
+
+    private static let scroll = 0.34
+
+    override init(track: LyricsTrack, context: LyricSceneContext, lead: Double) {
+        let u = context.unit, safe = context.safe
+        // Room for a 26-character word and the gutter, however large the type is asked to be.
+        size = min(0.058 * u * context.typeScale, safe.width / (0.62 * 32))
+        font = LyricsText.mono(size: size, weight: .semibold)
+        smallFont = LyricsText.mono(size: min(0.023 * u * max(min(context.typeScale, 1.25), 0.9), safe.width / 30), weight: .medium)
+        let probe = LyricsText.outline("0", font: font)
+        cell = max(probe.width, 0.5)
+        pitch = size * 1.62
+        gutter = 4
+        cols = max(min(Int(safe.width / max(probe.width, 0.5)) - 4, 50), 8)
+        super.init(track: track, context: context, lead: lead)
+        compose()
+        build()
+    }
+
+    // The file
+
+    /// Letters only, so it can stand as a name; nil when it can't.
+    private func name(_ s: String) -> String? {
+        let w = s.trimmingCharacters(in: .punctuationCharacters)
+        guard !w.isEmpty, w.unicodeScalars.allSatisfy({ $0.value < 0x250 && $0.properties.isAlphabetic }) else { return nil }
+        return w
+    }
+
+    private func parts(_ line: LyricsTrack.Line, form: Int) -> [Part] {
+        let n = line.words.count
+        func w(_ k: Int, bare: Bool = false) -> [Part] {
+            var p: [Part] = [.word(k, bare: bare)]
+            if context.icons, let s = LyricsIcons.symbol(for: line.words[k].text) { p.append(.icon(k, s)) }
+            return p
+        }
+        func q(_ s: String, _ t: Tone = .mark) -> [Part] { [.quiet(s, t)] }
+        /// A run of words with spaces between, in quotes.
+        func say(_ r: Range<Int>) -> [Part] { q("\"") + r.flatMap { k in (k > r.lowerBound ? q(" ") : []) + w(k) } + q("\"") }
+        func names(_ r: Range<Int>) -> [Part] { r.flatMap { k in (k > r.lowerBound ? q(".") : []) + w(k, bare: true) } }
+        let half = min(max((n + 1) / 2, 2), n - 1)
+        switch form {
+        case 0: return q("// ", .note) + (0..<n).flatMap { k in (k > 0 ? q(" ") : []) + w(k) }
+        case 1: return q("let ", .keyword) + names(0..<1) + q(" = ") + say(1..<n)
+        case 2: return n == 1 ? names(0..<1) + q("()") : names(0..<(n > 3 ? 2 : 1)) + q("(") + say((n > 3 ? 2 : 1)..<n) + q(")")
+        case 3: return q("[") + (0..<n).flatMap { k in (k > 0 ? q(", ") : []) + say(k..<(k + 1)) } + q("]")
+        case 4: return q("if ", .keyword) + q("(") + names(0..<1) + (half > 1 ? q("(") + say(1..<half) + q(")") : []) + q(") {")
+            + [.newline(2)] + q("return ", .keyword) + say(half..<n) + [.newline(0)] + q("}")
+        case 5: return q("while ", .keyword) + q("(") + names(0..<2) + q(") {") + [.newline(2)]
+            + (n == 3 ? names(2..<3) + q("()") : names(2..<3) + q("(") + say(3..<n) + q(")")) + [.newline(0)] + q("}")
+        case 6: return q("sing", .name) + q("(") + say(0..<n) + q(")")
+        default: return q("return ", .keyword) + say(0..<n)
+        }
+    }
+
+    private func form(_ line: LyricsTrack.Line, _ r: inout LyricsSeed, last: Int) -> Int {
+        let n = line.words.count
+        let bare = line.words.prefix(3).map { name($0.text) != nil }
+        var can = [0, 6]
+        if n == 1 { can = bare[0] ? [2, 2, 6] : [0, 6, 7] }
+        else {
+            if bare[0] { can += [1, 1] }
+            if bare[0], n <= 3 || bare[1] { can += [2, 2] }
+            if n <= 7 { can += [3] }
+            if n >= 4, bare[0] { can += [4, 4] }
+            if n >= 3, bare.allSatisfy({ $0 }) { can += [5] }
+        }
+        // Whole on one row if any form is.
+        let fits = can.filter { f in
+            var x = 0
+            for p in parts(line, form: f) {
+                switch p {
+                case .newline(let to): x = to
+                case .quiet(let s, _): x += s.count
+                case .icon: x += 3
+                case .word(let k, _): x += line.words[k].text.reduce(0) { $0 + Self.wide($1) }
+                }
+                if x > cols { return false }
+            }
+            return true
+        }
+        if !fits.isEmpty { can = fits }
+        let free = can.filter { $0 != last }
+        return (free.isEmpty ? can : free)[Int(r.next() * Double(free.isEmpty ? can.count : free.count))]
+    }
+
+    private static func wide(_ c: Character) -> Int {
+        guard let v = c.unicodeScalars.first?.value else { return 1 }
+        return (0x1100...0x115F).contains(v) || (0x2E80...0xA4CF).contains(v) || (0xAC00...0xD7A3).contains(v) || (0xF900...0xFAFF).contains(v)
+            || (0xFE30...0xFE6F).contains(v) || (0xFF00...0xFF60).contains(v) || (0xFFE0...0xFFE6).contains(v) || v >= 0x1F000 ? 2 : 1
+    }
+
+    /// Scripts whose letters can be set one at a time.
+    private static func loose(_ s: String) -> Bool {
+        s.unicodeScalars.allSatisfy { ($0.value < 0x530) || ($0.value >= 0x1E00 && $0.value < 0xFB00) || $0.value >= 0xFE30 && $0.value < 0xFE70 || $0.value >= 0xFF00 }
+    }
+
+    private func compose() {
+        var row = 0, last = -1
+        for (i, line) in track.lines.enumerated() {
+            if i > 0, line.words[0].start - track.lines[i - 1].words.last!.end > 5 { row += 1 }
+            var seed = LyricsSeed(context.seed, 900 + i)
+            let f = form(line, &seed, last: last)
+            last = f
+            var st = Statement(row: row, rows: 1), at = 0, indent = 0, r = 0
+            let all = parts(line, form: f)
+            func put(_ chars: [String], _ widths: [Int], _ tone: Tone, word: Int? = nil, icon: String? = nil) {
+                var cells = [0]
+                for w in widths { cells.append(cells.last! + w) }
+                st.tokens.append(Token(chars: chars, cells: cells, row: r, col: at, word: word, icon: icon, tone: tone))
+                at += cells.last!
+            }
+            func wrap() { r += 1; at = indent + 4 }
+            for (pi, p) in all.enumerated() {
+                switch p {
+                case .newline(let to): r += 1; indent = to; at = to
+                case .quiet(let s, let tone):
+                    let trailing = s.last == " "
+                    if at + s.count - (trailing ? 1 : 0) > cols { wrap() }
+                    put(s.map(String.init), s.map { _ in 1 }, tone)
+                case .icon(let k, let name):
+                    if at + 3 > cols { wrap() }
+                    at += 1
+                    put([""], [2], .name, word: k, icon: name)
+                case .word(let k, let bare):
+                    let text = bare ? (name(line.words[k].text) ?? line.words[k].text) : line.words[k].text
+                    var chars: [String], widths: [Int]
+                    if Self.loose(text) { chars = text.map(String.init); widths = text.map(Self.wide) }
+                    else { chars = [text]; widths = [max(1, Int((LyricsText.outline(text, font: font).width / cell).rounded(.up)))] }
+                    // What sits against the word's end goes with it.
+                    var tail = 0
+                    if pi + 1 < all.count, case .quiet(let s, _) = all[pi + 1] { tail = s.prefix { $0 != " " }.count }
+                    let w = widths.reduce(0, +)
+                    let opened: Bool = { if case .quiet(let s, _)? = st.tokens.last.map({ Part.quiet($0.chars.joined(), $0.tone) }) { return s.hasSuffix("\"") }; return false }()
+                    if at + w + min(tail, 2) > cols, at > indent + 4, w <= cols - indent - 4 {
+                        // An opening quote comes along.
+                        if opened, let q = st.tokens.last, q.word == nil, q.chars == ["\""] {
+                            st.tokens.removeLast(); wrap(); put(["\""], [1], .mark)
+                        } else { wrap() }
+                    }
+                    // Longer than a row: it wraps where it must, like any editor.
+                    while !chars.isEmpty {
+                        var n = 0, x = 0
+                        while n < chars.count, n == 0 || at + x + widths[n] <= cols { x += widths[n]; n += 1 }
+                        put(Array(chars.prefix(n)), Array(widths.prefix(n)), .name, word: k)
+                        chars.removeFirst(n); widths.removeFirst(n)
+                        if !chars.isEmpty { wrap() }
+                    }
+                }
+            }
+            st.rows = r + 1
+            time(&st, i)
+            statements.append(st)
+            row += r + 1
+        }
+        // When each row opens, and where the cursor stands.
+        rowTimes = [Double](repeating: .infinity, count: row)
+        for st in statements {
+            for tk in st.tokens {
+                let g = st.row + tk.row
+                if let a = tk.times.first { rowTimes[g] = min(rowTimes[g], a) }
+                for (j, a) in tk.times.enumerated() { stops.append((a, g, tk.col + tk.cells[j + 1])) }
+            }
+        }
+        for g in rowTimes.indices.reversed() where rowTimes[g] == .infinity { rowTimes[g] = g + 1 < rowTimes.count ? rowTimes[g + 1] : 0 }
+        for g in rowTimes.indices.dropFirst() { rowTimes[g] = max(rowTimes[g], rowTimes[g - 1]) }
+        for k in stops.indices.dropFirst() { stops[k].at = max(stops[k].at, stops[k - 1].at) }
+    }
+
+    /// Each word's characters over the time it's sung; the code around them in the gaps.
+    private func time(_ st: inout Statement, _ i: Int) {
+        let words = track.lines[i].words, out = i + 1 < enter.count ? enter[i + 1] : .infinity
+        let finish = words.map { w -> Double in
+            let d = max(w.end - w.start, 0.05)
+            return w.start + min(d * 0.8, 0.07 * Double(w.text.count) + 0.06)
+        }
+        var run: [Int] = [], from = enter[i], lastWord: Int?
+        func flush(_ to: Double, lead: Bool) {
+            let n = run.reduce(0) { $0 + st.tokens[$1].chars.count }
+            guard n > 0 else { return }
+            let step = max(min(0.034, (to - from) / Double(n + 1)), 0)
+            var j = 0
+            for k in run {
+                st.tokens[k].times = st.tokens[k].chars.indices.map { _ in
+                    j += 1
+                    return lead ? to - step * Double(n - j + 1) : from + step * Double(j)
+                }
+            }
+            run = []
+        }
+        var k = 0
+        while k < st.tokens.count {
+            guard let w = st.tokens[k].word, st.tokens[k].icon == nil else { run.append(k); k += 1; continue }
+            if lastWord != w {
+                flush(words[w].start, lead: lastWord == nil)
+                // All of this word's pieces share its time.
+                let mine = st.tokens.indices.filter { st.tokens[$0].word == w && st.tokens[$0].icon == nil }
+                let n = mine.reduce(0) { $0 + st.tokens[$1].chars.count }
+                var j = 0
+                for m in mine {
+                    st.tokens[m].times = st.tokens[m].chars.indices.map { _ in
+                        defer { j += 1 }
+                        return still ? words[w].start : words[w].start + (finish[w] - words[w].start) * Double(j) / Double(max(n, 1))
+                    }
+                }
+                lastWord = w
+                from = finish[w]
+            }
+            k += 1
+        }
+        flush(max(out, from), lead: false)
+    }
+
+    // The screen
+
+    private func ink(_ t: Tone) -> RGBA {
+        let c = colors
+        switch t {
+        case .mark: return c.secondary.mixed(RGBA(0, 0, 0), 0.12)
+        // Across the wheel from the highlight, so nothing is mistaken for the word being sung.
+        case .keyword: return c.secondary.mixed(Self.turned(c.highlight, 0.52), 0.55)
+        case .name: return c.secondary.mixed(Self.turned(c.highlight, 0.36), 0.45)
+        case .note: return c.secondary
+        }
+    }
+
+    /// The colour's hue moved round the wheel, at an even, softened strength.
+    private static func turned(_ c: RGBA, _ by: Double) -> RGBA {
+        let top = max(c.r, c.g, c.b), d = top - min(c.r, c.g, c.b)
+        guard d > 0.02 else { return c }
+        var h = top == c.r ? (c.g - c.b) / d : top == c.g ? 2 + (c.b - c.r) / d : 4 + (c.r - c.g) / d
+        h = (h / 6 + by + 1).truncatingRemainder(dividingBy: 1) * 6
+        func part(_ n: Double) -> Double { let k = (n + h).truncatingRemainder(dividingBy: 6); return 0.88 * (1 - 0.48 * max(0, min(k, 4 - k, 1))) }
+        return RGBA(part(5), part(3), part(1))
+    }
+
+    private func glyph(_ s: String) -> CGPath {
+        if let p = glyphs[s] { return p }
+        let p = LyricsText.outline(s, font: font).path
+        glyphs[s] = p
+        return p
+    }
+
+    private func path(_ t: Token, _ n: Int) -> CGPath {
+        let p = CGMutablePath()
+        for j in 0..<n where t.chars[j] != " " {
+            let room = CGFloat(t.cells[j + 1] - t.cells[j]) * cell
+            // Wide characters centre in their two cells.
+            let g = glyph(t.chars[j]), b = t.cells[j + 1] - t.cells[j] > 1 && !g.isEmpty ? (room - size) / 2 : 0
+            p.addPath(g, transform: CGAffineTransform(translationX: CGFloat(t.cells[j]) * cell + max(b, 0), y: 0))
+        }
+        return p
+    }
+
+    private func make(_ i: Int) -> Block {
+        let b = Block(), st = statements[i]
+        for tk in st.tokens {
+            let at = CGPoint(x: CGFloat(tk.col) * cell, y: -CGFloat(tk.row) * pitch)
+            if let name = tk.icon {
+                let l = CALayer()
+                let h = CTFontGetCapHeight(font), w = 2 * cell
+                if let im = Self.symbol(name, height: h, color: colors.highlight, scale: max(context.scale, 1) * 2) {
+                    let r = min(w / max(im.size.width, 1), 1.12 * h / max(im.size.height, 1))
+                    l.bounds = CGRect(x: 0, y: 0, width: im.size.width * r, height: im.size.height * r)
+                    l.contents = im.image
+                }
+                l.position = CGPoint(x: at.x + w / 2, y: at.y + h / 2)
+                b.layer.addSublayer(l)
+                b.typed.append(Typed(tk, ink: nil, layer: l))
+                continue
+            }
+            let l = CAShapeLayer()
+            l.bounds = CGRect(x: 0, y: -size * 0.3, width: CGFloat(tk.cells.last!) * cell, height: size * 1.3)
+            l.anchorPoint = .zero
+            l.position = CGPoint(x: at.x, y: at.y - size * 0.3)
+            l.contentsScale = context.scale
+            let ink = tk.word != nil ? Tinted(l, cold: colors.text, hot: colors.highlight) : Tinted(l, cold: self.ink(tk.tone), hot: self.ink(tk.tone))
+            b.layer.addSublayer(l)
+            b.typed.append(Typed(tk, ink: ink, layer: l))
+        }
+        for r in 0..<st.rows {
+            let o = LyricsText.outline("\(st.row + r + 1)", font: LyricsText.mono(size: size * 0.62, weight: .medium))
+            let l = LyricsText.layer(o, color: colors.secondary.mixed(RGBA(0, 0, 0), 0.35), scale: context.scale)
+            l.anchorPoint = CGPoint(x: 1, y: 0)
+            l.position = CGPoint(x: -1.5 * cell, y: -CGFloat(r) * pitch - o.descent)
+            b.layer.addSublayer(l)
+            b.numbers.append((l, rowTimes[st.row + r]))
+        }
+        return b
+    }
+
+    private static func symbol(_ name: String, height: CGFloat, color: RGBA, scale: CGFloat) -> (image: CGImage, size: CGSize)? {
+        guard let im = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: max(height, 4), weight: .semibold)) else { return nil }
+        let w = Int((im.size.width * scale).rounded(.up)), h = Int((im.size.height * scale).rounded(.up))
+        guard w > 0, h > 0, let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        let all = CGRect(x: 0, y: 0, width: w, height: h)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: c, flipped: false)
+        im.draw(in: all)
+        NSGraphicsContext.restoreGraphicsState()
+        c.setBlendMode(.sourceIn)
+        c.setFillColor(color.cg)
+        c.fill(all)
+        return c.makeImage().map { ($0, im.size) }
+    }
+
+    private func build() {
+        let safe = context.safe
+        // The widest row decides where the column sits, so the file is centred as a whole.
+        let widest = statements.flatMap { $0.tokens }.map { $0.col + $0.cells.last! }.max() ?? 20
+        let w = CGFloat(min(max(widest + 1, min(cols, 34)), cols) + gutter) * cell
+        left = safe.midX - w / 2 + CGFloat(gutter) * cell
+        home = safe.minY + safe.height * 0.40
+        root.addSublayer(file)
+        band.backgroundColor = colors.highlight.cg
+        band.bounds = CGRect(x: 0, y: 0, width: context.size.width, height: pitch)
+        band.opacity = 0.07
+        file.addSublayer(band)
+
+        let small = CTFontGetSize(smallFont), foot = safe.minY + small * 0.4
+        func slug(_ s: String) -> String {
+            let w = s.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: "-")
+            return w.isEmpty ? "untitled" : String(w.prefix(28))
+        }
+        let nameLayer = LyricsText.layer(LyricsText.outline(slug(context.title) + ".js", font: smallFont), color: colors.secondary, scale: context.scale)
+        nameLayer.anchorPoint = .zero
+        nameLayer.position = CGPoint(x: left - CGFloat(gutter) * cell + 0.6 * cell, y: foot)
+        file.addSublayer(nameLayer)
+        status.anchorPoint = CGPoint(x: 1, y: 0)
+        status.position = CGPoint(x: left - CGFloat(gutter) * cell + w, y: foot)
+        status.fillColor = colors.secondary.cg
+        status.contentsScale = context.scale
+        file.addSublayer(status)
+
+        // The empty screen under the file, the way vi draws it.
+        let tilde = LyricsText.outline("~", font: LyricsText.mono(size: size * 0.62, weight: .medium))
+        let p = CGMutablePath()
+        for k in 1..<40 where home - CGFloat(k + 1) * pitch > foot + small * 1.2 {
+            p.addPath(tilde.path, transform: CGAffineTransform(translationX: -1.5 * cell - tilde.width, y: -CGFloat(k) * pitch))
+        }
+        if !p.isEmpty {
+            let l = box(p, pad: 1)
+            l.fillColor = colors.secondary.mixed(RGBA(0, 0, 0), 0.55).cg
+            tildes.addSublayer(l)
+        }
+        file.addSublayer(tildes)
+
+        pageRows = max(Int((safe.height - small * 2.4) / pitch), 1)
+        for (i, st) in statements.enumerated() {
+            if let p = pages.last, st.row + st.rows - p.first <= pageRows {} else { pages.append((st.row, enter[i])) }
+            pageOf.append(pages.count - 1)
+        }
+        window = LineWindow(host: file, count: statements.count) { [unowned self] in self.make($0) }
+        cursor.backgroundColor = colors.highlight.cg
+        cursor.bounds = CGRect(x: 0, y: 0, width: cell * 0.92, height: size * 1.16)
+        cursor.anchorPoint = .zero
+        file.addSublayer(cursor)
+    }
+
+    override func render(at t: Double) {
+        guard let first = enter.first, let c = onStage(t) ?? (enter.isEmpty ? nil : 0) else { return }
+        let opening = first < 1.5 ? 1 : E.smooth(E.ramp(t, from: first - 0.35, 0.35))
+        file.fade(opening)
+        guard opening > 0 else { return }
+
+        // Where the file has scrolled to: every row that has opened, the latest easing in.
+        var r = rowTimes.partition(after: t), at = Double(max(r - 1, 0))
+        let opened = max(r - 1, 0)
+        while r > 1, t < rowTimes[r - 1] + Self.scroll { at -= 1 - E.smooth((t - rowTimes[r - 1]) / Self.scroll); r -= 1 }
+        let page = pageOf[c], top = context.safe.maxY - pitch * 0.9
+        func y(_ row: Int) -> CGFloat { still ? top - CGFloat(row - pages[page].first) * pitch : home + CGFloat(at - Double(row)) * pitch }
+
+        let reach = Int(context.size.height / pitch) + 2
+        var lo = c
+        while lo > 0, c - lo < 12, statements[lo].row > opened - reach { lo -= 1 }
+        window.keep(lo, c + 1)
+        let ceiling = context.safe.maxY
+        for (i, b) in window.live {
+            let st = statements[i]
+            b.layer.move(CGPoint(x: left, y: y(st.row)))
+            let a = age(i, t, over: 0.4)
+            var o = between([1, 0.50, 0.36, 0.28, 0.22, 0.18], a)
+            if still { o *= pageOf[i] == page ? E.ramp(t, from: pages[page].at, 0.3) : 0 }
+            else { o *= E.clamp(Double((ceiling - y(st.row) - size * 0.8) / (pitch * 0.9))) }
+            b.layer.fade(i > c ? 0 : o)
+            guard i <= c, o > 0 else { continue }
+            for n in b.numbers { n.layer.fade(t >= n.at ? 1 : 0) }
+            for k in b.typed {
+                let n = k.token.times.partition(after: t) { $0 }
+                if n != k.shown {
+                    k.shown = n
+                    if let l = k.layer as? CAShapeLayer { l.path = n > 0 ? path(k.token, n) : nil }
+                }
+                guard let w = k.token.word else { continue }
+                let h = heat(t, i, w)
+                k.ink?.heat(h)
+                if k.token.icon != nil { k.layer.fade(n > 0 ? (0.62 + 0.38 * h) * E.ramp(t, from: k.token.times[0], 0.12) : 0) }
+                else if k.token.chars.count == 1 || still { k.layer.fade(n > 0 ? E.ramp(t, from: k.token.times[0], 0.1) + (still ? 0 : 0.15) : 0) }
+            }
+        }
+
+        // The cursor: it glides to the next cell, and blinks once nothing has been typed for a while.
+        let s = stops.partition(after: t)
+        var row = statements[0].row, col = 0.0, idle = t - (first - 1)
+        if s > 0 {
+            let a = stops[s - 1]
+            row = a.row; col = Double(a.col); idle = t - a.at
+            if !still, s > 1, stops[s - 2].row == a.row {
+                let k = E.outCubic((t - a.at) / 0.06)
+                col = Double(stops[s - 2].col) + (Double(a.col) - Double(stops[s - 2].col)) * k
+            }
+        }
+        cursor.move(CGPoint(x: left + CGFloat(col) * cell + cell * 0.06, y: y(row) - size * 0.30))
+        let beat = (idle - 0.5).truncatingRemainder(dividingBy: 1.06)
+        cursor.fade(still || idle < 0.5 ? 1 : beat < 0.53 ? 1 - E.smooth((beat) / 0.08) : E.smooth((beat - 0.53) / 0.08))
+        band.move(CGPoint(x: context.size.width / 2, y: (still ? y(row) : home) + size * 0.28))
+        tildes.move(CGPoint(x: left, y: home))
+        tildes.fade(still ? 0 : 1)
+        say("Ln \(row + 1), Col \(Int(col.rounded()) + 1)")
+    }
+
+    private func say(_ s: String) {
+        guard s != statusText else { return }
+        statusText = s
+        let o = LyricsText.outline(s, font: smallFont)
+        status.bounds = CGRect(x: 0, y: -o.descent, width: o.width, height: o.height)
+        status.path = o.path
+    }
+}
+
+private extension Array {
+    /// How many, in order, have come by `t`.
+    func partition(after t: Double, _ at: (Element) -> Double) -> Int {
+        var lo = 0, hi = count
+        while lo < hi { let m = (lo + hi) / 2; if at(self[m]) <= t { lo = m + 1 } else { hi = m } }
+        return lo
+    }
+}
+private extension Array where Element == Double {
+    func partition(after t: Double) -> Int { partition(after: t) { $0 } }
+}
+private extension Array where Element == (at: Double, row: Int, col: Int) {
+    func partition(after t: Double) -> Int { partition(after: t) { $0.at } }
+}
+
+// MARK: - Branch
+
+/// A hanging vine: every line a branch off the stem, every word a flower that opens on it.
+final class BranchLyricScene: LyricScene {
+    private let body: BranchPicture
+    override init(track: LyricsTrack, context: LyricSceneContext) {
+        body = BranchPicture(track: track, context: context, lead: 0.5)
+        super.init(track: track, context: context)
+        root.addSublayer(body.root)
+    }
+    override func render(at t: Double) { body.render(at: t) }
+}
+
+private final class BranchPicture: PictureScene {
+    private struct Row {
+        var words: Range<Int>
+        /// Each word's centre along the row, from the stem.
+        var x: [CGFloat]
+        var width: CGFloat, drop: CGFloat
+    }
+
+    /// What's needed of every line to know where the others are: no outlines kept.
+    private struct Plan {
+        var rows: [Row], size: CGFloat, pitch: CGFloat, width: CGFloat, dir: CGFloat
+        /// How far the view follows the rows down.
+        var follow: CGFloat
+        var drop: CGFloat { rows.last!.drop }
+    }
+
+    private final class Bloom {
+        let word: Int, label: Tinted, flower: Tinted, glow: CALayer, at: CGPoint, home: CGPoint, turn: CGFloat
+        init(word: Int, label: Tinted, flower: Tinted, glow: CALayer, at: CGPoint, home: CGPoint, turn: CGFloat) {
+            self.word = word; self.label = label; self.flower = flower; self.glow = glow; self.at = at; self.home = home; self.turn = turn
+        }
+    }
+
+    private final class Shoot {
+        let curve: Curve, vine: CAShapeLayer, twine: CAShapeLayer, sap: CAShapeLayer, tip: CALayer
+        /// (when the tip sets off, when it arrives, how far along it then is)
+        var legs: [(from: Double, to: Double, share: Double)] = []
+        var twigs: [(layer: CALayer, share: Double)] = []
+        init(curve: Curve, vine: CAShapeLayer, twine: CAShapeLayer, sap: CAShapeLayer, tip: CALayer) {
+            self.curve = curve; self.vine = vine; self.twine = twine; self.sap = sap; self.tip = tip
+        }
+        func grown(_ t: Double) -> Double {
+            var f = 0.0
+            for l in legs {
+                guard t > l.from else { break }
+                f += (l.share - f) * (t >= l.to ? 1 : E.smooth((t - l.from) / (l.to - l.from)))
+            }
+            return f
+        }
+        func time(of share: Double) -> Double {
+            var before = 0.0
+            for l in legs {
+                if share <= l.share { return l.from + (l.to - l.from) * (share - before) / max(l.share - before, 1e-6) }
+                before = l.share
+            }
+            return legs.last?.to ?? 0
+        }
+    }
+
+    private final class Vine: PictureLine {
+        let words = CALayer()
+        var shoots: [Shoot] = [], blooms: [Bloom] = [], stems: [(layer: CAShapeLayer, from: Double, to: Double)] = []
+    }
+
+    private var plans: [Plan] = []
+    private let view = CALayer()
+    private var window: LineWindow<Vine>!
+    private let glow: CGImage?, bark: RGBA, leaf: RGBA
+    private let sprout: CGFloat
+
+    private static let turn = 0.75, shrink = 0.80
+
+    override init(track: LyricsTrack, context: LyricSceneContext, lead: Double) {
+        glow = Self.glow(context.colors.highlight)
+        bark = context.colors.secondary.mixed(context.colors.highlight, 0.22)
+        leaf = context.colors.secondary.mixed(context.colors.highlight, 0.30).mixed(RGBA(0, 0, 0), 0.22)
+        sprout = 0.09 * context.unit
+        super.init(track: track, context: context, lead: lead)
+        plans = track.lines.indices.map(plan)
+        root.addSublayer(view)
+        window = LineWindow(host: view, count: plans.count) { [unowned self] in self.make($0) }
+    }
+
+    private func widths(_ line: LyricsTrack.Line, _ size: CGFloat, _ most: CGFloat) -> [CGFloat] {
+        let f = LyricsText.font(context.font, size: size, weight: .semibold) as NSFont
+        return line.words.map { w in
+            let l = CTLineCreateWithAttributedString(NSAttributedString(string: w.text, attributes: [.font: f]))
+            return min(CGFloat(CTLineGetTypographicBounds(l, nil, nil, nil)), most)
+        }
+    }
+
+    private func most(_ i: Int) -> CGFloat { min(context.safe.width * 0.86, 2.3 * u) - sprout }
+
+    private func plan(_ i: Int) -> Plan {
+        let line = track.lines[i], most = most(i)
+        var size = 0.072 * u * context.typeScale, seed = LyricsSeed(context.seed, 2000 + i)
+        let extra = line.words.map { _ in CGFloat(seed.range(0, 0.035)) * u }
+        while true {
+            let gap = max(0.034 * u, size * 0.5), w = widths(line, size, most)
+            let total = w.reduce(0, +) + gap * CGFloat(w.count - 1) + extra.reduce(0, +)
+            var n = max(Int((total / most).rounded(.up)), 1), deal: [Range<Int>] = []
+            let padded = zip(w, extra).map { min($0 + $1, most) }
+            repeat {
+                deal = Self.rows(padded, space: gap, rows: n)
+                n += 1
+            } while deal.contains { r in padded[r].reduce(0, +) + gap * CGFloat(r.count - 1) > most + 0.5 } && n <= w.count
+            let pitch = size * 1.35 + 0.145 * u, room = context.safe.height * 0.80
+            let tall = CGFloat(deal.count - 1) * pitch + size * 1.4 + 0.10 * u
+            if tall > room, size > 0.022 * u { size *= 0.92; continue }
+            var rows: [Row] = []
+            for (r, words) in deal.enumerated() {
+                var x = sprout, xs: [CGFloat] = []
+                for k in words { xs.append(x + w[k] / 2); x += w[k] + gap + extra[k] }
+                rows.append(Row(words: words, x: xs, width: xs.last! + w[words.upperBound - 1] / 2, drop: CGFloat(r) * pitch))
+            }
+            let over = CGFloat(deal.count - 1) * pitch
+            let follow = over > 0 ? min(1, max(context.safe.height * 0.30, 0) / over) : 0
+            return Plan(rows: rows, size: size, pitch: pitch, width: rows.map(\.width).max()!, dir: Self.isRTL(line.text) ? -1 : 1, follow: follow)
+        }
+    }
+
+    /// From line i's joint on the stem to the next line's.
+    private func step(_ i: Int) -> CGPoint {
+        let a = plans[i], b = plans[i + 1]
+        let x = { (p: Plan) -> CGFloat in -p.dir * p.width / 2 }
+        return CGPoint(x: x(b) - x(a), y: -(a.drop + b.size * 1.35 + 0.17 * u))
+    }
+
+    /// Where line i's joint sits on screen while it has the stage.
+    private func focus(_ i: Int, _ t: Double) -> CGPoint {
+        let p = plans[i], s = context.safe
+        var x = s.midX - p.dir * p.width / 2
+        var y = s.minY + s.height * 0.40 + p.drop * (1 - p.follow) * 0.5
+        guard !still else { return CGPoint(x: x, y: s.midY + p.drop / 2 - p.size * 0.5) }
+        // A little after the tip, sideways and down.
+        var was = p.width / 2
+        for row in p.rows {
+            for (k, w) in row.words.enumerated() {
+                let a = word(i, w).start
+                guard t > a - 0.3 else { break }
+                let e = CGFloat(E.smooth((t - a + 0.3) / 1.1))
+                x -= p.dir * (row.x[k] - was) * e * 0.10
+                was = row.x[k]
+                if k == 0, row.drop > 0 { y += p.pitch * p.follow * CGFloat(E.smooth((t - a + 0.3) / 0.8)) }
+            }
+        }
+        return CGPoint(x: x, y: y)
+    }
+
+    private func make(_ i: Int) -> Vine {
+        let v = Vine(), p = plans[i], line = track.lines[i], d = p.dir
+        var seed = LyricsSeed(context.seed, 3000 + i)
+        let thick = 0.0062 * u
+        let stemLayer = CALayer(), twigLayer = CALayer(), vineLayer = CALayer(), wordLayer = v.words
+        for l in [stemLayer, twigLayer, vineLayer, wordLayer] { v.layer.addSublayer(l) }
+
+        func stem(_ pts: [CGPoint], from: Double, to: Double) {
+            let l = stroke(Curve(pts).path, thick, bark)
+            stemLayer.addSublayer(l)
+            v.stems.append((l, from, to))
+        }
+        let lift = 0.055 * u
+        if i == 0, !still {
+            // It comes down from the top of the screen.
+            stem(Curve.bezier(CGPoint(x: -0.10 * u * d, y: 0.9 * u), CGPoint(x: 0.10 * u * d, y: 0.6 * u), CGPoint(x: 0, y: 0.35 * u), CGPoint(x: 0, y: lift), steps: 60),
+                 from: enter[0] - 0.5, to: enter[0] + 0.05)
+        }
+        if i + 1 < plans.count, !still {
+            // Across under this branch, then straight down past where the next one's words will stand.
+            let s = step(i), from = CGPoint(x: 0, y: -p.drop + lift), clear = CGPoint(x: s.x, y: s.y + plans[i + 1].size * 1.35 + 0.05 * u), end = CGPoint(x: s.x, y: s.y + lift)
+            let mid = from.y - clear.y
+            stem(Curve.bezier(from, CGPoint(x: from.x, y: from.y - mid * 0.85), CGPoint(x: clear.x, y: clear.y + mid * 0.75), clear, steps: 60) + [end],
+                 from: enter[i + 1] - 0.28, to: enter[i + 1] + 0.08)
+        }
+
+        for (r, row) in p.rows.enumerated() {
+            let y0 = -row.drop, firstAt = word(i, row.words.lowerBound).start
+            let before = row.words.lowerBound > 0 ? word(i, row.words.lowerBound - 1).start : enter[i]
+            let off = r == 0 ? enter[i] : before + (firstAt - before) * 0.35
+            if r > 0, !still {
+                stem([CGPoint(x: 0, y: -p.rows[r - 1].drop + lift), CGPoint(x: 0, y: y0 + lift)], from: before, to: max(off, before + 0.1))
+            }
+            // The branch: off the stem in a curve, then a slow wave to the end and a curl.
+            let wave = 0.020 * u, a1 = seed.range(0, 2 * .pi), a2 = seed.range(0, 2 * .pi)
+            let l1 = seed.range(0.75, 1.15) * Double(u), l2 = seed.range(0.36, 0.5) * Double(u)
+            func height(_ x: CGFloat) -> CGFloat {
+                let k = CGFloat(E.smooth(Double((x - sprout * 0.7) / (0.16 * u))))
+                return y0 + k * wave * CGFloat(sin(Double(x) / l1 * 2 * .pi + a1) + 0.45 * sin(Double(x) / l2 * 2 * .pi + a2))
+            }
+            var pts = Curve.bezier(CGPoint(x: 0, y: y0 + lift), CGPoint(x: 0, y: y0 + lift * 0.25), CGPoint(x: sprout * 0.3, y: y0), CGPoint(x: sprout * 0.7, y: y0), steps: 18)
+            let end = row.width + 0.015 * u, dx = 0.006 * u
+            var x = sprout * 0.7 + dx
+            while x < end { pts.append(CGPoint(x: x, y: height(x))); x += dx }
+            // The curl.
+            var at = pts.last!, dir = atan2(height(end) - height(end - dx), dx)
+            let way: CGFloat = seed.next() < 0.7 ? -1 : 1
+            for k in 0..<46 {
+                dir += way * (0.015 + 0.0062 * CGFloat(k))
+                let s = 0.0042 * u
+                at = CGPoint(x: at.x + cos(dir) * s, y: at.y + sin(dir) * s)
+                pts.append(at)
+            }
+            let curve = Curve(pts.map { CGPoint(x: $0.x * d, y: $0.y) })
+            // A thinner one winding round it.
+            let turns = seed.range(0.10, 0.13) * Double(u), phase = seed.range(0, 6)
+            let twinePts = stride(from: 0, to: pts.count - 46, by: 1).map { j -> CGPoint in
+                let q = pts[j], fade = CGFloat(E.clamp(Double(j) / 20)) * CGFloat(E.clamp(Double(pts.count - 47 - j) / 16))
+                return CGPoint(x: q.x * d, y: q.y + fade * 0.0095 * u * CGFloat(sin(Double(q.x) / turns * 2 * .pi + phase)))
+            }
+            let twine = stroke(Curve(twinePts).path, thick * 0.36, bark.mixed(RGBA(0, 0, 0), 0.25))
+            let vine = stroke(curve.path, thick, bark), sap = stroke(curve.path, thick * 1.25, colors.highlight)
+            let tip = sprite(glow, radius: 0.034 * u)
+            let shoot = Shoot(curve: curve, vine: vine, twine: twine, sap: sap, tip: tip)
+
+            // The words stand on it, clear of the highest it gets under them.
+            func share(_ x: CGFloat) -> Double {
+                let j = pts.firstIndex { $0.x >= x } ?? pts.count - 1
+                return Double(curve.along[j] / max(curve.length, 0.001))
+            }
+            var leaves = off
+            for (k, w) in row.words.enumerated() {
+                let cx = row.x[k], at = word(i, w).start, s = share(cx)
+                let go = max(leaves, at - 1.1)
+                shoot.legs.append((go, max(at, go + (k == 0 ? 0.16 : 0.05)), s))
+                leaves = at
+                let o = type(line.words[w].text, size: p.size, width: most(i))
+                let half = o.width / 2
+                var top = -CGFloat.infinity
+                for q in stride(from: cx - half, through: cx + half, by: max(0.02 * u, o.width / 24)) { top = max(top, height(q)) }
+                let label = LyricsText.layer(o, color: colors.text, scale: context.scale)
+                let h = height(cx), home = CGPoint(x: cx * d, y: max(top, h + 0.006 * u) + 0.026 * u + o.height / 2)
+                let petals = shape(Self.flower(0.0215 * u, seed.range(0, 1)), colors.text)
+                petals.position = CGPoint(x: cx * d, y: h)
+                let halo = sprite(glow, radius: 0.085 * u)
+                halo.position = petals.position
+                wordLayer.addSublayer(halo); wordLayer.addSublayer(petals); wordLayer.addSublayer(label)
+                v.blooms.append(Bloom(word: w, label: Tinted(label, cold: colors.text, hot: colors.highlight),
+                                      flower: Tinted(petals, cold: colors.text.mixed(bark, 0.25), hot: colors.highlight), glow: halo,
+                                      at: petals.position, home: home, turn: CGFloat(seed.range(-0.9, 0.9))))
+            }
+            let lastAt = word(i, row.words.upperBound - 1).start
+            shoot.legs.append((lastAt + 0.08, lastAt + 0.85, 1))
+
+            // Twigs hang under the branch, between the flowers.
+            var tx = sprout * 0.9
+            while tx < row.width - 0.02 * u {
+                tx += CGFloat(seed.range(0.055, 0.125)) * u
+                guard tx < row.width, !row.x.contains(where: { abs($0 - tx) < 0.026 * u }) else { continue }
+                let long = CGFloat(seed.range(0.030, 0.066)) * u, up = seed.next() < 0.12 ? CGFloat(0.35) : 1
+                let l = shape(Self.twig(long * up, lean: CGFloat(seed.range(-0.25, 0.95)) * d, leaves: 1 + Int(seed.next() * 3), &seed), leaf)
+                l.position = CGPoint(x: tx * d, y: height(tx))
+                twigLayer.addSublayer(l)
+                shoot.twigs.append((l, share(tx)))
+            }
+            for l in [twine, vine, sap] { vineLayer.addSublayer(l) }
+            vineLayer.addSublayer(tip)
+            v.shoots.append(shoot)
+        }
+        return v
+    }
+
+    private static func flower(_ r: CGFloat, _ turn: Double) -> CGPath {
+        let p = CGMutablePath()
+        for k in 0..<5 {
+            let a = (CGFloat(k) / 5 + CGFloat(turn)) * 2 * .pi
+            let petal = CGMutablePath()
+            petal.move(to: CGPoint(x: r * 0.20, y: 0))
+            petal.addCurve(to: CGPoint(x: r, y: 0), control1: CGPoint(x: r * 0.35, y: r * 0.42), control2: CGPoint(x: r * 0.88, y: r * 0.46))
+            petal.addCurve(to: CGPoint(x: r * 0.20, y: 0), control1: CGPoint(x: r * 0.88, y: -r * 0.46), control2: CGPoint(x: r * 0.35, y: -r * 0.42))
+            p.addPath(petal, transform: CGAffineTransform(rotationAngle: a))
+        }
+        p.addEllipse(in: CGRect(x: -r * 0.13, y: -r * 0.13, width: r * 0.26, height: r * 0.26))
+        return p
+    }
+
+    /// A drooping stalk with leaves down it, from the origin.
+    private static func twig(_ long: CGFloat, lean: CGFloat, leaves: Int, _ seed: inout LyricsSeed) -> CGPath {
+        let end = CGPoint(x: lean * long, y: -long)
+        let c = Curve(Curve.bezier(.zero, CGPoint(x: lean * long * 0.9, y: -long * 0.1), CGPoint(x: end.x, y: -long * 0.55), end, steps: 12))
+        let p = CGMutablePath(), w = long * 0.030 + 0.2
+        for (j, q) in c.points.enumerated() {
+            let a = c.at(Double(j) / 12).angle + .pi / 2
+            let k = CGPoint(x: q.x + cos(a) * w, y: q.y + sin(a) * w)
+            if j == 0 { p.move(to: k) } else { p.addLine(to: k) }
+        }
+        for (j, q) in c.points.enumerated().reversed() {
+            let a = c.at(Double(j) / 12).angle - .pi / 2
+            p.addLine(to: CGPoint(x: q.x + cos(a) * w, y: q.y + sin(a) * w))
+        }
+        p.closeSubpath()
+        for k in 0..<leaves {
+            let f = k == 0 ? 1 : 1 - Double(k) * 0.30, q = c.at(f)
+            let side: CGFloat = k == 0 ? 0 : k % 2 == 0 ? 0.85 : -0.85
+            let l = long * CGFloat(seed.range(0.42, 0.58)), h = l * 0.30
+            let b = CGMutablePath()
+            b.move(to: .zero)
+            b.addCurve(to: CGPoint(x: l, y: 0), control1: CGPoint(x: l * 0.25, y: h), control2: CGPoint(x: l * 0.65, y: h * 0.9))
+            b.addCurve(to: .zero, control1: CGPoint(x: l * 0.65, y: -h * 0.9), control2: CGPoint(x: l * 0.25, y: -h))
+            p.addPath(b, transform: CGAffineTransform(translationX: q.point.x, y: q.point.y).rotated(by: q.angle + side))
+        }
+        return p
+    }
+
+    override func render(at t: Double) {
+        guard let first = enter.first else { return }
+        let opening = first < 1.5 ? 1 : E.smooth(E.ramp(t, from: first - 0.5, 0.3))
+        view.fade(opening)
+        guard opening > 0 else { return }
+        let c = onStage(t) ?? 0
+        // Where the line on stage is: coming down the stem from the one before.
+        var base = c
+        while base > 0, t < enter[base] + Self.turn { base -= 1 }
+        var joint = focus(base, t)
+        if !still {
+            var j = base + 1
+            while j <= c {
+                let k = CGFloat(E.smooth((t - enter[j]) / Self.turn)), d = step(j - 1), s = CGFloat(pow(Self.shrink, age(j - 1, t, over: Self.turn)))
+                let f = focus(j, t), from = CGPoint(x: joint.x + d.x * s, y: joint.y + d.y * s)
+                joint = CGPoint(x: from.x + (f.x - from.x) * k, y: from.y + (f.y - from.y) * k)
+                j += 1
+            }
+        }
+        window.keep(c - (still ? 1 : 4), c + 1)
+        for i in stride(from: c, through: max(c - 4, 0), by: -1) {
+            guard let v = window.live[i] else { break }
+            let a = age(i, t, over: still ? 0.35 : Self.turn), s = still ? 1 : CGFloat(pow(Self.shrink, a))
+            if still { joint = focus(i, t) } else if i < c { let d = step(i); joint = CGPoint(x: joint.x - d.x * s, y: joint.y - d.y * s) }
+            v.layer.move(joint)
+            v.layer.size(s)
+            let head = joint.y + s * (plans[i].size * 1.5 + 0.05 * u)
+            var o = still ? between([1, 0], a) : between([1, 0.42, 0.24, 0.12, 0], a)
+            // Words that climb out of the safe area go; the vine runs on.
+            v.words.fade(i < c && !still ? E.clamp(Double((context.safe.maxY - head) / (0.05 * u)) + 1) : 1)
+            if still { o *= E.ramp(t, from: enter[i], 0.3) }
+            v.layer.fade(o)
+            if o > 0 { pose(v, i, t) }
+        }
+        window.live[c + 1]?.layer.fade(0)
+    }
+
+    private func pose(_ v: Vine, _ i: Int, _ t: Double) {
+        for s in v.stems { s.layer.draw(to: E.smooth((t - s.from) / (s.to - s.from))) }
+        for s in v.shoots {
+            let f = still ? 1 : s.grown(t)
+            s.vine.draw(to: f)
+            s.twine.draw(to: f * 1.02)
+            let live = still ? 0 : 1 - E.smooth((t - s.legs.last!.to + 0.5) / 0.7)
+            s.sap.draw(f - 0.07 * live, to: live > 0 ? f : 0)
+            s.tip.fade(f > 0 ? live * 0.9 : 0)
+            if live > 0 { s.tip.move(s.curve.at(f).point) }
+            for w in s.twigs {
+                let k = still ? 1 : E.outCubic((t - s.time(of: w.share)) / 0.7)
+                w.layer.fade(k > 0 ? 1 : 0)
+                w.layer.size(CGFloat(max(k, 0.01)), turn: CGFloat(1 - k) * 0.5)
+            }
+        }
+        for b in v.blooms {
+            let at = word(i, b.word).start, h = heat(t, i, b.word), k = E.ramp(t, from: at, 0.11)
+            b.label.heat(h); b.flower.heat(h)
+            b.label.layer.fade(k)
+            b.label.layer.move(CGPoint(x: b.home.x, y: b.home.y - (still ? 0 : 0.014 * u * CGFloat(1 - E.outCubic((t - at) / 0.3)))))
+            b.flower.layer.fade(k)
+            let open = still ? 1 : E.spring(t - at, response: 0.42, damping: 0.62)
+            b.flower.layer.size(CGFloat(max(open, 0.01) * (0.72 + 0.36 * h)), turn: still ? 0 : b.turn * CGFloat(1 - E.outCubic((t - at) / 0.8)))
+            b.glow.fade(k * h * 0.62)
+        }
+    }
+}
+
+// MARK: - Web
+
+/// Each line a spider's web: a strand for every word, and the rings between them spun as it's sung.
+final class WebLyricScene: LyricScene {
+    private let body: WebPicture
+    override init(track: LyricsTrack, context: LyricSceneContext) {
+        body = WebPicture(track: track, context: context, lead: 0.4)
+        super.init(track: track, context: context)
+        root.addSublayer(body.root)
+    }
+    override func render(at t: Double) { body.render(at: t) }
+}
+
+private final class WebPicture: PictureScene {
+    private final class Caught {
+        let label: Tinted, home: CGPoint, tilt: CGFloat
+        init(label: Tinted, home: CGPoint, tilt: CGFloat) { self.label = label; self.home = home; self.tilt = tilt }
+    }
+
+    private final class Net: PictureLine {
+        var words: [Caught] = []
+        var strands: [(ink: Tinted, word: Int, from: Double, to: Double)] = []
+        var rings: [(ink: Tinted, word: Int, from: Double, to: Double)] = []
+        var dew: [(layer: CALayer, at: Double, phase: Double, pace: Double)] = []
+        var runs: [(curve: Curve, from: Double, to: Double)] = []
+        let hub = CAShapeLayer(), light: CALayer, runner: CALayer
+        var hubInk: Tinted!
+        init(light: CALayer, runner: CALayer) { self.light = light; self.runner = runner }
+    }
+
+    private let view = CALayer()
+    private var window: LineWindow<Net>!
+    private let glow: CGImage?, dewLight: CGImage?
+
+    private static let letGo = 0.6
+
+    override init(track: LyricsTrack, context: LyricSceneContext, lead: Double) {
+        glow = Self.glow(context.colors.highlight)
+        dewLight = Self.glow(context.colors.text)
+        super.init(track: track, context: context, lead: lead)
+        // Swaying about the middle of the screen.
+        view.position = CGPoint(x: context.safe.midX, y: context.safe.midY)
+        root.addSublayer(view)
+        window = LineWindow(host: view, count: track.lines.count) { [unowned self] in self.make($0) }
+    }
+
+    private struct Layout {
+        var outlines: [LyricsText.Outline], centres: [CGPoint], hub: CGPoint
+    }
+
+    /// The words in rows, read like any text, with the hub in a gap between two of them.
+    private func layout(_ i: Int, _ seed: inout LyricsSeed) -> Layout {
+        let words = track.lines[i].words, n = words.count, safe = context.safe
+        let most = min(safe.width * 0.94, 2.3 * u)
+        var size = 0.076 * u * context.typeScale
+        let rtl = Self.isRTL(track.lines[i].text)
+        while true {
+            let os = words.map { type($0.text, size: size, width: most) }, ws = os.map(\.width)
+            let gap = max(0.075 * u, size * 0.7)
+            var rows = n <= 2 ? 1 : n <= 6 ? 2 : n <= 11 ? 3 : 4, deal: [Range<Int>]
+            repeat { deal = Self.rows(ws, space: gap, rows: rows); rows += 1 }
+            while deal.contains { r in ws[r].reduce(0, +) + gap * CGFloat(r.count - 1) > most + 0.5 } && rows <= n + 1
+            let air = (safe.height * 0.74 - CGFloat(deal.count) * size * 1.1) / CGFloat(deal.count)
+            let pitch = size * 1.1 + min(max(air, 0.095 * u), 0.185 * u), hubGap = 0.055 * u, above = deal.count / 2
+            let tall = pitch * CGFloat(deal.count) + (above > 0 ? hubGap : 0.16 * u)
+            if tall > safe.height * 0.98, size > 0.022 * u { size *= 0.92; continue }
+            var centres = [CGPoint](repeating: .zero, count: n)
+            var y = tall / 2 - pitch / 2 - (above > 0 ? 0 : 0.16 * u), hubY = tall / 2 - 0.06 * u
+            for (r, range) in deal.enumerated() {
+                if r == above, above > 0 { hubY = y + pitch / 2 - hubGap / 2; y -= hubGap }
+                let sum = ws[range].reduce(0, +), count = CGFloat(range.count)
+                let spread = range.count > 1 ? min(max((most * 0.90 - sum) / (count - 1), gap), 0.26 * u) : 0
+                let width = sum + spread * (count - 1), slack = max((most - width) / 2, 0)
+                var x = -width / 2 + min(max(CGFloat(seed.range(-0.09, 0.09)) * u, -slack), slack)
+                for k in range {
+                    let lift = range.count > 1 ? CGFloat(seed.range(-0.016, 0.016)) * u : 0
+                    centres[k] = CGPoint(x: (x + ws[k] / 2) * (rtl ? -1 : 1), y: y + lift)
+                    x += ws[k] + spread
+                }
+                y -= pitch
+            }
+            return Layout(outlines: os, centres: centres, hub: CGPoint(x: CGFloat(seed.range(-0.07, 0.07)) * u, y: hubY))
+        }
+    }
+
+    /// The pieces of a run of points outside every box.
+    private func cut(_ pts: [CGPoint], _ boxes: [CGRect]) -> [[CGPoint]] {
+        var out: [[CGPoint]] = [], run: [CGPoint] = []
+        for p in pts {
+            if boxes.contains(where: { $0.contains(p) }) { if run.count > 1 { out.append(run) }; run = [] } else { run.append(p) }
+        }
+        if run.count > 1 { out.append(run) }
+        return out
+    }
+
+    private func make(_ i: Int) -> Net {
+        var seed = LyricsSeed(context.seed, 5000 + i)
+        let words = track.lines[i].words, plan = layout(i, &seed), hub = plan.hub
+        let net = Net(light: sprite(glow, radius: 0.12 * u), runner: sprite(glow, radius: 0.028 * u))
+        let boxes = zip(plan.outlines, plan.centres).map { o, c in
+            CGRect(x: c.x - o.width / 2, y: c.y - o.height / 2, width: o.width, height: o.height).insetBy(dx: -0.016 * u, dy: o.height * 0.06)
+        }
+        // Strands: one through every word, and others where the gaps between them are wide.
+        var spokes: [(angle: Double, word: Int, own: Bool)] = []
+        for k in words.indices {
+            let c = plan.centres[k], a = Double(atan2(c.y - hub.y, c.x - hub.x))
+            spokes.append((a, k, true))
+        }
+        spokes.sort { $0.angle < $1.angle }
+        var all = spokes
+        for j in spokes.indices {
+            let a = spokes[j], b = spokes[(j + 1) % spokes.count]
+            var d = b.angle - a.angle
+            if d <= 0 { d += 2 * .pi }
+            let n = max(Int((d / 0.40).rounded()), 1)
+            for s in stride(from: 1, to: n, by: 1) {
+                let at = (Double(s) + seed.range(-0.13, 0.13)) / Double(n)
+                all.append((a.angle + d * at, at < 0.5 ? a.word : b.word, false))
+            }
+        }
+        all = all.map { (atan2(sin($0.angle), cos($0.angle)), $0.word, $0.own) }.sorted { $0.angle < $1.angle }
+        // Two words the same way out share a strand.
+        var kept: [(angle: Double, word: Int, own: Bool)] = []
+        for s in all { if let l = kept.last, s.angle - l.angle < 0.07 { kept[kept.count - 1].word = min(l.word, s.word) } else { kept.append(s) } }
+
+        func time(_ k: Int) -> (from: Double, to: Double) {
+            let at = words[k].start, before = k > 0 ? words[k - 1].start : enter[i]
+            return (max(at - 0.22, before), at + 0.30)
+        }
+        let size = context.size, centre = view.position
+        func edge(_ a: Double) -> CGFloat {
+            let c = CGFloat(cos(a)), s = CGFloat(sin(a)), from = CGPoint(x: centre.x + hub.x, y: centre.y + hub.y)
+            let x = c > 0 ? (size.width - from.x) / c : c < 0 ? -from.x / c : .infinity
+            let y = s > 0 ? (size.height - from.y) / s : s < 0 ? -from.y / s : .infinity
+            return min(x, y) + 0.02 * u
+        }
+        // How far the rings reach along each strand: a loose oval inside the screen.
+        let rx = min(size.width * 0.47, 1.05 * u), ry = min(size.height * 0.47, 1.05 * u)
+        let reach = kept.map { s -> CGFloat in
+            let c = CGFloat(cos(s.angle)) / rx, v = CGFloat(sin(s.angle)) / ry
+            return min(1 / (c * c + v * v).squareRoot() * CGFloat(seed.range(0.90, 1.04)), edge(s.angle) * 0.94)
+        }
+        func on(_ j: Int, _ r: CGFloat) -> CGPoint { CGPoint(x: hub.x + CGFloat(cos(kept[j].angle)) * r, y: hub.y + CGFloat(sin(kept[j].angle)) * r) }
+        func line(_ a: CGPoint, _ b: CGPoint, sag: CGFloat) -> [CGPoint] {
+            let n = max(Int(hypot(b.x - a.x, b.y - a.y) / (0.008 * u)), 3)
+            let m = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2), c = CGPoint(x: m.x + (hub.x - m.x) * sag * 2, y: m.y + (hub.y - m.y) * sag * 2)
+            return (0...n).map { k in
+                let t = CGFloat(k) / CGFloat(n), s = 1 - t
+                return CGPoint(x: s * s * a.x + 2 * s * t * c.x + t * t * b.x, y: s * s * a.y + 2 * s * t * c.y + t * t * b.y)
+            }
+        }
+        func joined(_ runs: [[CGPoint]]) -> CGPath {
+            let p = CGMutablePath()
+            for r in runs { p.addLines(between: r) }
+            return p
+        }
+        let silk = colors.secondary, dim = silk.mixed(RGBA(0, 0, 0), 0.38), lit = colors.highlight
+        let ringLayer = CALayer(), strandLayer = CALayer(), dewLayer = CALayer(), wordLayer = CALayer()
+        for l in [net.light, ringLayer, strandLayer, dewLayer, net.hub, net.runner, wordLayer] { net.layer.addSublayer(l) }
+
+        for (j, s) in kept.enumerated() {
+            let pts = line(on(j, 0.016 * u), on(j, edge(s.angle)), sag: 0), runs = cut(pts, boxes)
+            guard !runs.isEmpty else { continue }
+            let l = stroke(joined(runs), (s.own ? 0.0027 : 0.0019) * u, silk)
+            strandLayer.addSublayer(l)
+            let w = time(s.word)
+            net.strands.append((Tinted(l, cold: s.own ? silk : silk.mixed(dim, 0.5), hot: lit, stroke: true), s.word, w.from + (s.own ? 0 : 0.08), w.to + (s.own ? 0 : 0.1)))
+        }
+        // Rings, sector by sector, from the hub out.
+        let count = 8, fs = (0..<count).map { k -> CGFloat in 0.10 + 0.90 * pow(CGFloat(k) / CGFloat(count - 1), 1.18) }
+        for j in kept.indices {
+            let b = (j + 1) % kept.count, d = kept[b].angle - kept[j].angle + (b == 0 ? 2 * .pi : 0)
+            guard d < 2.2 else { continue }
+            let k = max(kept[j].word, kept[b].word)
+            var runs: [[CGPoint]] = []
+            for (r, f) in fs.enumerated() {
+                if r > 4, seed.next() < 0.07 { continue }
+                let bend = CGFloat(seed.range(0.985, 1.015))
+                let a = on(j, reach[j] * f), z = on(b, reach[b] * f * bend)
+                let seg = line(r % 2 == 0 ? a : z, r % 2 == 0 ? z : a, sag: CGFloat(0.05 + 0.07 * min(d, 1)))
+                runs += cut(seg, boxes)
+                if r > 0, seed.next() < 0.16, !boxes.contains(where: { $0.insetBy(dx: -0.01 * u, dy: -0.01 * u).contains(a) }) {
+                    let drop = sprite(dewLight, radius: CGFloat(seed.range(0.008, 0.015)) * u)
+                    drop.position = a
+                    dewLayer.addSublayer(drop)
+                    net.dew.append((drop, time(k).to + 0.1 * Double(r), seed.range(0, 2 * .pi), seed.range(0.5, 1.3)))
+                }
+            }
+            guard !runs.isEmpty else { continue }
+            let l = stroke(joined(runs), 0.0015 * u, dim)
+            ringLayer.addSublayer(l)
+            let at = words[k].start
+            net.rings.append((Tinted(l, cold: dim, hot: lit.mixed(dim, 0.25), stroke: true), k, at, at + min(max(words[k].end - at, 0.35), 0.8)))
+        }
+
+        for k in words.indices {
+            let o = plan.outlines[k], l = LyricsText.layer(o, color: colors.text, scale: context.scale)
+            wordLayer.addSublayer(l)
+            // The word leans a little the way its strand runs.
+            var a = atan2(plan.centres[k].y - hub.y, plan.centres[k].x - hub.x)
+            if a > .pi / 2 { a -= .pi } else if a < -.pi / 2 { a += .pi }
+            let lean = max(min(a * 0.10, 0.06), -0.06) * min(1, 0.25 * u / max(o.width, 1))
+            net.words.append(Caught(label: Tinted(l, cold: colors.text, hot: colors.highlight), home: plan.centres[k], tilt: lean))
+            let w = time(k), c = plan.centres[k]
+            net.runs.append((Curve([hub, c]), w.from, words[k].start + 0.06))
+        }
+        // The hub: a tight spiral.
+        let spiral = CGMutablePath()
+        spiral.addLines(between: (0...70).map { q in
+            let f = CGFloat(q) / 70, a = f * 2.6 * 2 * .pi, r = (0.003 + 0.017 * f) * u
+            return CGPoint(x: cos(a) * r, y: sin(a) * r)
+        })
+        let r = 0.024 * u
+        net.hub.bounds = CGRect(x: -r, y: -r, width: 2 * r, height: 2 * r)
+        net.hub.path = spiral
+        net.hub.fillColor = nil
+        net.hub.lineWidth = max(0.0022 * u, 0.6)
+        net.hub.contentsScale = context.scale
+        net.hub.position = hub
+        net.light.position = hub
+        net.hubInk = Tinted(net.hub, cold: silk, hot: colors.highlight, stroke: true)
+        return net
+    }
+
+    override func render(at t: Double) {
+        guard let first = enter.first else { return }
+        guard let c = onStage(t) else { view.fade(0); window.keep(0, 0); return }
+        view.fade(1)
+        if !still {
+            view.move(CGPoint(x: context.safe.midX + 0.0035 * u * CGFloat(sin(t * 0.61)), y: context.safe.midY + 0.0030 * u * CGFloat(sin(t * 0.83 + 1))))
+            view.size(1, turn: 0.0028 * CGFloat(sin(t * 0.47 + 2)))
+        }
+        window.keep(c - 2, c + 1)
+        for (i, net) in window.live {
+            let gone = i + 1 < enter.count ? E.ramp(t, from: enter[i + 1], Self.letGo) : 0
+            net.layer.fade(i > c || gone >= 1 ? 0 : 1)
+            if i <= c, gone < 1 { pose(net, i, t, gone, t < first) }
+        }
+    }
+
+    private func pose(_ net: Net, _ i: Int, _ t: Double, _ gone: Double, _ early: Bool) {
+        let words = track.lines[i].words, hold = 1 - gone, slip = E.smooth(gone)
+        let shown = still ? E.ramp(t, from: enter[i], 0.35) * hold : 1
+        for s in net.strands {
+            // Let go, a strand springs back to the hub.
+            s.ink.layer.draw(to: still ? 1 : E.outCubic((t - s.from) / (s.to - s.from)) * (1 - slip))
+            s.ink.heat(heat(t, i, s.word) * (still ? 0.6 : 1))
+            s.ink.layer.fade(shown * min(1, hold * 2))
+        }
+        for s in net.rings {
+            s.ink.layer.draw(to: still ? 1 : E.smooth((t - s.from) / (s.to - s.from)))
+            s.ink.heat(heat(t, i, s.word) * 0.75)
+            s.ink.layer.fade(still ? shown : 1 - slip * 1.6)
+        }
+        for d in net.dew {
+            let on = E.ramp(t, from: d.at, 0.4) * max(1 - slip * 2, 0)
+            d.layer.fade(on * (still ? 0.5 : 0.22 + 0.78 * pow(0.5 + 0.5 * sin(t * d.pace + d.phase), 6)))
+        }
+        var beat = 0.0, warm = 0.0
+        for (k, w) in net.words.enumerated() {
+            let at = words[k].start, h = heat(t, i, k), since = t - at
+            w.label.heat(h)
+            w.label.layer.fade(E.ramp(t, from: at, 0.10) * E.clamp(1 - gone * 2.2))
+            if since >= 0 { beat = exp(-since * 5); warm = h }
+            // Caught: the strand gives a little and comes back.
+            let bob = still || since < 0 ? 0 : 0.020 * exp(-since * 5.5) * cos(since * 17)
+            w.label.layer.move(CGPoint(x: w.home.x, y: w.home.y - CGFloat(bob) * u - (still ? 0 : CGFloat(gone * gone) * 0.16 * u)))
+            w.label.layer.size(still ? 1 : CGFloat(1 + 0.05 * h * exp(-max(since, 0) * 3)), turn: w.tilt)
+        }
+        net.hubInk.heat(warm)
+        net.hub.size(still ? 1 : CGFloat(1 + 0.30 * beat), turn: 0)
+        net.hub.fade((still ? shown : E.ramp(t, from: enter[i], 0.15)) * (1 - slip))
+        net.light.fade((0.16 + 0.34 * beat) * warm * hold)
+        // A light runs out along the strand to the word.
+        var run = 0.0
+        if !still, let k = net.runs.lastIndex(where: { $0.from <= t }) {
+            let r = net.runs[k], f = (t - r.from) / max(r.to - r.from, 0.05)
+            if f < 1 { run = min(1, (1 - f) * 4) * hold; net.runner.move(r.curve.at(E.smooth(f)).point) }
+        }
+        net.runner.fade(run)
+    }
+}
+
+// MARK: - Constellation
+
+/// Each line traced across a slowly turning sky, a star for every word.
+final class ConstellationLyricScene: LyricScene {
+    private let body: ConstellationPicture
+    override init(track: LyricsTrack, context: LyricSceneContext) {
+        body = ConstellationPicture(track: track, context: context, lead: 0.5)
+        super.init(track: track, context: context)
+        root.addSublayer(body.root)
+    }
+    override func render(at t: Double) { body.render(at: t) }
+}
+
+private final class ConstellationPicture: PictureScene {
+    private final class Star {
+        let core: Tinted, halo: CALayer, glint: CAShapeLayer, label: Tinted, home: CGPoint, away: CGPoint
+        init(core: Tinted, halo: CALayer, glint: CAShapeLayer, label: Tinted, home: CGPoint, away: CGPoint) {
+            self.core = core; self.halo = halo; self.glint = glint; self.label = label; self.home = home; self.away = away
+        }
+    }
+
+    private final class Figure: PictureLine {
+        let names = CALayer()
+        var stars: [Star] = []
+        var links: [(ink: Tinted, word: Int, from: Double, to: Double)] = []
+        var small: [(line: CAShapeLayer, star: CALayer, at: Double)] = []
+        var recede = CGPoint.zero, turn: CGFloat = 0
+        /// How much of the middle it needs to itself: 0 a single string of stars … 1 the whole height.
+        var tall = 0.0
+    }
+
+    private let sky = CALayer()
+    private var tiles: [(layer: CALayer, depth: CGFloat)] = []
+    private var twinkles: [(layers: [CALayer], base: Double, phase: Double, pace: Double)] = []
+    private var window: LineWindow<Figure>!
+    private let hot: CGImage?, pale: CGImage?
+    private static let turn = 0.9
+
+    /// Outlines of real-looking figures, left to right, in a unit box: handles and bowls, hooks,
+    /// crowns and rivers. Stars are strung along them.
+    private static let figures: [[(CGFloat, CGFloat)]] = [
+        [(0, 0.30), (0.20, 0.48), (0.38, 0.30), (0.54, 0.12), (0.63, -0.42), (0.92, -0.46), (1, 0.10)],
+        [(0, 0.34), (0.24, -0.36), (0.50, 0.14), (0.74, -0.46), (1, 0.42)],
+        [(0, 0.50), (0.14, 0.24), (0.34, 0.04), (0.55, -0.26), (0.74, -0.50), (0.92, -0.36), (1, 0.02)],
+        [(0, 0.44), (0.17, -0.08), (0.36, -0.40), (0.60, -0.46), (0.82, -0.18), (1, 0.40)],
+        [(0, -0.44), (0.28, -0.16), (0.48, 0.04), (0.70, 0.14), (1, 0.50)],
+        [(0, 0.04), (0.20, 0.44), (0.42, 0.24), (0.60, -0.28), (0.80, -0.46), (1, -0.10)],
+        [(0, -0.28), (0.30, -0.44), (0.52, -0.10), (0.62, 0.34), (0.82, 0.50), (1, 0.20)],
+    ]
+
+    override init(track: LyricsTrack, context: LyricSceneContext, lead: Double) {
+        hot = Self.glow(context.colors.highlight)
+        pale = Self.glow(context.colors.text)
+        super.init(track: track, context: context, lead: lead)
+        root.addSublayer(sky)
+        stars()
+        let middle = CALayer()
+        middle.position = CGPoint(x: context.safe.midX, y: context.safe.midY)
+        root.addSublayer(middle)
+        window = LineWindow(host: middle, count: track.lines.count) { [unowned self] in self.make($0) }
+    }
+
+    /// Three depths of quiet stars, each a tile that repeats sideways.
+    private func stars() {
+        var seed = LyricsSeed(context.seed, 7)
+        let w = context.size.width, h = context.size.height, wide = max(Double(w / h), 1)
+        let dim = Self.glow(context.colors.secondary.mixed(context.colors.text, 0.5))
+        for (count, size, light, depth) in [(80.0, 0.0038, 0.7, 0.35), (40, 0.0056, 0.85, 0.6), (14, 0.0086, 1.0, 1)] {
+            let tile = CALayer()
+            for _ in 0..<min(Int(count * wide / 1.6), 130) {
+                let at = CGPoint(x: CGFloat(seed.next()) * w, y: CGFloat(seed.next()) * h), r = max(CGFloat(size * seed.range(0.7, 1.35)) * u, 0.7)
+                let o = light * seed.range(0.5, 1), both = [CGFloat(0), w].map { dx -> CALayer in
+                    let l = sprite(dim, radius: r)
+                    l.position = CGPoint(x: at.x + dx, y: at.y)
+                    l.fade(o)
+                    tile.addSublayer(l)
+                    return l
+                }
+                if seed.next() < 0.16 { twinkles.append((both, o, seed.range(0, 6.28), seed.range(0.6, 1.8))) }
+            }
+            sky.addSublayer(tile)
+            tiles.append((tile, CGFloat(depth)))
+        }
+    }
+
+    private struct Chart {
+        var stars: [CGPoint] = [], labels: [CGRect] = [], cost = Double.infinity, clashes = 0
+    }
+
+    private static func hits(_ r: CGRect, _ a: CGPoint, _ b: CGPoint) -> Bool {
+        // Liang–Barsky.
+        var t0: CGFloat = 0, t1: CGFloat = 1
+        let dx = b.x - a.x, dy = b.y - a.y
+        for (p, q) in [(-dx, a.x - r.minX), (dx, r.maxX - a.x), (-dy, a.y - r.minY), (dy, r.maxY - a.y)] {
+            if p == 0 { if q < 0 { return false } } else {
+                let k = q / p
+                if p < 0 { if k > t1 { return false }; t0 = max(t0, k) } else { if k < t0 { return false }; t1 = min(t1, k) }
+            }
+        }
+        return t0 <= t1
+    }
+
+    /// One try at the figure: stars strung left to right with room for their words, then every
+    /// word set where it's clear of the lines and of the others.
+    private func chart(_ os: [LyricsText.Outline], rows: [Range<Int>], area: CGRect, gap: CGFloat, _ seed: inout LyricsSeed, rtl: Bool) -> Chart {
+        var c = Chart()
+        let high = area.height, n = CGFloat(rows.count)
+        for (r, range) in rows.enumerated() {
+            let ws = range.map { os[$0].width }
+            var xs: [CGFloat] = [0]
+            for k in 1..<max(ws.count, 1) { xs.append(xs[k - 1] + ((ws[k - 1] + ws[k]) * 0.40 + gap) * CGFloat(seed.range(0.86, 1.22))) }
+            let room = area.width - (ws.first! + ws.last!) / 2
+            let span = min(max(xs.last!, ws.count > 1 ? min(0.16 * u * CGFloat(ws.count), room) : 0), room)
+            let k = xs.last! > 0 ? span / xs.last! : 0
+            let figure = Self.figures[Int(seed.next() * Double(Self.figures.count))], flip: CGFloat = seed.next() < 0.35 ? -1 : 1
+            let tall = min(high / n * (n > 1 ? 0.50 : 0.62), 0.16 * u + span * 0.36)
+            let mid = area.midY + high * ((n - 1) / 2 - CGFloat(r)) / n
+            let shift = (ws.last! - ws.first!) / 4 * 0
+            for x in xs {
+                let f = span > 0 ? x * k / span : 0.5
+                let j = max(figure.firstIndex { $0.0 >= f } ?? figure.count - 1, 1), a = figure[j - 1], b = figure[j]
+                let y = a.1 + (b.1 - a.1) * (f - a.0) / max(b.0 - a.0, 0.001)
+                c.stars.append(CGPoint(x: (area.midX - span / 2 + x * k + shift) * (rtl ? -1 : 1),
+                                       y: mid + (span > 0 ? flip * y * tall : 0) + CGFloat(seed.range(-0.016, 0.016)) * u))
+            }
+        }
+        var cost = 0.0
+        let off = 0.032 * u, pad = 0.008 * u
+        for (i, s) in c.stars.enumerated() {
+            let o = os[i], cap = o.height * 0.80
+            // Away from the lines that meet here.
+            var out = CGPoint.zero
+            for j in [i - 1, i + 1] where c.stars.indices.contains(j) {
+                let d = CGPoint(x: s.x - c.stars[j].x, y: s.y - c.stars[j].y), l = max(hypot(d.x, d.y), 1)
+                out.x += d.x / l; out.y += d.y / l
+            }
+            var best = CGRect.zero, least = Double.infinity
+            for (dx, dy, own) in [(0.0, 1.0, 0.0), (0, -1, 0.02), (1, 0.75, 0.10), (-1, 0.75, 0.12), (1, -0.75, 0.12), (-1, -0.75, 0.14), (1, 0, 0.25), (-1, 0, 0.35)] as [(CGFloat, CGFloat, Double)] {
+                let centre = CGPoint(x: s.x + dx * (off + o.width / 2) * (dy == 0 ? 1 : 0.72), y: s.y + dy * (off + cap / 2))
+                let box = CGRect(x: centre.x - o.width / 2, y: centre.y - cap / 2, width: o.width, height: cap), loose = box.insetBy(dx: -pad * 1.6, dy: -pad)
+                var p = own - 0.22 * Double(out.x * dx * 0.5 + out.y * dy)
+                for j in 1..<max(c.stars.count, 1) where Self.hits(loose, c.stars[j - 1], c.stars[j]) { p += 4 }
+                for (j, q) in c.stars.enumerated() where j != i && loose.insetBy(dx: -pad, dy: -pad).contains(q) { p += 4 }
+                for l in c.labels where l.insetBy(dx: -pad * 1.6, dy: -pad).intersects(loose) { p += 8 }
+                if !area.insetBy(dx: -1, dy: -1).contains(box) { p += 6 }
+                if p < least { least = p; best = box }
+            }
+            cost += least
+            if least > 3 { c.clashes += 1 }
+            c.labels.append(best)
+        }
+        c.cost = cost
+        return c
+    }
+
+    private func make(_ i: Int) -> Figure {
+        let words = track.lines[i].words, n = words.count, safe = context.safe
+        let area = CGRect(x: -min(safe.width, 2.5 * u) / 2, y: -min(safe.height * 0.96, 1.5 * u) / 2, width: min(safe.width, 2.5 * u), height: min(safe.height * 0.96, 1.5 * u))
+        let rtl = Self.isRTL(track.lines[i].text)
+        var size = 0.070 * u * context.typeScale, best = Chart(), os: [LyricsText.Outline] = [], seed = LyricsSeed(context.seed, 8000 + i)
+        for pass in 0..<6 {
+            os = words.map { type($0.text, size: size, width: area.width * 0.96) }
+            let ws = os.map(\.width), gap = 0.045 * u
+            let long = zip(ws, ws.dropFirst()).reduce(0) { $0 + ($1.0 + $1.1) * 0.40 + gap } + (ws.first! + ws.last!) / 2
+            let rows = min(max(Int((long / (area.width * 1.02)).rounded(.up)), 1), n)
+            let deal = Self.rows(ws.map { $0 * 0.8 }, space: gap, rows: rows)
+            best = Chart()
+            for _ in 0..<(n == 1 ? 1 : 24) {
+                let c = chart(os, rows: deal, area: area, gap: gap, &seed, rtl: rtl)
+                if c.cost < best.cost { best = c }
+                if best.clashes == 0 { break }
+            }
+            if best.clashes == 0 || pass == 5 { break }
+            size *= 0.88
+        }
+
+        let f = Figure()
+        let lines = CALayer(), dots = CALayer()
+        for l in [lines, dots, f.names] { f.layer.addSublayer(l) }
+        let thread = colors.secondary.mixed(colors.text, 0.15), clear0 = 0.016 * u
+        func link(_ a: CGPoint, _ b: CGPoint, _ width: CGFloat, _ ca: CGFloat, _ cb: CGFloat) -> CAShapeLayer {
+            let d = max(hypot(b.x - a.x, b.y - a.y), 1), k = CGPoint(x: (b.x - a.x) / d, y: (b.y - a.y) / d)
+            let p = CGMutablePath(), from = min(ca, d * 0.3), to = min(cb, d * 0.3)
+            p.move(to: CGPoint(x: a.x + k.x * from, y: a.y + k.y * from))
+            p.addLine(to: CGPoint(x: b.x - k.x * to, y: b.y - k.y * to))
+            return stroke(p, width, thread)
+        }
+        for k in words.indices {
+            let s = best.stars[k], at = words[k].start
+            if k > 0 {
+                let l = link(best.stars[k - 1], s, 0.0026 * u, clear0, clear0)
+                lines.addSublayer(l)
+                f.links.append((Tinted(l, cold: thread, hot: colors.highlight, stroke: true), k, max(words[k - 1].start, at - 0.45), max(at, words[k - 1].start + 0.04)))
+            }
+            let r = CGFloat(seed.range(0.0060, 0.0108)) * u
+            let core = shape(CGPath(ellipseIn: CGRect(x: -r, y: -r, width: 2 * r, height: 2 * r), transform: nil), colors.text)
+            let halo = sprite(hot, radius: 0.095 * u), glint = shape(Self.glint(0.044 * u), colors.highlight)
+            for l in [halo, glint, core] { l.position = s; dots.addSublayer(l) }
+            let o = os[k], box = best.labels[k], label = LyricsText.layer(o, color: colors.text, scale: context.scale)
+            f.names.addSublayer(label)
+            let home = CGPoint(x: box.midX, y: box.minY + o.height * (0.18 + 0.5) - o.descent)
+            let d = CGPoint(x: box.midX - s.x, y: box.midY - s.y), l = max(hypot(d.x, d.y), 1)
+            f.stars.append(Star(core: Tinted(core, cold: colors.text, hot: colors.highlight), halo: halo, glint: glint,
+                                label: Tinted(label, cold: colors.text, hot: colors.highlight), home: home, away: CGPoint(x: -d.x / l, y: -d.y / l)))
+        }
+        // The small stars that make it a figure: limbs off some of the words' stars, clear of everything.
+        var placed = best.stars
+        let want = n == 1 ? 4 : min(2 + n / 3, 5)
+        func clear(_ a: CGPoint, _ b: CGPoint) -> Bool {
+            !best.labels.contains { Self.hits($0.insetBy(dx: -0.014 * u, dy: -0.014 * u), a, b) }
+                && !zip(best.stars, best.stars.dropFirst()).contains { Self.near(a, b, $0.0, $0.1) }
+        }
+        func minor(_ a: CGPoint, _ b: CGPoint, _ at: Double, dot: Bool, _ gap: CGFloat) {
+            let l = link(a, b, 0.0017 * u, gap, 0.010 * u), d = sprite(pale, radius: 0.013 * u)
+            d.position = b
+            lines.addSublayer(l)
+            if dot { dots.addSublayer(d) }
+            f.small.append((l, d, at))
+        }
+        // A bowl, like the Dipper's: two small stars closing a box on one of the links.
+        for _ in 0..<(n > 1 ? 14 : 0) where f.small.isEmpty {
+            let k = min(Int(seed.next() * Double(n - 1)), n - 2), a = best.stars[k], b = best.stars[k + 1]
+            let d = CGPoint(x: b.x - a.x, y: b.y - a.y), long = max(hypot(d.x, d.y), 1)
+            guard long < 0.34 * u else { continue }
+            let side: CGFloat = seed.next() < 0.5 ? 1 : -1, deep = long * CGFloat(seed.range(0.50, 0.80)), v = CGPoint(x: -d.y / long * side * deep, y: d.x / long * side * deep)
+            let p = CGPoint(x: b.x + v.x - d.x * 0.10, y: b.y + v.y - d.y * 0.10), q = CGPoint(x: a.x + v.x * 0.86 + d.x * 0.16, y: a.y + v.y * 0.86 + d.y * 0.16)
+            guard area.contains(p), area.contains(q), clear(b, p), clear(p, q), clear(a, q) else { continue }
+            let at = words[k + 1].start
+            minor(b, p, at + 0.20, dot: true, clear0); minor(p, q, at + 0.45, dot: true, 0.010 * u); minor(q, a, at + 0.70, dot: false, 0.010 * u)
+            placed += [p, q]
+        }
+        for q in 0..<(want * 5) where f.small.count < want {
+            let k = n == 1 ? 0 : Int(seed.next() * Double(n)), from = n == 1 && q > 1 && !f.small.isEmpty && seed.next() < 0.5 ? placed.last! : best.stars[k]
+            let a = seed.range(0, 2 * .pi), long = CGFloat(seed.range(0.085, n == 1 ? 0.21 : 0.16)) * u
+            let to = CGPoint(x: from.x + cos(a) * long, y: from.y + sin(a) * long)
+            guard area.contains(to), !placed.contains(where: { $0 != from && hypot($0.x - to.x, $0.y - to.y) < 0.07 * u }),
+                  clear(from, to) else { continue }
+            placed.append(to)
+            minor(from, to, words[k].start + 0.25 + 0.12 * Double(f.small.count), dot: true, clear0)
+        }
+        let up: CGFloat = i % 2 == 0 ? 1 : -1, ys = best.stars.map(\.y)
+        f.tall = E.clamp(Double((ys.max()! - ys.min()!) / u) * 2.2 - 0.6)
+        // Up or down out of the next one's way, and off to the left as the sky goes.
+        f.recede = CGPoint(x: -CGFloat(seed.range(0.24, 0.44)) * u, y: up * (min(context.size.height, 1.5 * u) * 0.5 - 0.12 * u))
+        f.turn = up * CGFloat(seed.range(0.10, 0.18))
+        return f
+    }
+
+    /// Too close in direction to a line from the same star, or across it.
+    private static func near(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint, _ d: CGPoint) -> Bool {
+        if a == c || a == d {
+            let o = a == c ? d : c, v = CGPoint(x: b.x - a.x, y: b.y - a.y), w = CGPoint(x: o.x - a.x, y: o.y - a.y)
+            return (v.x * w.x + v.y * w.y) / max(hypot(v.x, v.y) * hypot(w.x, w.y), 1) > 0.80
+        }
+        func side(_ p: CGPoint, _ q: CGPoint, _ r: CGPoint) -> CGFloat { (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x) }
+        return side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0
+    }
+
+    override func render(at t: Double) {
+        guard !enter.isEmpty else { return }
+        let c = onStage(t), w = context.size.width
+        let turned = c.map { CGFloat(Double($0) + E.smooth((t - enter[$0]) / 1.4)) } ?? 0
+        for s in tiles {
+            let x = still ? 0 : (CGFloat(max(t, 0)) * 0.005 * u + turned * 0.17 * u) * s.depth
+            s.layer.move(CGPoint(x: -x.truncatingRemainder(dividingBy: w), y: 0))
+        }
+        if !still { for s in twinkles { let o = s.base * (0.6 + 0.4 * sin(t * s.pace + s.phase)); for l in s.layers { l.fade(o) } } }
+        guard let c else { window.keep(0, 0); window.live[0]?.layer.fade(0); return }
+        window.keep(c - 3, c + 1)
+        for (i, f) in window.live {
+            guard i <= c else { f.layer.fade(0); continue }
+            let a = age(i, t, over: still ? 0.4 : Self.turn)
+            let room = window.live[c]?.tall ?? 0
+            let o = still ? between([1, 0], a) : between([1, 0.30 - 0.2 * room, 0.12, 0], a)
+            f.layer.fade(o)
+            guard o > 0 else { continue }
+            f.names.fade(1 - a * 1.6)
+            if !still {
+                let k = CGFloat(a), far = CGFloat(pow(0.50, a))
+                f.layer.move(CGPoint(x: f.recede.x * k * (1 + 0.35 * k), y: f.recede.y * k * (1 + 0.2 * k)))
+                f.layer.size(far, turn: f.turn * k)
+            }
+            pose(f, i, t)
+        }
+    }
+
+    private func pose(_ f: Figure, _ i: Int, _ t: Double) {
+        for l in f.links {
+            if still { l.ink.layer.draw(to: 1); l.ink.layer.fade(E.ramp(t, from: l.to, 0.25)) } else { l.ink.layer.draw(to: E.smooth((t - l.from) / (l.to - l.from))) }
+            l.ink.heat(max(heat(t, i, l.word), t < l.to && t > l.from ? 1 : 0) * 0.9)
+        }
+        for s in f.small {
+            if still { s.line.draw(to: 1); s.line.fade(0.7 * E.ramp(t, from: s.at, 0.3)) } else { s.line.draw(to: E.smooth((t - s.at) / 0.4)); s.line.opacity = 0.7 }
+            s.star.fade(E.ramp(t, from: s.at + 0.2, 0.3))
+        }
+        let waiting = E.ramp(t, from: enter[i], 0.35)
+        for (k, s) in f.stars.enumerated() {
+            let at = word(i, k).start, h = heat(t, i, k), since = t - at, lit = E.ramp(t, from: at, 0.10)
+            let flare = since > 0 && !still ? exp(-since * 4) : 0
+            s.core.heat(h); s.label.heat(h)
+            // A star yet to be sung is there, faintly.
+            s.core.layer.fade(lit > 0 ? max(lit, 0.28) : 0.28 * waiting)
+            s.core.layer.size(CGFloat(0.55 + 0.45 * lit + 0.35 * h + 0.5 * flare))
+            s.halo.fade(lit * (0.12 + 0.62 * h + 0.26 * flare))
+            s.halo.size(CGFloat(0.55 + 0.45 * h + 0.25 * flare))
+            s.glint.fade(lit * (0.85 * h + 0.15 * flare))
+            s.glint.size(CGFloat(still ? 1 : 0.5 + 0.5 * E.spring(since, response: 0.4, damping: 0.6)), turn: 0)
+            s.label.layer.fade(lit)
+            let near = still ? 0 : 0.018 * u * CGFloat(1 - E.outCubic(since / 0.3))
+            s.label.layer.move(CGPoint(x: s.home.x + s.away.x * near, y: s.home.y + s.away.y * near))
+        }
+    }
+}
