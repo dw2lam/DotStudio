@@ -60,7 +60,8 @@ the app. Native, local, free.
 - **Updates itself.** New versions arrive from GitHub Releases and install when you quit.
 - **Private.** Your library stays on your Mac. Weather is fetched for your approximate location,
   rounded to about 10 km. When a player doesn't hand over a cover, DotStudio looks it up in
-  Spotify's or Apple's public catalog — only the song's ID, or its artist and album, is sent.
+  Spotify's or Apple's public catalog — only the song's ID, or its artist and album, is sent. With lyrics
+  on, each song's title, artist, album and length go to LRCLIB to find its words.
 
 ## Gallery
 
@@ -180,7 +181,15 @@ song stays for 5 minutes (or 1, or 15).
 
 - **Show music**: **Off**, **Compact** (the default; any corner, the middle of the top or bottom
   edge, or the centre, in a size you pick), or **Full Screen** in an **Album**, **Stage** or **Cover** layout, over the album's living art or over
-  your screensaver, softly blurred.
+  your screensaver, softly blurred, or as **Lyrics**.
+- **Lyrics** (Full Screen): the words, lit as they're sung, in 11 styles: moving type (Drift, Lens,
+  Stack), pictures the words draw (Terminal, Branch, Web, Constellation) and phone screens (Messages,
+  Payments, Walk, Notifications). Pick what's behind them, the size and, where the style uses them,
+  the font, the colours (the album cover's, or your own) and word icons. Words early or late? Nudge
+  that song's timing in **Settings › Music** while it plays. A song without lyrics shows as Album.
+- **Lyrics outside the screensaver** (**Settings › Music › Lyrics**): on the lock screen, or floating
+  over your desktop while you work (clicks pass through), on the displays you pick. A checklist there
+  says why a song's words aren't showing.
 - **Where to change it**: the **Music** key on the Screensaver card, or **Settings › Music**,
   which also has **Also on the live wallpaper**, how long a paused song stays, and the
   **Source**: **Automatic**, **Spotify** or **Apple Music**.
@@ -201,7 +210,9 @@ resets DotStudio's Automation answers for every app).
 
 **What leaves your Mac.** Song details come from the players on this Mac and stay there. When a
 player doesn't hand over the cover, DotStudio looks it up in Spotify's or Apple's public catalog;
-only the song's ID, or its artist and album, is sent.
+only the song's ID, or its artist and album, is sent. While lyrics are on, DotStudio looks
+each song's words up in [LRCLIB](https://lrclib.net), a free community library; only the song's title,
+artist, album and length are sent.
 
 **Keep it running.** The screensaver only knows what's playing while DotStudio runs. With **Keep
 running in the menu bar** (on by default), closing the window leaves it in the menu bar; turn on

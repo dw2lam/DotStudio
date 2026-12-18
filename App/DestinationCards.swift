@@ -1078,7 +1078,8 @@ enum MusicDisplayMenu {
                     MenuEntry.button(l.label, checked: l == spec.layout) { model.updateMusic { $0.fullLayout = l } }
                 }
             }
-            // Cover's artwork is the whole screen: nothing is behind it (as in Settings).
+            if spec.layout == .lyrics { lyrics(model) }
+            // Cover's artwork is the whole screen: nothing is behind it (as in Settings); Lyrics has its own.
             if spec.layout.usesBackdrop {
                 MenuEntry.section("Behind the Music") {
                     MusicSpec.Backdrop.allCases.map { b in
@@ -1100,6 +1101,29 @@ enum MusicDisplayMenu {
             }
         case .off:
             [MenuEntry]()
+        }
+    }
+
+    /// While Lyrics is the layout: its styles by family in a submenu, and what's behind the words.
+    @MenuBuilder
+    static func lyrics(_ model: AppModel) -> [MenuEntry] {
+        let spec = model.library.musicSettings.lyricsSettings
+        MenuEntry.submenu("Lyrics Style") {
+            LyricsStyle.Family.allCases.map { family in
+                MenuEntry.section(family.rawValue) {
+                    LyricsStyle.allCases.filter { $0.family == family }.map { style in
+                        MenuEntry.button(style.label, checked: style == spec.stylePreference) { model.updateLyrics { $0.style = style } }
+                    }
+                }
+            }
+        }
+        // (an Album Art style is its own background)
+        if !spec.stylePreference.usesArtwork {
+            MenuEntry.section("Behind the Lyrics") {
+                LyricsSpec.Backdrop.allCases.map { b in
+                    MenuEntry.button(b.label, checked: b == spec.backdropPreference) { model.updateLyrics { $0.backdrop = b } }
+                }
+            }
         }
     }
 }
@@ -1132,6 +1156,7 @@ enum WallpaperMusicMenu {
                         MenuEntry.button(l.label, checked: l == spec.layout) { model.updateMusic { $0.fullLayout = l } }
                     }
                 }
+                if spec.layout == .lyrics { MusicDisplayMenu.lyrics(model) }
             case .corner:
                 MenuEntry.section("Position") {
                     MusicSpec.Corner.allCases.map { c in
@@ -1154,6 +1179,15 @@ extension AppModel {
         guard m != library.music else { return }
         library.music = m
         save()
+    }
+
+    /// One change to the Lyrics layout's settings, saved.
+    func updateLyrics(_ change: (inout LyricsSpec) -> Void) {
+        updateMusic { m in
+            var l = m.lyricsSettings
+            change(&l)
+            m.lyrics = l
+        }
     }
 
     /// One change to the music settings (a Full Screen layout, a corner…), saved.

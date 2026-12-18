@@ -22,19 +22,19 @@ enum MusicSelfTest {
 
     private static var passed = 0
     private static var failed: [String] = []
-    private static var out: URL!
+    static var out: URL!
     private static var stepIndex = 0
-    private static var prefix = ""
-    private static var feed: MusicFeed!
-    private static var storeDir: URL!
+    static var prefix = ""
+    static var feed: MusicFeed!
+    static var storeDir: URL!
 
-    private static func say(_ s: String) { FileHandle.standardOutput.write(Data((s + "\n").utf8)) }
+    static func say(_ s: String) { FileHandle.standardOutput.write(Data((s + "\n").utf8)) }
 
-    private static func check(_ ok: Bool, _ what: String) {
+    static func check(_ ok: Bool, _ what: String) {
         if ok { passed += 1; say("  PASS  \(what)") } else { failed.append(what); say("  FAIL  \(what)") }
     }
 
-    private static func pump(_ seconds: TimeInterval) {
+    static func pump(_ seconds: TimeInterval) {
         let end = Date().addingTimeInterval(seconds)
         while Date() < end { RunLoop.main.run(mode: .default, before: min(end, Date().addingTimeInterval(0.02))) }
     }
@@ -50,7 +50,7 @@ enum MusicSelfTest {
     }
 
     @discardableResult
-    private static func wait(_ timeout: TimeInterval, _ cond: () -> Bool) -> Bool {
+    static func wait(_ timeout: TimeInterval, _ cond: () -> Bool) -> Bool {
         let end = Date().addingTimeInterval(timeout)
         while Date() < end {
             if cond() { return true }
@@ -65,13 +65,13 @@ enum MusicSelfTest {
         DistributedNotificationCenter.default().postNotificationName(
             Notification.Name(prefix + name), object: nil, userInfo: info, deliverImmediately: false)
     }
-    private static func spotify(_ info: [String: Any]?) { post("com.spotify.client.PlaybackStateChanged", info) }
-    private static func music(_ info: [String: Any]?) { post("com.apple.Music.playerInfo", info) }
+    static func spotify(_ info: [String: Any]?) { post("com.spotify.client.PlaybackStateChanged", info) }
+    static func music(_ info: [String: Any]?) { post("com.apple.Music.playerInfo", info) }
 
     /// Re-reads music.json through the contract reader.
-    private static var current: MusicState? { feed.poll(); return feed.state }
+    static var current: MusicState? { feed.poll(); return feed.state }
 
-    private static func near(_ a: Double?, _ b: Double, _ tol: Double) -> Bool { a.map { abs($0 - b) <= tol } ?? false }
+    static func near(_ a: Double?, _ b: Double, _ tol: Double) -> Bool { a.map { abs($0 - b) <= tol } ?? false }
 
     /// Saves music.json + the cover + a palette swatch sheet for review.
     private static func snapshot(_ name: String) {
@@ -184,6 +184,9 @@ enum MusicSelfTest {
         opts.notificationPrefix = prefix
         opts.logging = true
         opts.logToStderr = ProcessInfo.processInfo.environment["DOTSTUDIO_MUSIC_MONITOR_LOG"] == "1"
+        // Lyrics (LyricsSelfTest.swift): no network at all. MUSIC_SELFTEST_ONLY=lyrics runs just these.
+        runLyrics(store: store)
+        if ProcessInfo.processInfo.environment["MUSIC_SELFTEST_ONLY"] == "lyrics" { return finish() }
         let m = MusicMonitor(options: opts)
 
         say("\n[0] Payload parsing (unit)")
@@ -1060,6 +1063,10 @@ enum MusicSelfTest {
         check(logText.contains("[music") && logText.contains("track →") && logText.contains("active source →"),
               "transitions logged to the debug log (\(logText.split(separator: "\n").count) lines)")
         try? FileManager.default.copyItem(at: storeDir.appendingPathComponent("debug.log"), to: out.appendingPathComponent("debug.log"))
+        return finish()
+    }
+
+    private static func finish() -> Int32 {
         say("\n\(passed) passed, \(failed.count) failed")
         for f in failed { say("  FAILED: \(f)") }
         return failed.isEmpty ? 0 : 1
@@ -1069,7 +1076,7 @@ enum MusicSelfTest {
         awaitValue { await r.resolve(req) }
     }
 
-    private static func awaitValue<T>(_ body: @escaping @MainActor () async -> T) -> T? {
+    static func awaitValue<T>(_ body: @escaping @MainActor () async -> T) -> T? {
         var result: T?
         var done = false
         Task { @MainActor in result = await body(); done = true }

@@ -9,6 +9,9 @@
 //      Wallpaper: <style> | Off  (+ status)   ✓ Same as Screensaver, Set as Wallpaper ▸, Pause, Stop
 //                                             | Set “X” as Wallpaper, Same as Screensaver, Set as Wallpaper ▸
 //      ───
+//      Lyrics ▸ pinned styles, All Styles ▸, Show Lyrics While Unlocked, Lyrics on the Lock Screen,
+//               Keep Screen Awake, Text Size ▸, Displays ▸ (several displays)
+//      ───
 //      Open DotStudio · Settings… · Check for Updates…
 //      ───
 //      Quit DotStudio
@@ -30,6 +33,8 @@ struct DotStudioMenu: View {
         ScreensaverMenu()
         Divider()
         WallpaperMenu()
+        Divider()
+        LyricsMenu()
         Divider()
         Button("Open DotStudio") { AppPresence.shared.showMainWindow() }
         Button("Settings…") { AppPresence.shared.showSettings() }
@@ -88,6 +93,69 @@ struct ScreensaverMenu: View {
             Text(model.setupStatus == .notInstalled ? "Screensaver: Not installed" : "Screensaver: Not selected")
             Button("Set Up Screensaver\u{2026}") { AppPresence.shared.showMainWindow() }
         }
+    }
+}
+
+/// Lyrics outside the screensaver (LyricsWindows): the style (shared with Full Screen music's
+/// Lyrics layout), where they show, and how big.
+struct LyricsMenu: View {
+    @EnvironmentObject var model: AppModel
+    @ObservedObject private var roster = DisplayRoster.shared
+
+    private var lyrics: LyricsSpec { model.library.musicSettings.lyricsSettings }
+
+    private func edit(_ change: (inout LyricsSpec) -> Void) {
+        var m = model.library.musicSettings
+        var l = m.lyricsSettings
+        change(&l)
+        m.lyrics = l
+        model.library.music = m
+    }
+
+    var body: some View {
+        let _ = Perf.body("LyricsMenu")
+        let l = lyrics
+        Menu("Lyrics") {
+            ForEach(l.pinnedStyles) { style($0) }
+            Menu("All Styles") {
+                ForEach(LyricsStyle.Family.allCases, id: \.self) { f in
+                    Section(f.rawValue) {
+                        ForEach(LyricsStyle.allCases.filter { $0.family == f }) { style($0) }
+                    }
+                }
+            }
+            Divider()
+            Toggle("Show Lyrics While Unlocked", isOn: Binding(get: { l.showsWhileUnlocked },
+                                                               set: { on in edit { $0.whileUnlocked = on } }))
+            Toggle("Lyrics on the Lock Screen", isOn: Binding(get: { l.showsOnLockScreen && LyricsWindows.lockScreenSupported },
+                                                              set: { on in edit { $0.onLockScreen = on } }))
+                .disabled(!LyricsWindows.lockScreenSupported)
+            Toggle("Keep Screen Awake", isOn: Binding(get: { l.keepsAwake }, set: { on in edit { $0.keepAwake = on } }))
+                .disabled(!l.usesWindows)
+            Divider()
+            Menu("Text Size") {
+                Button("Smaller") { edit { LyricsMenuEdits.resize(&$0, by: -LyricsMenuEdits.step) } }
+                    .disabled(l.scale <= LyricsSpec.sizes.lowerBound)
+                Button("Larger") { edit { LyricsMenuEdits.resize(&$0, by: LyricsMenuEdits.step) } }
+                    .disabled(l.scale >= LyricsSpec.sizes.upperBound)
+                Divider()
+                Button("Reset") { edit { $0.size = nil } }
+                    .disabled(l.scale == 1)
+            }
+            if roster.isMulti {
+                Menu("Displays") {
+                    ForEach(roster.displays) { d in
+                        Toggle(menuName(d.name), isOn: Binding(get: { l.shows(onDisplay: d.key) },
+                                                               set: { on in edit { LyricsMenuEdits.show(&$0, on, display: d.key) } }))
+                    }
+                }
+                .disabled(!l.usesWindows)
+            }
+        }
+    }
+
+    private func style(_ s: LyricsStyle) -> some View {
+        Toggle(s.label, isOn: Binding(get: { lyrics.stylePreference == s }, set: { _ in edit { $0.style = s } }))
     }
 }
 

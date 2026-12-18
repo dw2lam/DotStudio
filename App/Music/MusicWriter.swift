@@ -1,7 +1,8 @@
 //  MusicWriter.swift — publishes the monitor's state to every renderer:
 //    <baseDir>/music.json        MusicState, written atomically (temp file + rename)
 //    <baseDir>/music/art-<k>.jpg the current cover, copied in BEFORE the JSON names it
-//  Old covers are pruned after each write; the previous one is kept briefly so a reader
+//    <baseDir>/music/lyrics-<k>.json the song's timed lyrics, likewise
+//  Old covers and lyrics are pruned after each write; the previous one is kept briefly so a reader
 //  that decoded the old JSON a moment ago can still open its file.
 //  All file work happens on one serial utility queue — never on the main thread.
 
@@ -17,6 +18,8 @@ final class MusicStateWriter: @unchecked Sendable {   // all file work on its se
     // Queue-confined.
     private var currentArt: String?
     private var previousArt: String?
+    private var currentLyrics: String?
+    private var previousLyrics: String?
 
     private let statsLock = NSLock()
     private var _writes = 0
@@ -30,15 +33,16 @@ final class MusicStateWriter: @unchecked Sendable {   // all file work on its se
         self.log = log
     }
 
-    /// Publishes `state`; `artSource` is the cached cover named by `state.artwork`.
-    func write(_ state: MusicState, artSource: URL?) {
-        queue.async { self.writeOnQueue(state, artSource: artSource) }
+    /// Publishes `state`; `artSource` is the cached cover named by `state.artwork`, `lyrics` the
+    /// contents of the file named by `state.lyrics`.
+    func write(_ state: MusicState, artSource: URL?, lyrics: Data? = nil) {
+        queue.async { self.writeOnQueue(state, artSource: artSource, lyrics: lyrics) }
     }
 
     /// Blocks until queued writes are on disk (stop(), tests).
     func flush() { queue.sync {} }
 
-    private func writeOnQueue(_ state: MusicState, artSource: URL?) {
+    private func writeOnQueue(_ state: MusicState, artSource: URL?, lyrics: Data?) {
         let fm = FileManager.default
         do {
             try fm.createDirectory(at: artDir, withIntermediateDirectories: true)
@@ -47,6 +51,17 @@ final class MusicStateWriter: @unchecked Sendable {   // all file work on its se
             return
         }
         var state = state
+        // 0. Lyrics, like the cover: the file before the JSON that names it.
+        if let name = state.lyrics {
+            let dst = artDir.appendingPathComponent(name)
+            if !fm.fileExists(atPath: dst.path), !(lyrics.map { writeAtomically($0, to: dst) } ?? false) {
+                log("writer: lyrics \(name) unavailable — writing without them")
+                state.lyrics = nil
+                state.lyricsStatus = .offline
+            }
+        }
+        if state.lyrics != currentLyrics { previousLyrics = currentLyrics; currentLyrics = state.lyrics }
+        if !state.hasTrack { previousLyrics = nil }
         // 1. Cover first, so the JSON never names a file that isn't there yet.
         if let name = state.artwork {
             let dst = artDir.appendingPathComponent(name)
@@ -72,7 +87,7 @@ final class MusicStateWriter: @unchecked Sendable {   // all file work on its se
         } catch {
             log("writer: music.json write FAILED: \(error.localizedDescription)")
         }
-        prune(keeping: [state.artwork, previousArt].compactMap { $0 })
+        prune(keeping: [state.artwork, previousArt, state.lyrics, previousLyrics].compactMap { $0 })
     }
 
     /// Copy to a temp name in the same folder, then rename(2) — readers never see a partial file.
@@ -89,12 +104,26 @@ final class MusicStateWriter: @unchecked Sendable {   // all file work on its se
         }
     }
 
-    /// Deletes covers other than `keep`, and temp files a crash left behind.
+    /// The same for contents that aren't a file yet.
+    private func writeAtomically(_ data: Data, to dst: URL) -> Bool {
+        let tmp = artDir.appendingPathComponent(".tmp-\(UUID().uuidString)")
+        do {
+            try data.write(to: tmp)
+            guard rename(tmp.path, dst.path) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+            return true
+        } catch {
+            try? FileManager.default.removeItem(at: tmp)
+            log("writer: \(dst.lastPathComponent) failed: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    /// Deletes covers and lyrics other than `keep`, and temp files a crash left behind.
     private func prune(keeping keep: [String]) {
         let fm = FileManager.default
         guard let files = try? fm.contentsOfDirectory(atPath: artDir.path) else { return }
         let keepSet = Set(keep)
-        for f in files where !keepSet.contains(f) && (f.hasPrefix("art-") || f.hasPrefix(".tmp-")) {
+        for f in files where !keepSet.contains(f) && (f.hasPrefix("art-") || f.hasPrefix("lyrics-") || f.hasPrefix(".tmp-")) {
             try? fm.removeItem(at: artDir.appendingPathComponent(f))
         }
         if previousArt.map({ !keepSet.contains($0) }) ?? false { previousArt = nil }
