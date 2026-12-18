@@ -23,8 +23,10 @@ struct LyricsSettingsSection: View {
     var body: some View {
         let music = self.music, spec = music.lyricsSettings
         Section {
-            SwitchRow("Lyrics on the lock screen", note: "The words over the lock screen while a song plays.",
-                      isOn: binding(\.showsOnLockScreen) { $0.onLockScreen = $1 })
+            if LyricsWindows.lockScreenSupported {
+                SwitchRow("Lyrics on the lock screen", note: "The words over the lock screen while a song plays.",
+                          isOn: binding(\.showsOnLockScreen) { $0.onLockScreen = $1 })
+            }
             SwitchRow("Show lyrics while unlocked", note: "Floats over your desktop and windows. Clicks pass through.",
                       isOn: binding(\.showsWhileUnlocked) { $0.whileUnlocked = $1 })
             if spec.usesWindows {
@@ -84,15 +86,15 @@ struct LyricsSettingsSection: View {
         let spec = music.lyricsSettings, style = spec.stylePreference
         LyricsStyleGallery(selection: binding(\.stylePreference) { $0.style = $1 },
                            pinned: binding(\.pinnedStyles) { $0.pinned = $1.isEmpty ? nil : $1 },
-                           spec: spec, backdrop: music.showsLyricsLayout ? spec.backdropPreference : .black,
-                           song: song(music))
+                           spec: spec, fillsScreen: music.showsLyricsLayout, song: song(music))
         Toggle("Keep \(style.label) in the menu bar", isOn: binding({ $0.pinnedStyles.contains(style) }) { spec, on in
             var pins = spec.pinnedStyles
             pins[style] = on
             spec.pinned = pins.isEmpty ? nil : pins
         })
         .formSwitchSize()
-        if music.showsLyricsLayout {
+        // (an Album Art style is its own background; the windows have none)
+        if music.showsLyricsLayout, !style.usesArtwork {
             LabeledContent("Behind the lyrics") {
                 SettingsPopUp(title: "Behind the lyrics", selection: binding(\.backdropPreference) { $0.backdrop = $1 },
                               options: LyricsSpec.Backdrop.allCases.map { ($0.label, $0) })
@@ -129,8 +131,8 @@ struct LyricsSettingsSection: View {
     /// The song that's on, once it has words (or while they're looked up); else the verse.
     private func song(_ music: MusicSpec) -> LyricsSong {
         guard now.isVisible(music) else { return .verse }
-        if let track = now.lyricsTrack, !track.lines.isEmpty { return LyricsSong(track: track, state: now.state) }
-        return now.lyricsStatus == .searching ? LyricsSong(track: nil, state: now.state) : .verse
+        if let track = now.lyricsTrack, !track.lines.isEmpty { return LyricsSong(track: track, state: now.state, artwork: now.artwork) }
+        return now.lyricsStatus == .searching ? LyricsSong(track: nil, state: now.state, artwork: now.artwork) : .verse
     }
 
     @ViewBuilder
@@ -162,12 +164,7 @@ struct LyricsSettingsSection: View {
     }
 
     private func display(_ key: String) -> Binding<Bool> {
-        binding({ $0.shows(onDisplay: key) }) { spec, on in
-            var hidden = spec.hiddenDisplays ?? []
-            hidden.removeAll { $0 == key }
-            if !on { hidden.append(key) }
-            spec.hiddenDisplays = hidden.isEmpty ? nil : hidden
-        }
+        binding({ $0.shows(onDisplay: key) }) { LyricsMenuEdits.show(&$0, $1, display: key) }
     }
 }
 
@@ -208,7 +205,8 @@ private struct LyricsStyleGallery: View {
     @Binding var selection: LyricsStyle
     @Binding var pinned: [LyricsStyle]
     let spec: LyricsSpec
-    let backdrop: LyricsSpec.Backdrop
+    /// Shown as Full Screen's Lyrics layout, over its backdrop (else as the windows over the desktop).
+    let fillsScreen: Bool
     let song: LyricsSong
     @State private var hovered: LyricsStyle?
     @ObservedObject private var stills = LyricsStills.shared
@@ -286,9 +284,9 @@ private struct LyricsStyleGallery: View {
     private var preview: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.s, style: .continuous)
         let look = LyricsLook(style: selection, colors: spec.colors(palette: song.state.palette ?? []), font: spec.fontPreference,
-                              typeScale: spec.scale, icons: spec.showsIcons)
+                              typeScale: spec.scale, icons: spec.showsIcons, overDesktop: !fillsScreen)
         return ZStack {
-            MusicMiniatureBackdrop(kind: .init(backdrop))
+            MusicMiniatureBackdrop(kind: .init(fillsScreen && !selection.usesArtwork ? spec.backdropPreference : .black))
             LyricsPreviewView(look: look, song: song, still: reduceMotion || DemoHooks.livePreviewsPaused)
         }
         .aspectRatio(16.0 / 10.0, contentMode: .fit)

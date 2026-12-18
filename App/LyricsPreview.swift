@@ -13,7 +13,7 @@ extension LyricsStyle {
     /// it; the verse starts from it.
     var tellingMoment: Double {
         switch self {
-        case .drift, .stack: return 7.4
+        case .drift, .stack, .zoom, .expand, .tiles, .roam, .slices, .orbit: return 7.4
         case .lens: return 4.7
         case .terminal, .branch, .web, .constellation: return 10.7
         case .thread, .payments, .walk, .notices: return 17.2
@@ -34,13 +34,17 @@ struct LyricsLook: Equatable {
     var font = LyricsFont.system
     var typeScale: CGFloat = 1
     var icons = true
+    /// Shown as it floats over the desktop (a cover stays a card), not as the screen itself.
+    var overDesktop = false
 
     func context(_ song: LyricsSong, size: CGSize, scale: CGFloat, reduceMotion: Bool) -> LyricSceneContext {
         let m = 0.05 * MusicGeometry.unit(size)
         return LyricSceneContext(
             size: size, safe: CGRect(origin: .zero, size: size).insetBy(dx: m, dy: m), scale: scale,
             colors: colors, font: font, typeScale: typeScale, icons: icons, reduceMotion: reduceMotion,
-            seed: LyricsSeed.of(song.id), title: song.state.title ?? "", artist: song.state.artist ?? "")
+            seed: LyricsSeed.of(song.id), title: song.state.title ?? "", artist: song.state.artist ?? "",
+            artwork: style.usesArtwork ? song.artwork : nil, palette: style.usesArtwork ? song.state.palette ?? [] : [],
+            overDesktop: overDesktop)
     }
 }
 
@@ -49,6 +53,7 @@ struct LyricsSong: Equatable {
     /// nil while the lyrics are looked up (its title holds the screen).
     var track: LyricsTrack?
     var state: MusicState
+    var artwork: CGImage?
     var isVerse = false
 
     /// As the overlay names it: the same song draws the same picture.
@@ -57,7 +62,7 @@ struct LyricsSong: Equatable {
     static let verse = LyricsSong(track: LyricsDemo.track,
                                   state: MusicState(title: LyricsDemo.title, artist: LyricsDemo.artist, position: 0,
                                                     positionAt: 0, isPlaying: true, palette: LyricsDemo.palette),
-                                  isVerse: true)
+                                  artwork: LyricsDemo.artwork, isVerse: true)
 
     /// A moment to hold in `style` with Reduce Motion on: a few lines in, the line nearly sung.
     func stillMoment(_ style: LyricsStyle) -> Double {

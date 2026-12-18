@@ -180,7 +180,7 @@ enum UIShots {
 
     /// Settings › Music with Lyrics on, and the song's lyrics in one state.
     private enum LyricsShot: String, CaseIterable {
-        case words, colours, phone, searching, windows, checks, off
+        case words, colours, phone, cover, searching, windows, checks, off
 
         func apply(_ model: AppModel) {
             MusicDemo.apply(self == .off ? .off : self == .checks ? .denied : .playing)
@@ -188,6 +188,7 @@ enum UIShots {
             case .words: (.drift, .word)
             case .colours: (.stack, .line)
             case .phone: (.thread, .missing)
+            case .cover: (.roam, .word)
             case .searching: (.web, .searching)
             case .windows: (.lens, .word)
             case .checks: (.terminal, .offline)
@@ -202,7 +203,7 @@ enum UIShots {
             model.updateLyrics { l in
                 l.style = style
                 switch self {
-                case .words, .searching, .checks, .off: break
+                case .words, .cover, .searching, .checks, .off: break
                 case .colours:
                     l.backdrop = .albumArt; l.matchCover = false; l.size = 1.2
                     l.highlight = RGBA(0.45, 0.85, 1)
@@ -218,6 +219,7 @@ enum UIShots {
                 guard var d = MusicNow.shared.demo else { return }
                 d.state.lyricsStatus = status
                 if self == .colours { d.state.lyricsOffset = 0.25 }
+                if self == .cover { d.artwork = LyricsDemo.artwork; d.state.palette = LyricsDemo.palette }
                 // The song's own words (the verse's, later in the song and called by its name).
                 let has = status == .word || status == .line
                 MusicNow.demoLyrics = has ? LyricsTrack(lines: LyricsDemo.track.lines, timing: status == .line ? .line : .word, source: "LRCLIB") : nil

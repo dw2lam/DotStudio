@@ -1117,9 +1117,12 @@ enum MusicDisplayMenu {
                 }
             }
         }
-        MenuEntry.section("Behind the Lyrics") {
-            LyricsSpec.Backdrop.allCases.map { b in
-                MenuEntry.button(b.label, checked: b == spec.backdropPreference) { model.updateLyrics { $0.backdrop = b } }
+        // (an Album Art style is its own background)
+        if !spec.stylePreference.usesArtwork {
+            MenuEntry.section("Behind the Lyrics") {
+                LyricsSpec.Backdrop.allCases.map { b in
+                    MenuEntry.button(b.label, checked: b == spec.backdropPreference) { model.updateLyrics { $0.backdrop = b } }
+                }
             }
         }
     }
