@@ -2,6 +2,7 @@
 # Draws the lyrics styles offscreen: no window, no music, no player.
 # usage: tools/lyrics-shots/run.sh <outDir> [--style drift,lens|all] [--times 2,9.5,14] [--size 1600x1000]
 #          [--scale 1] [--type 1.0] [--font system] [--no-icons] [--reduce-motion] [--line-timed]
+#          [--artwork file.png|none] [--over-desktop]
 #          [--sheet]        one contact sheet per style instead of a PNG per time
 #          [--bench]        ms per frame of render(at:) + commit over the whole demo at 60 fps
 #          [--check]        seeking: every frame must match the same frame drawn by a fresh scene
