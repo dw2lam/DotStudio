@@ -193,7 +193,7 @@ struct MusicSpec: Codable, Equatable {
     var layout: FullLayout { fullLayout ?? .album }
     var lyricsSettings: LyricsSpec { lyrics ?? LyricsSpec() }
     /// The app should look lyrics up.
-    var needsLyrics: Bool { displayMode == .fullScreen && layout == .lyrics }
+    var needsLyrics: Bool { (displayMode == .fullScreen && layout == .lyrics) || lyricsSettings.usesWindows }
 
     /// Full Screen's foreground options (the Now Playing scene's, minus the per-style knobs).
     var fullOptions: MusicSceneOptions {
@@ -208,7 +208,7 @@ struct MusicSpec: Codable, Equatable {
 
     /// True when any feature needs the app to watch players (and therefore keep running).
     /// A stored wallpaper flag under "Show music: Off" never does.
-    var needsMonitoring: Bool { displayMode != .off }
+    var needsMonitoring: Bool { displayMode != .off || lyricsSettings.usesWindows }
 
     /// Set "Show music", keeping the legacy fields an older build reads in step with it.
     mutating func setDisplay(_ d: Display) {
