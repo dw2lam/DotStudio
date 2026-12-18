@@ -42,6 +42,10 @@ struct MusicReport: Equatable {
     var duration: Double?
     /// Seconds, measured when the report was made; nil = unknown (Music notifications).
     var position: Double?
+    /// Unix epoch seconds the position was measured at, when that's known better than "now", and
+    /// how long the player took to answer (the measurement is somewhere inside that).
+    var measuredAt: Double?
+    var roundTrip: Double = 0
     /// "spotify:track:…" / "music:<16-hex persistent id>".
     var trackID: String?
     /// Apple catalog ids parsed from Music's Store URL (`i=` track, `p=` album).
@@ -135,12 +139,28 @@ protocol MusicPlayerAdapter: Sendable {
     /// Full state + track (~7 events). For launch/start and after permission is granted.
     func readSnapshot(_ app: SBApplication) -> MusicReport?
     /// Play state + position only (2 events) — the 1 Hz poll while a UI shows progress.
-    func readPosition(_ app: SBApplication) -> (state: MusicPlayState?, position: Double?)
+    func readPosition(_ app: SBApplication) -> MusicPositionRead
     /// The current track's artwork: bytes (Music) or a URL (Spotify). `expectedTrackID`
     /// guards against reading the NEXT track's art after a skip.
     func readArtwork(_ app: SBApplication, expectedTrackID: String?) -> MusicArtPayload?
     func send(_ command: MusicCommand, to app: SBApplication)
     func seek(to seconds: Double, in app: SBApplication)
+}
+
+/// Play state + position, and when the position was true: the middle of the event's round trip —
+/// not when the answer got to the main thread, which can be much later.
+struct MusicPositionRead: Sendable {
+    var state: MusicPlayState?
+    var position: Double?
+    var measuredAt: Double?
+    var roundTrip: Double = 0
+
+    static func timed(_ read: () -> Double?) -> (position: Double?, measuredAt: Double?, roundTrip: Double) {
+        let a = Date().timeIntervalSince1970
+        let p = read()
+        let b = Date().timeIntervalSince1970
+        return (p, (a + b) / 2, max(0, b - a))
+    }
 }
 
 enum MusicArtPayload: Sendable {
@@ -200,18 +220,19 @@ struct MusicSpotifyAdapter: MusicPlayerAdapter {
             r.album = t.album
             if let ms = t.duration, ms > 0 { r.duration = Double(ms) / 1000 }
             r.trackID = Self.normalizedURI(t.id?())
-            r.position = a.playerPosition
+            (r.position, r.measuredAt, r.roundTrip) = MusicPositionRead.timed { a.playerPosition }
             r.hasTrackFields = r.title != nil || r.trackID != nil   // both nil = the reads failed
             Self.classify(&r)
         }
         return r
     }
 
-    func readPosition(_ app: SBApplication) -> (state: MusicPlayState?, position: Double?) {
+    func readPosition(_ app: SBApplication) -> MusicPositionRead {
         let a = app as MusicSpotifyScriptable
         let state = MusicPlayerStateCode.playState(a.playerState)
-        guard state != nil else { return (nil, nil) }
-        return (state, a.playerPosition)
+        guard state != nil else { return MusicPositionRead() }
+        let (position, at, took) = MusicPositionRead.timed { a.playerPosition }
+        return MusicPositionRead(state: state, position: position, measuredAt: at, roundTrip: took)
     }
 
     func readArtwork(_ app: SBApplication, expectedTrackID: String?) -> MusicArtPayload? {
@@ -310,17 +331,18 @@ struct MusicAppleMusicAdapter: MusicPlayerAdapter {
             r.album = t.album
             if let d = t.duration, d > 0 { r.duration = d }
             if let pid = t.persistentID, !pid.isEmpty { r.trackID = "music:" + pid.uppercased() }
-            r.position = a.playerPosition
+            (r.position, r.measuredAt, r.roundTrip) = MusicPositionRead.timed { a.playerPosition }
             r.hasTrackFields = r.title != nil || r.trackID != nil   // both nil = the reads failed
         }
         return r
     }
 
-    func readPosition(_ app: SBApplication) -> (state: MusicPlayState?, position: Double?) {
+    func readPosition(_ app: SBApplication) -> MusicPositionRead {
         let a = app as MusicAppleMusicScriptable
         let state = MusicPlayerStateCode.playState(a.playerState)
-        guard state != nil else { return (nil, nil) }
-        return (state, a.playerPosition)
+        guard state != nil else { return MusicPositionRead() }
+        let (position, at, took) = MusicPositionRead.timed { a.playerPosition }
+        return MusicPositionRead(state: state, position: position, measuredAt: at, roundTrip: took)
     }
 
     func readArtwork(_ app: SBApplication, expectedTrackID: String?) -> MusicArtPayload? {

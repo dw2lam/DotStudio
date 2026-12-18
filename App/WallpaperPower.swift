@@ -484,6 +484,13 @@ final class WallpaperPowerMonitor {
             && app.processIdentifier != ProcessInfo.processInfo.processIdentifier
     }
 
+    /// For a host that mustn't outlive the lock (LyricsWindows): if the session isn't locked any
+    /// more but the unlock was never announced, say so now.
+    func recheckUnlocked() {
+        guard state.screenLocked, !Self.sessionLocked() else { return }
+        update { $0.screenLocked = false; $0.screensaverRunning = Self.screensaverActive() }
+    }
+
     /// After a wake: the lock and screensaver as they are now, not as the last notification said.
     private static func resync(_ s: inout State) {
         s.screenLocked = sessionLocked()

@@ -11,6 +11,7 @@ var styles = LyricsStyle.allCases, times: [Double] = [1.6, 4.6, 8.2, 11.2, 14.4,
 var size = CGSize(width: 1600, height: 1000), scale: CGFloat = 1, type: CGFloat = 1, font = LyricsFont.system
 var stress = false, bounds = false
 var icons = true, still = false, sheet = false, bench = false, check = false, lineTimed = false
+var overDesktop = false, artwork = LyricsDemo.artwork
 while !args.isEmpty {
     let a = args.removeFirst()
     switch a {
@@ -30,6 +31,10 @@ while !args.isEmpty {
     case "--line-timed": lineTimed = true
     case "--track": stress = args.removeFirst() == "stress"
     case "--bounds": bounds = true
+    case "--over-desktop": overDesktop = true
+    case "--artwork":
+        let v = args.removeFirst()
+        artwork = v == "none" ? nil : NSImage(contentsOfFile: v)?.cgImage(forProposedRect: nil, context: nil, hints: nil)
     default: print("unknown \(a)"); exit(2)
     }
 }
@@ -45,7 +50,8 @@ if lineTimed {
 let u = MusicGeometry.unit(size), m = 0.05 * u
 let context = LyricSceneContext(size: size, safe: CGRect(origin: .zero, size: size).insetBy(dx: m, dy: m), scale: scale,
                                 colors: LyricsSpec().colors(palette: LyricsDemo.palette), font: font, typeScale: type, icons: icons,
-                                reduceMotion: still, seed: LyricsSeed.of(LyricsDemo.title), title: LyricsDemo.title, artist: LyricsDemo.artist)
+                                reduceMotion: still, seed: LyricsSeed.of(LyricsDemo.title), title: LyricsDemo.title, artist: LyricsDemo.artist,
+                                artwork: artwork, palette: LyricsDemo.palette, overDesktop: overDesktop)
 
 func pose(_ s: LyricScene, _ t: Double) {
     CATransaction.begin(); CATransaction.setDisableActions(true)
@@ -57,6 +63,10 @@ func bitmap(_ s: LyricScene) -> CGContext {
     let c = CGContext(data: nil, width: Int(size.width * scale), height: Int(size.height * scale), bitsPerComponent: 8, bytesPerRow: 0,
                       space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
     c.setFillColor(CGColor(gray: 0, alpha: 1)); c.fill(CGRect(x: 0, y: 0, width: c.width, height: c.height))
+    if overDesktop, !bounds {       // a desktop light on one side and dark on the other
+        let g = CGGradient(colorsSpace: nil, colors: [CGColor(gray: 0.97, alpha: 1), CGColor(srgbRed: 0.55, green: 0.66, blue: 0.74, alpha: 1), CGColor(gray: 0.1, alpha: 1)] as CFArray, locations: [0.3, 0.55, 0.8])!
+        c.drawLinearGradient(g, start: .zero, end: CGPoint(x: c.width, y: 0), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+    }
     c.scaleBy(x: scale, y: scale)
     s.root.render(in: c)
     return c

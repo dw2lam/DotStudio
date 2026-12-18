@@ -27,6 +27,12 @@
 //  the prompt never stalls reads, artwork or the other player); clicks made while the prompt
 //  is up are coalesced and sent once it's answered (or dropped if it's refused).
 //
+//  Lyrics (MusicLyrics.swift) are looked up only while some display shows music Full Screen in
+//  the Lyrics layout (`needsLyrics`), for the active song. They travel in the same music.json,
+//  never hold a track or its cover back, and are dropped with their song. Meanwhile the position
+//  is kept to within ~0.1 s: exact re-reads shortly after a song starts or resumes and every
+//  `lyricsClockInterval` after that, only where Automation is already allowed.
+//
 //  Sleep/wake: on wake the playing position is shifted past the sleep (players don't play
 //  while the Mac sleeps) and re-read when allowed. Streams (no duration) get a heartbeat
 //  rewrite of music.json so readers can tell a crashed app's leftover "playing" state.
@@ -34,7 +40,7 @@
 //  Test hooks (environment):
 //      DOTSTUDIO_MUSIC_MONITOR_LOG=1      log transitions to <store>/debug.log (and stderr)
 //      DOTSTUDIO_MUSIC_NO_AE=1            never send Apple Events (payloads + lookups only)
-//      DOTSTUDIO_MUSIC_NO_NETWORK=1       no artwork lookups
+//      DOTSTUDIO_MUSIC_NO_NETWORK=1       no artwork or lyrics lookups
 //      DOTSTUDIO_MUSIC_NOTIFY_PREFIX=<p>  observe "<p><real name>" instead (synthetic tests
 //                                         never disturb other apps listening to the real ones)
 
@@ -61,6 +67,7 @@ final class MusicMonitor: ObservableObject {
     struct Options {
         var appleEvents = MusicAppleEvents.Config()
         var art = MusicArtworkResolver.Config()
+        var lyrics = MusicLyricsResolver.Config()
         /// Tests: listen on "<prefix><real name>" so synthetic posts stay private.
         var notificationPrefix = ""
         /// NSWorkspace launch/terminate + initial running scan.
@@ -76,6 +83,12 @@ final class MusicMonitor: ObservableObject {
         var artWaitCap: TimeInterval = 2.5
         /// A cover lookup that failed transiently (offline) is retried after these delays.
         var artRetryDelays: [TimeInterval] = [20, 60, 180]
+        /// The same for a lyrics lookup (or later, when the service says so).
+        var lyricsRetryDelays: [TimeInterval] = [20, 60, 180]
+        /// While lyrics are up: exact position reads this long after a song starts, resumes or
+        /// jumps (a player buffers first), then every `lyricsClockInterval`.
+        var lyricsSettleDelays: [TimeInterval] = [0.7, 2.5]
+        var lyricsClockInterval: TimeInterval = 12
         /// Optimistic play/pause window.
         var pendingWindow: TimeInterval = 1.5
         /// Longest the window is held open while macOS's Automation prompt (asked by the click)
@@ -88,6 +101,8 @@ final class MusicMonitor: ObservableObject {
         /// Artwork cache; nil = ~/Library/Caches/com.davidlam.DotStudio/MusicArt
         /// (or <store>/music-cache when DOTSTUDIO_STORE_DIR redirects the store).
         var cacheDir: URL?
+        /// Lyrics cache; nil = …/MusicLyrics beside it (or <store>/lyrics-cache).
+        var lyricsCacheDir: URL?
         /// nil = DOTSTUDIO_MUSIC_MONITOR_LOG=1 or the store's debug.enabled.
         var logging: Bool?
         var logToStderr = false
@@ -95,7 +110,7 @@ final class MusicMonitor: ObservableObject {
         static func fromEnvironment(_ env: [String: String] = ProcessInfo.processInfo.environment) -> Options {
             var o = Options()
             if env["DOTSTUDIO_MUSIC_NO_AE"] == "1" { o.appleEvents.enabled = false }
-            if env["DOTSTUDIO_MUSIC_NO_NETWORK"] == "1" { o.art.networkEnabled = false }
+            if env["DOTSTUDIO_MUSIC_NO_NETWORK"] == "1" { o.art.networkEnabled = false; o.lyrics.networkEnabled = false }
             if let p = env["DOTSTUDIO_MUSIC_NOTIFY_PREFIX"], !p.isEmpty { o.notificationPrefix = p }
             if env["DOTSTUDIO_MUSIC_MONITOR_LOG"] == "1" { o.logging = true; o.logToStderr = true }
             return o
@@ -112,6 +127,8 @@ final class MusicMonitor: ObservableObject {
     /// published together with `state`, so the pair never shows one track's title with
     /// another's (or no) cover while a new cover is being looked up.
     @Published private(set) var artwork: CGImage?
+    /// The current song's timed lyrics — the ones `state.lyrics` names, published with it.
+    @Published private(set) var lyricsTrack: LyricsTrack?
     @Published private(set) var spotify = MusicPlayerStatus(source: .spotify)
     @Published private(set) var music = MusicPlayerStatus(source: .music)
     /// The player whose track is shown (auto = the one that most recently started playing).
@@ -167,6 +184,11 @@ final class MusicMonitor: ObservableObject {
         var position: Double = 0
         var positionAt: Double = 0
         var approximate = false
+        /// When the song, its play state or its position last changed by a notification or a
+        /// click: an Apple Events position measured before that is about what was.
+        var jumpedAt: Double = 0
+        /// When this became the player's track.
+        var trackSince = Date.distantPast
         var pausedAt: Double?
         /// Last transition into playing (auto source = most recent wins).
         var playStartedAt: Double = 0
@@ -213,6 +235,7 @@ final class MusicMonitor: ObservableObject {
     private var installed: [MusicSource: Bool] = [:]
     private(set) var writer: MusicStateWriter?
     private(set) var resolver: MusicArtworkResolver?
+    private(set) var lyricsResolver: MusicLyricsResolver?
     private(set) var appleEvents: MusicAppleEvents
     private let adapters: [MusicSource: MusicPlayerAdapter] = [
         .spotify: MusicSpotifyAdapter(), .music: MusicAppleMusicAdapter(),
@@ -232,6 +255,31 @@ final class MusicMonitor: ObservableObject {
     private var artWaitItem: DispatchWorkItem?
     private var artRetryItems: [MusicSource: DispatchWorkItem] = [:]
     private var pendingItems: [MusicSource: DispatchWorkItem] = [:]
+    /// The active song's lyrics (nil: not wanted, or nothing playing).
+    private struct Lyrics {
+        /// Track.key: lyrics are only ever published with the track they belong to.
+        var key: String
+        var status: LyricsStatus = .searching
+        var result: MusicLyricsResult?
+        var offset = 0.0
+        var retries = 0
+        /// Had no title, artist or length to look up by (they may still come).
+        var unsearchable = false
+    }
+    private var lyrics: Lyrics?
+    private var lyricsTask: Task<Void, Never>?
+    private var lyricsGeneration = 0
+    private var lyricsRetryItem: DispatchWorkItem?
+    /// The track `state` shows (a new one may be waiting for its cover).
+    private var publishedKey: String?
+    private var lyricsTrackName: String?
+    private var settleItems: [DispatchWorkItem] = []
+    private var lyricsClock: Timer?
+    private(set) var lyricsClockTicks = 0
+    /// Held while lyrics follow a song: behind a locked screen macOS would otherwise nap the app,
+    /// and its timers and lookups would run seconds late. The Mac still sleeps when it wants to.
+    private var awake: NSObjectProtocol?
+    var holdsOffAppNap: Bool { awake != nil }
     private var positionClients = 0
     private var pollTimer: Timer?
     private var pollInFlight = false
@@ -254,7 +302,17 @@ final class MusicMonitor: ObservableObject {
     /// even with Show music off. Set before `start` / `apply` (MusicLifecycle).
     var neededByStyles = false
 
-    private func wanted(_ settings: MusicSpec) -> Bool { settings.needsMonitoring || neededByStyles }
+    /// The music settings of displays that have their own (Library.musicDisplaySpecs): one set to
+    /// Full Screen needs the players watched, and lyrics, whatever the shared settings say. Set
+    /// before `start` / `apply`, like `neededByStyles`.
+    var displaySpecs: [MusicSpec] = []
+
+    private func wanted(_ settings: MusicSpec) -> Bool {
+        settings.needsMonitoring || neededByStyles || displaySpecs.contains(where: \.needsMonitoring)
+    }
+
+    /// Lyrics are on some screen's layout.
+    var needsLyrics: Bool { isMonitoring && (settings.needsLyrics || displaySpecs.contains(where: \.needsLyrics)) }
 
     /// Starts watching when the library's music settings need it (Show music Corner or Full
     /// Screen) or `neededByStyles`. Returns whether monitoring is on. Safe to call repeatedly.
@@ -289,6 +347,8 @@ final class MusicMonitor: ObservableObject {
                 }
             }
         }
+        lyricsResolver = MusicLyricsResolver(cacheDir: options.lyricsCacheDir ?? Self.defaultLyricsDir(store: store),
+                                             config: options.lyrics, log: { log.write($0) })
         records = [.spotify: Record(source: .spotify), .music: Record(source: .music)]
         lastWritten = nil
         installed.removeAll()
@@ -326,6 +386,11 @@ final class MusicMonitor: ObservableObject {
         sleptAt = nil
         if let resolver { Task { await resolver.invalidate() } }   // release its URLSession
         resolver = nil
+        dropLyrics()
+        if let lyricsResolver { Task { await lyricsResolver.invalidate() } }
+        lyricsResolver = nil
+        stopLyricsClock()
+        lyricsTrack = nil; lyricsTrackName = nil; publishedKey = nil
         records = [.spotify: Record(source: .spotify), .music: Record(source: .music)]
         activeSource = nil
         artwork = nil
@@ -350,6 +415,13 @@ final class MusicMonitor: ObservableObject {
             logger.write("monitor: source preference → \(settings.sourcePreference.rawValue)")
             updateActive()
             commit(force: false)
+            updateLyricsClock()
+        } else if isMonitoring, needsLyrics != (lyrics != nil) {
+            // The layout became Lyrics (the song already playing is looked up now), or no longer is.
+            updateActive()
+            commit(force: false)
+            updateLyricsClock()
+            if lyrics != nil { settlePosition() }
         }
     }
 
@@ -360,6 +432,12 @@ final class MusicMonitor: ObservableObject {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? store.baseDir
         return caches.appendingPathComponent("com.davidlam.DotStudio/MusicArt", isDirectory: true)
+    }
+
+    static func defaultLyricsDir(store: SharedStore) -> URL {
+        let art = defaultCacheDir(store: store)
+        return art.deletingLastPathComponent()
+            .appendingPathComponent(art.lastPathComponent == "music-cache" ? "lyrics-cache" : "MusicLyrics", isDirectory: true)
     }
 
     // MARK: - Observation
@@ -485,6 +563,7 @@ final class MusicMonitor: ObservableObject {
         if source == .music, report.position == nil, canUseAppleEvents(source) {
             readPosition(source)
         }
+        if source == activeSource { settlePosition() }
     }
 
     private func workspace(launched app: NSRunningApplication?) {
@@ -578,6 +657,8 @@ final class MusicMonitor: ObservableObject {
             return
         }
 
+        // When the position was true: a timed read says, a report is about now.
+        let measured = min(report.measuredAt ?? now, now)
         var trackChanged = false
         let firstSighting = r.track == nil
         if report.hasTrackFields {
@@ -585,8 +666,9 @@ final class MusicMonitor: ObservableObject {
             if r.track?.key != incoming.key {
                 r.track = incoming
                 r.position = report.position.map { min($0, incoming.duration ?? $0) } ?? 0
-                r.positionAt = now
+                r.positionAt = report.position == nil ? now : measured
                 r.approximate = report.position == nil
+                r.trackSince = Date()
                 r.art = nil; r.artKey = nil; r.artRetries = 0
                 artRetryItems.removeValue(forKey: source)?.cancel()
                 trackChanged = true
@@ -626,11 +708,19 @@ final class MusicMonitor: ObservableObject {
         let previouslyReported = r.reported
 
         // Position.
+        var jumped = false
         if !trackChanged {
             let extrapolated = r.elapsed(at: now)
             if let pos = report.position {
-                if wasPlaying != playing || r.approximate || abs(pos - extrapolated) > 1.5 {
-                    r.position = pos; r.positionAt = now; r.approximate = false
+                // Small differences don't show on a progress bar, so they aren't worth a write;
+                // words lit at the wrong moment do. (A read is only as good as its round trip.)
+                let slack = lyrics == nil ? 1.5 : report.origin == .appleEvents ? max(0.08, report.roundTrip / 2) : 0.25
+                let expected = extrapolated - (wasPlaying ? now - measured : 0)
+                if report.origin == .appleEvents, measured < r.jumpedAt {
+                    // A snapshot from before the last change: not about this.
+                } else if wasPlaying != playing || r.approximate || abs(pos - expected) > slack {
+                    r.position = pos; r.positionAt = measured; r.approximate = false
+                    jumped = true                                         // a seek, say
                 }
             } else if wasPlaying != playing {
                 r.position = extrapolated; r.positionAt = now          // freeze / resume
@@ -638,6 +728,8 @@ final class MusicMonitor: ObservableObject {
                 r.position = 0; r.positionAt = now                    // same track again (repeat one)
             }
         }
+
+        if trackChanged || (report.origin == .notification && (jumped || wasPlaying != playing)) { r.jumpedAt = now }
 
         // Play / pause transitions.
         if playing {
@@ -682,6 +774,7 @@ final class MusicMonitor: ObservableObject {
                 artRetryItems.removeValue(forKey: source)?.cancel()
                 startArt(source)
             }
+            if playing, !wasPlaying, source == activeSource, lyrics?.status == .offline, lyricsTask == nil { startLyrics() }
         }
         afterChange()
     }
@@ -693,6 +786,7 @@ final class MusicMonitor: ObservableObject {
         publishStatuses()
         commit(force: userAction)
         updatePollTimer()
+        updateLyricsClock()
     }
 
     private func updateActive() {
@@ -715,6 +809,7 @@ final class MusicMonitor: ObservableObject {
             logger.write("active source → \(chosen?.rawValue ?? "none")")
             activeSource = chosen
         }
+        syncLyrics()
         // `artwork` is published by commit(), together with the state that names it.
     }
 
@@ -737,7 +832,7 @@ final class MusicMonitor: ObservableObject {
 
     // MARK: - Commit (publish + write)
 
-    private func compose() -> (MusicState, URL?, CGImage?) {
+    private func compose() -> (state: MusicState, art: URL?, image: CGImage?) {
         guard let src = activeSource, let r = records[src], let t = r.track else { return (MusicState(), nil, nil) }
         var s = MusicState()
         s.source = src
@@ -760,6 +855,11 @@ final class MusicMonitor: ObservableObject {
             s.palette = art.palette
             artURL = art.fileURL
             image = art.image
+        }
+        if let l = lyrics, l.key == t.key {
+            s.lyricsStatus = l.status
+            s.lyrics = l.result?.fileName
+            s.lyricsOffset = l.offset == 0 ? nil : l.offset
         }
         return (s, artURL, image)
     }
@@ -800,6 +900,9 @@ final class MusicMonitor: ObservableObject {
         }
         artWaitItem?.cancel(); artWaitItem = nil; artWaitKey = nil; artWaitStarted = nil
         var (s, artURL, image) = compose()
+        let words = s.lyrics == nil ? nil : lyrics?.result
+        if words?.fileName != lyricsTrackName { lyricsTrackName = words?.fileName; lyricsTrack = words?.track }
+        publishedKey = activeSource.flatMap { records[$0]?.track?.key }
         if s != state { state = s }
         if image !== artwork { artwork = image }
         artWaitGaveUp = awaitedArtKey
@@ -807,7 +910,7 @@ final class MusicMonitor: ObservableObject {
         guard force || s != lastWritten else { return }
         lastWritten = s
         s.updatedAt = (Date().timeIntervalSince1970 * 1000).rounded() / 1000
-        writer?.write(s, artSource: artURL)
+        writer?.write(s, artSource: artURL, lyrics: words?.data)
     }
 
     // MARK: - Heartbeat
@@ -898,6 +1001,148 @@ final class MusicMonitor: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
     }
 
+    // MARK: - Lyrics
+
+    /// Keeps `lyrics` about the active song: another song (or none, or another layout) drops
+    /// them before anything is composed, and a new one is looked up. Cheap when nothing changed.
+    private func syncLyrics() {
+        guard needsLyrics, let src = activeSource, let r = records[src], let t = r.track else { dropLyrics(); return }
+        let searchable = !t.isAd && !t.isPodcast && (t.duration ?? 0) > 0
+            && !(t.title ?? "").isEmpty && !(t.artist ?? "").isEmpty
+        if let l = lyrics, l.key == t.key, !(l.unsearchable && searchable) { return }
+        let offset = lyrics?.key == t.key ? lyrics?.offset ?? 0 : 0
+        dropLyrics()
+        lyrics = Lyrics(key: t.key, status: searchable ? .searching : .missing, offset: offset, unsearchable: !searchable)
+        if searchable { startLyrics() }
+    }
+
+    private func dropLyrics() {
+        lyricsTask?.cancel(); lyricsTask = nil
+        lyricsRetryItem?.cancel(); lyricsRetryItem = nil
+        lyricsGeneration += 1
+        lyrics = nil
+    }
+
+    private func startLyrics(force: Bool = false) {
+        lyricsTask?.cancel(); lyricsTask = nil
+        lyricsRetryItem?.cancel(); lyricsRetryItem = nil
+        guard let lyricsResolver, let key = lyrics?.key,
+              let r = activeSource.flatMap({ records[$0] }), let t = r.track, t.key == key else { return }
+        let req = MusicLyricsRequest(title: t.title ?? "", artist: t.artist ?? "", album: t.album, duration: t.duration ?? 0,
+                                     since: r.trackSince, force: force)
+        lyricsGeneration += 1
+        let gen = lyricsGeneration
+        lyricsTask = Task { [weak self] in
+            let outcome = await lyricsResolver.resolve(req)
+            guard let self, !Task.isCancelled, self.lyricsGeneration == gen else { return }
+            self.lyricsTask = nil
+            self.lyricsResolved(outcome, key: key)
+        }
+    }
+
+    private func lyricsResolved(_ outcome: MusicLyricsOutcome, key: String) {
+        guard isMonitoring, var l = lyrics, l.key == key else { return }
+        switch outcome {
+        case .found(let r): l.result = r; l.status = r.track.timing == .word ? .word : .line
+        case .instrumental: l.result = nil; l.status = .instrumental
+        case .missing: l.result = nil; l.status = .missing
+        case .failed(let after):
+            // Words found earlier stay (a lookup asked for by hand that couldn't be made).
+            l.status = l.result.map { $0.track.timing == .word ? .word : .line } ?? .offline
+            if l.result == nil, l.retries < options.lyricsRetryDelays.count {
+                let delay = max(options.lyricsRetryDelays[l.retries], (after ?? 0) + 0.5)
+                l.retries += 1
+                let item = DispatchWorkItem { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self, self.isMonitoring, self.lyrics?.key == key, self.lyricsTask == nil else { return }
+                        self.logger.write("lyrics: retrying the lookup")
+                        self.startLyrics()
+                    }
+                }
+                lyricsRetryItem = item
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+            }
+        }
+        lyrics = l
+        logger.write("lyrics: \(l.status.rawValue)\(l.result.map { " \($0.fileName), \($0.track.lines.count) lines" } ?? "")")
+        commit(force: false)
+        updateLyricsClock()
+    }
+
+    /// Moves this song's lyrics earlier (+) or later (−), up to a second. Back to 0 with the next song.
+    func setLyricsOffset(_ seconds: Double) {
+        guard seconds.isFinite, lyrics != nil, lyrics?.key == publishedKey else { return }
+        lyrics?.offset = (min(max(seconds, -1), 1) * 1000).rounded() / 1000
+        commit(force: false)
+    }
+
+    /// Looks the current song's lyrics up again now, whatever was found before.
+    func retryLyrics() {
+        guard isMonitoring, let l = lyrics, !l.unsearchable, lyricsTask == nil else { return }
+        lyrics?.retries = 0
+        if l.result == nil { lyrics?.status = .searching }
+        startLyrics(force: true)
+        commit(force: false)
+    }
+
+    // MARK: - Lyrics: exact position
+
+    /// Exact reads are worth making: timed lyrics up (or on their way), the song playing, and
+    /// Automation already allowed (never asked for this). A view's 1 s poll does it by itself.
+    private var wantsExactPosition: Bool {
+        guard isMonitoring, sleptAt == nil, let l = lyrics, l.status == .word || l.status == .line || l.status == .searching,
+              let src = activeSource, records[src]?.isPlaying == true else { return false }
+        return canUseAppleEvents(src)
+    }
+
+    /// The song started, resumed or jumped: read the position again once the player has settled.
+    private func settlePosition() {
+        settleItems.forEach { $0.cancel() }
+        settleItems.removeAll()
+        guard lyrics != nil else { return }
+        settleItems = options.lyricsSettleDelays.map { delay in
+            let item = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.wantsExactPosition, let src = self.activeSource else { return }
+                    self.readPosition(src)
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+            return item
+        }
+    }
+
+    private func updateLyricsClock() {
+        let follows = isMonitoring && lyrics != nil && activeSource.flatMap { records[$0]?.isPlaying } == true
+        if follows, awake == nil {
+            awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Lyrics follow the song")
+        } else if !follows, let a = awake {
+            ProcessInfo.processInfo.endActivity(a); awake = nil
+        }
+        let want = wantsExactPosition && pollTimer == nil
+        if want, lyricsClock == nil {
+            let t = Timer(timeInterval: options.lyricsClockInterval, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.wantsExactPosition, let src = self.activeSource else { return }
+                    self.lyricsClockTicks += 1
+                    self.readPosition(src)
+                }
+            }
+            t.tolerance = options.lyricsClockInterval * 0.15
+            RunLoop.main.add(t, forMode: .common)
+            lyricsClock = t
+        } else if !want, lyricsClock != nil {
+            lyricsClock?.invalidate(); lyricsClock = nil
+        }
+    }
+
+    private func stopLyricsClock() {
+        if let a = awake { ProcessInfo.processInfo.endActivity(a); awake = nil }
+        lyricsClock?.invalidate(); lyricsClock = nil
+        settleItems.forEach { $0.cancel() }
+        settleItems.removeAll()
+    }
+
     // MARK: - Apple Events reads
 
     private func readSnapshot(_ source: MusicSource, reason: String) {
@@ -936,16 +1181,14 @@ final class MusicMonitor: ObservableObject {
         let ae = appleEvents
         ae.queue.async { [weak self] in
             var err = 0
-            let read = ae.performOnQueue(source, pid: pid, errorCode: &err) { app -> (MusicPlayState?, Double?)? in
-                let r = adapter.readPosition(app)
-                return (r.state, r.position)
-            }
+            let read = ae.performOnQueue(source, pid: pid, errorCode: &err) { adapter.readPosition($0) }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     var got = false
                     defer { completion?(got) }
                     guard let self else { return }
-                    got = self.positionRead(read, errorCode: err, source: source)
+                    got = self.positionRead(read.map { ($0.state, $0.position) }, errorCode: err, source: source,
+                                            measuredAt: read?.measuredAt, roundTrip: read?.roundTrip ?? 0)
                 }
             }
         }
@@ -954,14 +1197,19 @@ final class MusicMonitor: ObservableObject {
     /// A play state + position read came back (also a test entry point). Returns whether it
     /// was ingested (dropped when any event in it failed).
     @discardableResult
-    func positionRead(_ read: (MusicPlayState?, Double?)?, errorCode err: Int, source: MusicSource) -> Bool {
+    func positionRead(_ read: (MusicPlayState?, Double?)?, errorCode err: Int, source: MusicSource,
+                      measuredAt: Double? = nil, roundTrip: Double = 0) -> Bool {
         guard isMonitoring else { return false }
         noteAppleEventError(err, source: source)
+        // Measured before the last change (a seek, a click, the next song): about what was.
+        if let measuredAt, let r = records[source], measuredAt < r.jumpedAt { return false }
         var raw: MusicReport?
         if let (state, position) = read {
             var r = MusicReport(source: source, origin: .appleEvents)
             r.state = state
             r.position = position
+            r.measuredAt = measuredAt
+            r.roundTrip = roundTrip
             raw = r
         }
         guard let report = MusicReport.acceptingAppleEventsRead(raw, errorCode: err) else {
@@ -985,6 +1233,7 @@ final class MusicMonitor: ObservableObject {
             records[source]?.automation = status
             publishStatuses()
             updatePollTimer()
+            updateLyricsClock()
         }
     }
 
@@ -1088,6 +1337,7 @@ final class MusicMonitor: ObservableObject {
         logger.write("automation \(source.rawValue): \(old.rawValue) → \(status.rawValue)")
         publishStatuses()
         updatePollTimer()
+        updateLyricsClock()
         if status == .allowed {
             // Newly allowed: exact state now (unless the caller reads it anyway), and upgrade
             // a missing cover.
@@ -1111,11 +1361,13 @@ final class MusicMonitor: ObservableObject {
     func beginPositionUpdates() {
         positionClients += 1
         updatePollTimer()
+        updateLyricsClock()
     }
 
     func endPositionUpdates() {
         positionClients = max(0, positionClients - 1)
         updatePollTimer()
+        updateLyricsClock()
     }
 
     var isPollingPosition: Bool { pollTimer != nil }
@@ -1155,7 +1407,7 @@ final class MusicMonitor: ObservableObject {
         guard sendable(src) else { return false }
         let now = Date().timeIntervalSince1970
         let target = !r.isPlaying
-        r.position = r.elapsed(at: now); r.positionAt = now
+        r.position = r.elapsed(at: now); r.positionAt = now; r.jumpedAt = now
         r.isPlaying = target
         if target { r.pausedAt = nil; r.playStartedAt = now; r.lastPlayingAt = now }
         else { r.pausedAt = now; r.lastPlayingAt = now }
@@ -1225,9 +1477,10 @@ final class MusicMonitor: ObservableObject {
               let pid = pid(for: src), let adapter = adapters[src] else { return false }
         let now = Date().timeIntervalSince1970
         let target = max(0, min(r.elapsed(at: now) + seconds, (r.track?.duration ?? .infinity) - 1))
-        r.position = target; r.positionAt = now
+        r.position = target; r.positionAt = now; r.jumpedAt = now
         records[src] = r
         afterChange(userAction: true)
+        settlePosition()
         let ae = appleEvents
         ae.queue.async { _ = ae.performOnQueue(src, pid: pid, timeout: ae.config.commandTimeout) { adapter.seek(to: target, in: $0) } }
         return true

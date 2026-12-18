@@ -49,20 +49,27 @@ final class MusicOverlayView: NSView {
     private var link: CADisplayLink?
     /// Where the link never fires (a host with no screen of its own), a timer does.
     private var timer: Timer?
-    private var linkStarted = 0.0, linkFired = false
+    private var linkStarted = 0.0, linkFired = false, linkLast = 0.0
+    /// Lyrics' own limit (the app's lyrics windows); nil = 60, or 30 on the live wallpaper.
+    var maxFrameRate: Float? { didSet { if maxFrameRate != oldValue { stopFrames(); syncFrames() } } }
+    /// The timer also takes over from a link that fired and then went quiet (over the lock
+    /// screen). Elsewhere a quiet link means nobody can see the view.
+    var timerBacksLink = false
+    private var frameRate: Float { maxFrameRate ?? (overlay.ambientMotion ? 60 : 30) }
 
     private func syncFrames() {
         guard overlay.wantsFrames, window != nil else { stopFrames(); return }
         if link == nil {
-            let fps: Float = overlay.ambientMotion ? 60 : 30
+            let fps = frameRate
             let l = displayLink(target: self, selector: #selector(linkFrame))
             l.preferredFrameRateRange = CAFrameRateRange(minimum: fps / 2, maximum: fps, preferred: fps)
             l.add(to: .main, forMode: .common)
             link = l
             linkStarted = CACurrentMediaTime()
             linkFired = false
-        } else if !linkFired, timer == nil, CACurrentMediaTime() - linkStarted > 0.7 {
-            let t = Timer(timeInterval: overlay.ambientMotion ? 1 / 60 : 1 / 30, repeats: true) { [weak self] _ in self?.overlay.lyricsFrame() }
+        } else if !linkFired || timerBacksLink, timer == nil,
+                  CACurrentMediaTime() - (linkFired ? linkLast : linkStarted) > 0.7 {
+            let t = Timer(timeInterval: 1 / Double(frameRate), repeats: true) { [weak self] _ in self?.overlay.lyricsFrame() }
             t.tolerance = 0.002
             RunLoop.main.add(t, forMode: .common)
             timer = t
@@ -76,6 +83,7 @@ final class MusicOverlayView: NSView {
 
     @objc private func linkFrame(_ l: CADisplayLink) {
         linkFired = true
+        linkLast = CACurrentMediaTime()
         if timer != nil { timer?.invalidate(); timer = nil }
         // Posed for when this frame reaches the glass.
         overlay.lyricsFrame(now: Date(timeIntervalSinceNow: max(l.targetTimestamp - CACurrentMediaTime(), 0)))

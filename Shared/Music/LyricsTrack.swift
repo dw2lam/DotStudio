@@ -32,7 +32,8 @@ struct LyricsTrack: Codable, Equatable {
     var source: String?
 
     /// Lines in order with words inside them, no empty words or lines, every word at least a
-    /// moment long and ending by the next one's start, every line ending by the next line's start.
+    /// moment long and ending by the next one's start, every line (its words too) ending by the
+    /// next line's start.
     func normalized() -> LyricsTrack {
         var out: [Line] = []
         for l in lines.sorted(by: { $0.start < $1.start }) where l.start.isFinite {
@@ -46,7 +47,15 @@ struct LyricsTrack: Codable, Equatable {
             }
             out.append(Line(start: min(max(l.start, 0), ws[0].start), end: max(l.end, ws[ws.count - 1].end), words: ws))
         }
-        for i in out.indices.dropLast() { out[i].end = max(min(out[i].end, out[i + 1].start), out[i].start) }
+        for i in out.indices.dropLast() {
+            out[i].end = max(min(out[i].end, out[i + 1].start), out[i].start)
+            // A line sung over the next one: its last words come by the time that one starts.
+            for j in out[i].words.indices.reversed() {
+                guard out[i].words[j].end > out[i].end else { break }
+                out[i].words[j].end = out[i].end
+                out[i].words[j].start = min(out[i].words[j].start, out[i].end)
+            }
+        }
         return LyricsTrack(lines: out, timing: timing, source: source)
     }
 
