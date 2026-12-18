@@ -27,6 +27,8 @@ enum SettingType: Equatable {
     case numberChoice([Double])
     /// {"r","g","b","a"?} display sRGB 0…1.
     case color
+    /// "#rrggbb" (sRGB, opaque).
+    case hex
     /// A style id (dotstudio-mcp resolves names first).
     case style
     /// source.photos: "builtIn", or absolute paths of images to copy into the library.
@@ -80,6 +82,7 @@ struct SettingDef {
         case .number(let lo, let hi): return .string("\(AppSettings.fmt(lo))…\(AppSettings.fmt(hi))")
         case .numberChoice(let n): return .array(n.map { .number($0) })
         case .color: return .string("{r, g, b, a?} each 0…1")
+        case .hex: return .string("\"#rrggbb\"")
         case .style: return .string("a style id or exact name (list_styles)")
         case .photos: return .string("\"builtIn\", or an array of absolute paths to image files (copied into the library)")
         case .mediaFile: return .string("an absolute path to an image or video file (copied into the library)")
@@ -103,6 +106,11 @@ enum AppSettings {
         ("ai", "AI (the user's own permissions)"),
         ("system", "macOS (read-only)"),
     ]
+
+    private static let lyricsPlace = "Settings ▸ Music (Full Screen, Lyrics)"
+    private static let lyricsOwnLook = "The phone styles ("
+        + LyricsStyle.allCases.filter { !$0.takesAppearance }.map(\.rawValue).joined(separator: ", ") + ") keep their own."
+    private static let lyricsColorNote = "Used only while music.lyrics.matchCover is false. " + lyricsOwnLook
 
     /// Every setting, in the app's order.
     static let all: [SettingDef] = [
@@ -151,11 +159,39 @@ enum AppSettings {
                    meaning: "Compact music's size (even Small reads from across a room).",
                    type: .choice(["small", "medium", "large"]), store: .library),
         SettingDef(key: "music.layout", label: "Layout", place: "Settings ▸ Music (Full Screen)",
-                   meaning: "Full Screen's arrangement: album (art left, type right), stage (art centred, type below), cover (the artwork fills the screen).",
-                   type: .choice(["album", "stage", "cover"]), store: .library),
+                   meaning: "Full Screen's arrangement: album (art left, type right), stage (art centred, type below), cover (the artwork fills the screen), lyrics (the words, lit as they're sung, in music.lyrics.style; a song with no lyrics shows as album). With lyrics, the song's title, artist, album and length are sent to LRCLIB, a free community library, to find them.",
+                   type: .choice(MusicSpec.FullLayout.allCases.map(\.rawValue)), store: .library),
         SettingDef(key: "music.behind", label: "Behind the music", place: "Settings ▸ Music (Full Screen)",
-                   meaning: "What Full Screen draws behind the song: the artwork's living colour fields (albumArt) or your screensaver, blurred and dimmed. Ignored by the cover layout.",
+                   meaning: "What Full Screen draws behind the song: the artwork's living colour fields (albumArt) or your screensaver, blurred and dimmed. Ignored by the cover layout; the lyrics layout has its own (music.lyrics.behind).",
                    type: .choice(["albumArt", "screensaver"]), store: .library),
+        SettingDef(key: "music.lyrics.style", label: "Lyrics style", place: lyricsPlace,
+                   meaning: "How the words arrive: " + LyricsStyle.allCases.map { "\($0.rawValue) (\($0.label): \($0.detail.prefix(1).lowercased() + $0.detail.dropFirst().dropLast()))" }.joined(separator: "; ") + ".",
+                   type: .choice(LyricsStyle.allCases.map(\.rawValue)), store: .library),
+        SettingDef(key: "music.lyrics.behind", label: "Behind the lyrics", place: lyricsPlace,
+                   meaning: "What's behind the words: black, the album art blurred (albumArt), or your screensaver, blurred and dimmed.",
+                   type: .choice(LyricsSpec.Backdrop.allCases.map(\.rawValue)), store: .library),
+        SettingDef(key: "music.lyrics.font", label: "Font", place: lyricsPlace,
+                   meaning: "The words' typeface. " + lyricsOwnLook,
+                   type: .choice(LyricsFont.allCases.map(\.rawValue)), store: .library),
+        SettingDef(key: "music.lyrics.size", label: "Size", place: lyricsPlace,
+                   meaning: "How big the words are, as a multiple of the style's own size (1). Every style.",
+                   type: .number(min: LyricsSpec.sizes.lowerBound, max: LyricsSpec.sizes.upperBound), store: .library),
+        SettingDef(key: "music.lyrics.icons", label: "Word icons", place: lyricsPlace,
+                   meaning: "Small symbols beside words that have one (sun, rain, heart). Only the styles "
+                       + LyricsStyle.allCases.filter(\.takesIcons).map(\.rawValue).joined(separator: ", ") + ".",
+                   type: .bool, store: .library),
+        SettingDef(key: "music.lyrics.matchCover", label: "Match the album cover", place: lyricsPlace,
+                   meaning: "Take the words' colours from the song's cover. Off: the three colours below. " + lyricsOwnLook,
+                   type: .bool, store: .library),
+        SettingDef(key: "music.lyrics.textColor", label: "Lyrics colour", place: lyricsPlace,
+                   meaning: "Words already sung. " + lyricsColorNote,
+                   type: .hex, store: .library),
+        SettingDef(key: "music.lyrics.highlightColor", label: "Highlight colour", place: lyricsPlace,
+                   meaning: "The word being sung. " + lyricsColorNote,
+                   type: .hex, store: .library),
+        SettingDef(key: "music.lyrics.secondaryColor", label: "Secondary colour", place: lyricsPlace,
+                   meaning: "Words to come, lines and small type. " + lyricsColorNote,
+                   type: .hex, store: .library),
         SettingDef(key: "music.onWallpaper", label: "Also on the live wallpaper", place: "Settings ▸ Music",
                    meaning: "Show the music on the live wallpaper too (only while Show music isn't off).",
                    type: .bool, store: .library, gated: true),
@@ -378,6 +414,16 @@ enum AppSettings {
         o["music.size"] = .string(m.cardSizePreference.rawValue)
         o["music.layout"] = .string(m.layout.rawValue)
         o["music.behind"] = .string(m.backdrop.rawValue)
+        let ly = m.lyricsSettings, own = ly.ownColors
+        o["music.lyrics.style"] = .string(ly.stylePreference.rawValue)
+        o["music.lyrics.behind"] = .string(ly.backdropPreference.rawValue)
+        o["music.lyrics.font"] = .string(ly.fontPreference.rawValue)
+        o["music.lyrics.size"] = .number(ly.scale)
+        o["music.lyrics.icons"] = .bool(ly.showsIcons)
+        o["music.lyrics.matchCover"] = .bool(ly.matchesCover)
+        o["music.lyrics.textColor"] = .string(hex(own.text))
+        o["music.lyrics.highlightColor"] = .string(hex(own.highlight))
+        o["music.lyrics.secondaryColor"] = .string(hex(own.secondary))
         o["music.onWallpaper"] = .bool(m.drawsOnWallpaper)
         o["music.keepPausedSongMinutes"] = .number(m.linger)
         o["music.source"] = .string(m.sourcePreference.rawValue)
@@ -467,6 +513,16 @@ enum AppSettings {
 
     static func color(_ c: RGBA) -> JSONValue {
         .object(["r": .number(c.r), "g": .number(c.g), "b": .number(c.b), "a": .number(c.a)])
+    }
+
+    /// "#rrggbb".
+    static func hex(_ c: RGBA) -> String {
+        func b(_ v: Double) -> Int { Int((min(max(v, 0), 1) * 255).rounded()) }
+        return String(format: "#%02x%02x%02x", b(c.r), b(c.g), b(c.b))
+    }
+
+    static func rgba(hex: String?) -> RGBA? {
+        hex.flatMap { DisplayContent.color($0).rgb }.map { RGBA($0.r, $0.g, $0.b) }
     }
 
     // MARK: Validate
@@ -591,6 +647,11 @@ enum AppSettings {
                 return .failure(SettingsError("colour components must be 0…1"))
             }
             return .success(color(RGBA(r, g, b, a)))
+        case .hex:
+            guard let h = v.stringValue.flatMap(DisplayContent.normalizedHex) else {
+                return .failure(SettingsError("\(v.display) isn't a colour — expected \"#rrggbb\""))
+            }
+            return .success(.string(h))
         case .style:
             guard let s = v.stringValue, let id = UUID(uuidString: s), lib.presets.contains(where: { $0.id == id }) else {
                 return .failure(SettingsError("no such style (pass an id or exact name from list_styles)"))
@@ -694,6 +755,7 @@ enum AppSettings {
         }
         func rotation(_ f: (inout RotationSpec) -> Void) { var r = lib.rotation ?? RotationSpec(); f(&r); lib.rotation = r }
         func music(_ f: (inout MusicSpec) -> Void) { var m = lib.musicSettings; f(&m); lib.music = m }
+        func lyrics(_ f: (inout LyricsSpec) -> Void) { music { var l = $0.lyricsSettings; f(&l); $0.lyrics = l } }
         switch c.def.key {
         case "screensaver.changeEveryMinutes": rotation { $0.intervalMinutes = v.doubleValue ?? 5 }
         case "screensaver.shuffle": rotation { $0.shuffle = v.boolValue ?? false }
@@ -705,6 +767,15 @@ enum AppSettings {
         case "music.size": music { $0.cardSize = MusicSpec.CardSize(rawValue: v.stringValue ?? "") }
         case "music.layout": music { $0.fullLayout = MusicSpec.FullLayout(rawValue: v.stringValue ?? "") }
         case "music.behind": music { $0.fullBackdrop = MusicSpec.Backdrop(rawValue: v.stringValue ?? "") }
+        case "music.lyrics.style": lyrics { $0.style = LyricsStyle(rawValue: v.stringValue ?? "") }
+        case "music.lyrics.behind": lyrics { $0.backdrop = LyricsSpec.Backdrop(rawValue: v.stringValue ?? "") }
+        case "music.lyrics.font": lyrics { $0.font = LyricsFont(rawValue: v.stringValue ?? "") }
+        case "music.lyrics.size": lyrics { $0.size = v.doubleValue }
+        case "music.lyrics.icons": lyrics { $0.icons = v.boolValue }
+        case "music.lyrics.matchCover": lyrics { $0.matchCover = v.boolValue }
+        case "music.lyrics.textColor": lyrics { $0.text = rgba(hex: v.stringValue) }
+        case "music.lyrics.highlightColor": lyrics { $0.highlight = rgba(hex: v.stringValue) }
+        case "music.lyrics.secondaryColor": lyrics { $0.secondary = rgba(hex: v.stringValue) }
         case "music.onWallpaper": music { $0.cardOnWallpaper = v.boolValue }
         case "music.keepPausedSongMinutes": music { $0.lingerMinutes = v.doubleValue }
         case "music.source": music { $0.source = MusicSpec.SourcePreference(rawValue: v.stringValue ?? "") }
@@ -1308,5 +1379,15 @@ extension AppSettings {
             default: for m in group.members { setup.removeFromSpan(m.key) }
             }
         }
+    }
+}
+
+extension LyricsSpec {
+    /// The three colours the owner picks while the cover isn't matched (each the standard one
+    /// until it's changed).
+    var ownColors: LyricsColors {
+        var off = self
+        off.matchCover = false
+        return off.colors(palette: [])
     }
 }

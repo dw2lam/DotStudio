@@ -137,6 +137,7 @@ extension Toolbox {
         case .number(let lo, let hi): return S.num(desc, min: lo, max: hi)
         case .numberChoice(let n): return ["type": "number", "enum": n, "description": desc]
         case .color: var c = S.color; c["description"] = desc; return c
+        case .hex: return S.str(desc, pattern: "^#[0-9A-Fa-f]{6}$")
         case .style: return S.str(desc + " A style id or exact name (list_styles).")
         case .photos: return ["description": desc, "anyOf": [S.str("\"builtIn\"", enum: ["builtIn"]),
                                                              S.arr(S.str("Absolute path to an image.", pattern: "^/"), "Image files.", min: 1, max: 200)]]
@@ -234,6 +235,7 @@ extension Toolbox {
         case .number(let lo, let hi): return "\(AppSettings.fmt(lo))…\(AppSettings.fmt(hi))"
         case .numberChoice(let n): return n.map(AppSettings.fmt).joined(separator: "|")
         case .color: return "{r,g,b,a?} 0…1"
+        case .hex: return "#rrggbb"
         case .style: return "style id or name"
         case .photos: return "\"builtIn\" | [image paths]"
         case .mediaFile: return "image/video path"

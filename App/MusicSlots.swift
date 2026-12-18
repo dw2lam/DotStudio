@@ -14,7 +14,8 @@
 //  │ MusicSettingsSlot — the Music section, right after Settings › General: each player's  │
 //  │ status and permission (with its fix-it), what's playing with controls, Show music     │
 //  │ (Off / Corner / Full Screen) and that mode's options — corner + size, or what's       │
-//  │ layout (Album/Stage/Cover miniatures) + behind the music — then, while music shows,   │
+//  │ layout (Album/Stage/Cover/Lyrics miniatures) + behind the music (Lyrics: its own rows,│
+//  │ LyricsSettings.swift) — then, while music shows,                                      │
 //  │ also on the wallpaper,                                                                 │
 //  │ the paused linger and the source; the privacy note. As WallpaperSettingsSection.      │
 //  └───────────────────────────────────────────────────────────────────────────────────────┘
@@ -137,7 +138,7 @@ struct MusicSettingsSection: View {
                 MusicSettingsNowPlaying(now: now)
             }
             // "Show music", then only the options of the mode picked.
-            VisualSettingRow(title: "Show music", detail: showMusicDetail(spec.displayMode), demo: .music(spec.displayMode, position: spec.corner)) {
+            VisualSettingRow(title: "Show music", detail: showMusicDetail(spec), demo: .music(spec.displayMode, position: spec.corner)) {
                 ScaledSegmentedPicker(title: "Show music", selection: binding(\.displayMode) { $0.setDisplay($1) },
                                       options: MusicSpec.Display.allCases.map { ($0.label, $0) })
                     .fixedSize()
@@ -156,7 +157,11 @@ struct MusicSettingsSection: View {
                 // The layout as small pictures of the screen (they show the backdrop picked
                 // below); Cover is the artwork itself, so "Behind the music" leaves with it.
                 SettingsValueRow("Layout", valueWidth: segmentWidth) {
-                    MusicLayoutChoice(selection: binding(\.layout) { $0.fullLayout = $1 }, backdrop: spec.backdrop)
+                    MusicLayoutChoice(selection: binding(\.layout) { $0.fullLayout = $1 }, backdrop: spec.backdrop,
+                                      lyricsBackdrop: spec.lyricsSettings.backdropPreference)
+                }
+                if spec.layout == .lyrics {
+                    LyricsSettingsRows(now: now)
                 }
                 if spec.layout.usesBackdrop {
                     SettingsValueRow("Behind the music", valueWidth: segmentWidth) {
@@ -187,22 +192,27 @@ struct MusicSettingsSection: View {
             SettingsHeader("Music")
         } footer: {
             VStack(alignment: .leading, spacing: Space.xs) {
-                SettingsNote("While a song plays in Spotify or Apple Music, the screensaver shows it over whatever style is playing — as a compact card (in a corner, an edge’s middle or the centre), or full screen: over the album's living art or your screensaver, softly blurred, or on the cover itself. When the music stops, the screensaver is all that's left.")
+                SettingsNote("While a song plays in Spotify or Apple Music, the screensaver shows it over whatever style is playing — as a compact card (in a corner, an edge’s middle or the centre), or full screen: over the album's living art or your screensaver, softly blurred, on the cover itself, or as its lyrics. When the music stops, the screensaver is all that's left.")
                 // What closing the window does (AppPresence.windowClosed), as General says.
                 SettingsNote(presence.menuBarMode
                     ? "DotStudio has to be running to know what's playing — closing its window keeps it in the menu bar."
                     : "DotStudio has to be running to know what's playing. With Keep running in the menu bar off, closing its window quits DotStudio — unless a live wallpaper is playing — and the screensaver stops showing what's playing.")
                 SettingsNote("Song details come from the players on this Mac. When a player doesn't hand over the cover, DotStudio looks it up in Spotify's or Apple's public catalog — only the song's ID, or its artist and album, is sent.")
+                if spec.needsLyrics {
+                    SettingsNote("Lyrics come from LRCLIB, a free community library, so some songs have none and some are a little off. Only the song's title, artist, album and length are sent, and only while Lyrics is the layout.")
+                }
             }
         }
         .onAppear { now.refreshAutomation() }
     }
 
-    private func showMusicDetail(_ mode: MusicSpec.Display) -> String {
-        switch mode {
+    private func showMusicDetail(_ spec: MusicSpec) -> String {
+        switch spec.displayMode {
         case .off: return "The screensaver never shows what's playing."
         case .corner: return "A compact card with the song — in a corner, the middle of an edge, or the centre."
-        case .fullScreen: return "The song and its cover fill the screen while it plays."
+        case .fullScreen:
+            return spec.layout == .lyrics ? "The song's words fill the screen, lit as they're sung."
+                : "The song and its cover fill the screen while it plays."
         }
     }
 
@@ -232,13 +242,15 @@ struct MusicSettingsSection: View {
 }
 
 /// Full Screen's layouts as labelled miniatures of the screen — Album (art left, type right),
-/// Stage (art centred, type below), Cover (the art fills it, type bottom-left) — drawn over the
-/// backdrop "Behind the music" picks, so the pair reads as the screen you'll get. Equal columns
+/// Stage (art centred, type below), Cover (the art fills it, type bottom-left), Lyrics (three
+/// lines of words, one lit) — drawn over the backdrop picked for them, so the pair reads as the screen you'll get. Equal columns
 /// across the value column; the selected one gets an accent ring and a semibold label.
 /// Also on the onboarding's music step.
 struct MusicLayoutChoice: View {
     @Binding var selection: MusicSpec.FullLayout
     let backdrop: MusicSpec.Backdrop
+    /// Lyrics has its own (LyricsSpec.backdrop).
+    var lyricsBackdrop: LyricsSpec.Backdrop = .black
     @Environment(\.layout) private var layout
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -255,33 +267,11 @@ struct MusicLayoutChoice: View {
     }
 
     private func cell(_ option: MusicSpec.FullLayout) -> some View {
-        let isOn = option == selection
-        let shape = RoundedRectangle(cornerRadius: Radius.s, style: .continuous)
-        return Button { selection = option } label: {
-            VStack(spacing: layout.labelGap) {
-                MusicLayoutMiniature(layout: option, backdrop: backdrop)
-                    .aspectRatio(16.0 / 10.0, contentMode: .fit)
-                    .clipShape(shape)
-                    .overlay(shape.strokeBorder(Color.primary.opacity(0.12)))
-                    .padding(3)
-                    .overlay(RoundedRectangle(cornerRadius: Radius.concentric(Radius.s, inset: -3), style: .continuous)
-                        .strokeBorder(isOn ? Color.accentColor : .clear, lineWidth: 2))
-                // The semibold copy (hidden) sizes every label, so picking one never re-wraps it.
-                ZStack {
-                    Text(option.label).textRole(.calloutEmphasis).hidden()
-                    Text(option.label).textRole(isOn ? .calloutEmphasis : .callout)
-                        .foregroundStyle(isOn ? .primary : .secondary)
-                }
-                .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
+        MusicChoiceTile(title: option.label, help: Self.help(option), isOn: option == selection) {
+            selection = option
+        } picture: {
+            MusicLayoutMiniature(layout: option, backdrop: option == .lyrics ? .init(lyricsBackdrop) : option == .cover ? .cover : .init(backdrop))
         }
-        .buttonStyle(.plain)
-        .help(Self.help(option))
-        .accessibilityLabel(option.label)
-        .accessibilityHint(Self.help(option))
-        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 
     private static func help(_ option: MusicSpec.FullLayout) -> String {
@@ -294,17 +284,67 @@ struct MusicLayoutChoice: View {
     }
 }
 
-/// A schematic of one Full Screen layout: the backdrop, the artwork and three lines of type
-/// (title, artist, progress), in the proportions MusicOverlayLayer uses.
-private struct MusicLayoutMiniature: View {
-    let layout: MusicSpec.FullLayout
-    let backdrop: MusicSpec.Backdrop
+/// One picture to pick: a 16:10 miniature with its name under it, an accent ring and a semibold
+/// name on the one picked (Full Screen's layouts, the lyrics styles).
+struct MusicChoiceTile<Picture: View>: View {
+    @Environment(\.layout) private var layout
+    let title: String
+    let help: String
+    let isOn: Bool
+    let action: () -> Void
+    @ViewBuilder var picture: () -> Picture
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.s, style: .continuous)
+        Button(action: action) {
+            VStack(spacing: layout.labelGap) {
+                picture()
+                    .aspectRatio(16.0 / 10.0, contentMode: .fit)
+                    .clipShape(shape)
+                    .overlay(shape.strokeBorder(Color.primary.opacity(0.12)))
+                    .padding(3)
+                    .overlay(RoundedRectangle(cornerRadius: Radius.concentric(Radius.s, inset: -3), style: .continuous)
+                        .strokeBorder(isOn ? Color.accentColor : .clear, lineWidth: 2))
+                // The semibold copy (hidden) sizes every label, so picking one never re-wraps it.
+                ZStack {
+                    Text(title).textRole(.calloutEmphasis).hidden()
+                    Text(title).textRole(isOn ? .calloutEmphasis : .callout)
+                        .foregroundStyle(isOn ? .primary : .secondary)
+                }
+                .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(title)
+        .accessibilityHint(help)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
+/// What's behind a miniature's music: a stand-in cover's living art, the screensaver blurred and
+/// dimmed, black, or the cover itself with the shader's scrim under the type.
+struct MusicMiniatureBackdrop: View {
+    enum Kind {
+        case livingArt, veil, black, cover
+        init(_ b: MusicSpec.Backdrop) { self = b == .albumArt ? .livingArt : .veil }
+        init(_ b: LyricsSpec.Backdrop) {
+            switch b {
+            case .black: self = .black
+            case .albumArt: self = .livingArt
+            case .screensaver: self = .veil
+            }
+        }
+    }
+    let kind: Kind
 
     /// A stand-in cover: warm, with a bright corner, like most album art.
-    private static let art = LinearGradient(colors: [Color(red: 0.98, green: 0.62, blue: 0.36),
-                                                     Color(red: 0.78, green: 0.27, blue: 0.48),
-                                                     Color(red: 0.32, green: 0.18, blue: 0.52)],
-                                            startPoint: .topLeading, endPoint: .bottomTrailing)
+    static let art = LinearGradient(colors: [Color(red: 0.98, green: 0.62, blue: 0.36),
+                                             Color(red: 0.78, green: 0.27, blue: 0.48),
+                                             Color(red: 0.32, green: 0.18, blue: 0.52)],
+                                    startPoint: .topLeading, endPoint: .bottomTrailing)
     /// Living art: the cover's colours as soft fields.
     private static let livingArt = LinearGradient(colors: [Color(red: 0.55, green: 0.24, blue: 0.40),
                                                            Color(red: 0.26, green: 0.14, blue: 0.36),
@@ -318,8 +358,44 @@ private struct MusicLayoutMiniature: View {
     var body: some View {
         GeometryReader { g in
             let w = g.size.width, h = g.size.height
+            switch kind {
+            case .black:
+                Color.black
+            case .cover:
+                ZStack {
+                    Self.art
+                    LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .center, endPoint: .bottom)
+                }
+            case .livingArt:
+                ZStack {
+                    Self.livingArt
+                    Circle().fill(Color(red: 0.95, green: 0.55, blue: 0.35).opacity(0.45))
+                        .frame(width: h * 0.9).blur(radius: h * 0.18).offset(x: w * 0.45, y: -h * 0.2)
+                }
+            case .veil:
+                ZStack {
+                    Self.veil
+                    // A hint of the style behind, softly blurred.
+                    Circle().fill(Color(red: 0.55, green: 0.70, blue: 0.80).opacity(0.25))
+                        .frame(width: h * 0.7).blur(radius: h * 0.16).offset(x: -w * 0.1, y: h * 0.35)
+                }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// A schematic of one Full Screen layout: the backdrop, the artwork and three lines of type
+/// (title, artist, progress), in the proportions MusicOverlayLayer uses.
+private struct MusicLayoutMiniature: View {
+    let layout: MusicSpec.FullLayout
+    let backdrop: MusicMiniatureBackdrop.Kind
+
+    var body: some View {
+        GeometryReader { g in
+            let w = g.size.width, h = g.size.height
             ZStack(alignment: .topLeading) {
-                background(w, h)
+                MusicMiniatureBackdrop(kind: backdrop)
                 switch layout {
                 case .album:
                     let s = h * 0.5
@@ -332,41 +408,36 @@ private struct MusicLayoutMiniature: View {
                 case .cover:
                     lines(width: w * 0.4, scale: h).offset(x: w * 0.08, y: h * 0.58)
                 case .lyrics:
-                    lines(width: w * 0.6, scale: h, centred: true).offset(x: w * 0.2, y: h * 0.4)
+                    verse(h).frame(width: w, height: h)
                 }
             }
         }
         .accessibilityHidden(true)
     }
 
-    @ViewBuilder private func background(_ w: CGFloat, _ h: CGFloat) -> some View {
-        if layout == .cover {
-            ZStack {
-                Self.art
-                // The shader's scrim under the type.
-                LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .center, endPoint: .bottom)
-            }
-        } else if backdrop == .albumArt {
-            ZStack {
-                Self.livingArt
-                Circle().fill(Color(red: 0.95, green: 0.55, blue: 0.35).opacity(0.45))
-                    .frame(width: h * 0.9).blur(radius: h * 0.18).offset(x: w * 0.45, y: -h * 0.2)
-            }
-        } else {
-            ZStack {
-                Self.veil
-                // A hint of the style behind, softly blurred.
-                Circle().fill(Color(red: 0.55, green: 0.70, blue: 0.80).opacity(0.25))
-                    .frame(width: h * 0.7).blur(radius: h * 0.16).offset(x: -w * 0.1, y: h * 0.35)
-            }
-        }
-    }
-
     private func artTile(_ s: CGFloat) -> some View {
         RoundedRectangle(cornerRadius: s * 0.08, style: .continuous)
-            .fill(Self.art)
+            .fill(MusicMiniatureBackdrop.art)
             .frame(width: s, height: s)
             .shadow(color: .black.opacity(0.35), radius: s * 0.08, y: s * 0.04)
+    }
+
+    /// Three lines of words, each word a bar: sung, being sung (lit, as tall as it's read), to come.
+    private func verse(_ h: CGFloat) -> some View {
+        let lines: [[CGFloat]] = [[0.26, 0.14, 0.34], [0.18, 0.40, 0.22], [0.30, 0.12, 0.24]]
+        return VStack(spacing: h * 0.10) {
+            ForEach(lines.indices, id: \.self) { l in
+                HStack(spacing: h * 0.06) {
+                    ForEach(lines[l].indices, id: \.self) { w in
+                        let lit = l == 1 && w == 1, sung = l == 0 || (l == 1 && w == 0)
+                        Capsule()
+                            .fill(lit ? Color(LyricsColors.standard.highlight) : .white.opacity(sung ? 0.92 : 0.32))
+                            .frame(width: h * lines[l][w], height: h * 0.105)
+                            .scaleEffect(lit ? 1.18 : 1)
+                    }
+                }
+            }
+        }
     }
 
     /// Title, artist and a progress bar, as white bars.
