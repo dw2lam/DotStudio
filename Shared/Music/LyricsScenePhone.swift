@@ -1,13 +1,1528 @@
 //  LyricsScenePhone.swift — the lyrics styles that are screens on a phone: Messages, Payments,
 //  Walk, Notifications (LyricScene has the rules). Our own drawings: no other app's marks or maps.
+//
+//  All four work the same way. Everything is laid out once, in init, for the whole song. A frame
+//  then poses the few lines around the cursor: whatever moves is a sum of springs released by the
+//  lines' own start times, so any moment can be drawn on its own.
 
 import AppKit
 import QuartzCore
+import CoreText
 
-final class ThreadLyricScene: LyricScene {}
+// MARK: - Type
 
-final class PaymentsLyricScene: LyricScene {}
+/// One line of the song set in a box: its words (split further where the script has no spaces, or
+/// where a word is wider than the box), their places and their times.
+private final class PhoneText {
+    struct Piece {
+        var text: String
+        var start: Double, end: Double
+        /// Sits against the piece before it, with no space.
+        var glued: Bool
+        var width: CGFloat = 0, x: CGFloat = 0, row = 0
+    }
 
-final class WalkLyricScene: LyricScene {}
+    /// How words arrive.
+    enum Look {
+        /// Not there until it's sung, then it rises into place.
+        case rise
+        /// Dim until it's sung.
+        case light
+        /// Dim until it's sung, and in the second colour while it is.
+        case tint(RGBA, RGBA)
+    }
 
-final class NoticesLyricScene: LyricScene {}
+    let pieces: [Piece]
+    let rows: Int, size: CGSize, em: CGFloat
+    private let font: CTFont, leading: CGFloat
+
+    /// `em` is the size wanted: long lines and words bring it down until they fit the box.
+    init(_ line: LyricsTrack.Line, em wanted: CGFloat, weight: NSFont.Weight, width: CGFloat, height: CGFloat) {
+        var em = wanted, parts = Self.split(line), font = LyricsText.font(.system, size: wanted, weight: weight)
+        func measure() { for i in parts.indices { parts[i].width = Self.width(parts[i].text, font) } }
+        func resize(_ k: CGFloat) { em *= k; font = LyricsText.font(.system, size: em, weight: weight); measure() }
+        measure()
+        if let w = parts.map(\.width).max(), w > width {
+            // A long word brings the line's type down; one far too long breaks instead.
+            resize(max(width / w, 0.6) * 0.99)
+            if width / w < 0.6 {
+                parts = parts.flatMap { $0.width > width ? Self.broken($0, font, width) : [$0] }
+                measure()
+                if let w = parts.map(\.width).max(), w > width { resize(width / w * 0.99) }
+            }
+        }
+        var laid = Self.wrap(parts, space: em * 0.25, width: width), lead = em * 1.2
+        for _ in 0..<24 where CGFloat(laid.lines.count) * lead > height {
+            resize(0.92)
+            lead = em * 1.2
+            laid = Self.wrap(parts, space: em * 0.25, width: width)
+        }
+        let box = laid.lines.max() ?? 0, rtl = Self.isRTL(line.text)
+        for i in parts.indices {
+            parts[i].row = laid.place[i].line
+            parts[i].x = rtl ? box - laid.place[i].x - parts[i].width : laid.place[i].x
+        }
+        pieces = parts
+        rows = max(laid.lines.count, 1)
+        leading = lead
+        size = CGSize(width: box, height: CGFloat(rows) * lead)
+        self.em = em
+        self.font = font
+    }
+
+    // Layers, built when the line comes near.
+    private(set) var layer: CALayer?
+    private var words: [CALayer] = []
+    private var home: [CGPoint] = []
+    private var posed: [(o: Float, y: CGFloat, c: Int)] = []
+    private var lastT = Double.nan
+    private var ramp: [CGColor] = []
+
+    func build(color: RGBA, scale: CGFloat) -> CALayer {
+        let box = CALayer()
+        box.bounds = CGRect(origin: .zero, size: size)
+        box.anchorPoint = .zero
+        words = []; home = []; posed = []; lastT = .nan; ramp = []
+        for p in pieces {
+            let g = PhoneKit.type(p.text, font: font, color: color, scale: scale)
+            let base = size.height - (CGFloat(p.row) + 0.5) * leading - em * 0.35
+            g.layer.position = CGPoint(x: p.x + g.layer.bounds.width / 2, y: base - g.descent + g.layer.bounds.height / 2)
+            g.layer.opacity = 0
+            box.addSublayer(g.layer)
+            words.append(g.layer); home.append(g.layer.position); posed.append((0, 0, -1))
+        }
+        layer = box
+        return box
+    }
+
+    func drop() { layer = nil; words = []; home = []; posed = [] }
+
+    func pose(_ t: Double, _ look: Look, still: Bool) {
+        guard let first = pieces.first, let last = pieces.last else { return }
+        let done = max(last.end, last.start) + 1.4, early = first.start - 0.2
+        if (lastT >= done && t >= done) || (lastT <= early && t <= early) { return }
+        lastT = t
+        for i in pieces.indices {
+            let at = pieces[i].start - 0.05
+            let next = i + 1 < pieces.count ? pieces[i + 1].start : max(last.end, last.start) + 0.5
+            let on = LyricsEase.smooth(LyricsEase.ramp(t, from: at, 0.14)), past = LyricsEase.smooth(LyricsEase.ramp(t, from: next, 0.45))
+            var o = 0.0, y: CGFloat = 0, c = -1
+            switch look {
+            case .rise:
+                o = on * (1 - 0.24 * past)
+                if !still, t < at + 1.2 { y = -0.42 * em * CGFloat(1 - LyricsEase.spring(t - at, response: 0.34, damping: 0.66)) }
+            case .light:
+                o = 0.30 + on * (0.70 - 0.12 * past)
+                if !still, t > at, t < next + 0.45 { y = 0.07 * em * CGFloat(LyricsEase.spring(t - at, response: 0.3, damping: 0.7) * (1 - past)) }
+            case .tint(let plain, let hot):
+                o = 0.36 + on * 0.64
+                c = Int(((1 - past) * on * 8).rounded())
+                if ramp.isEmpty { ramp = (0...8).map { plain.mixed(hot, Double($0) / 8).cg } }
+            }
+            if posed[i].o != Float(o) { words[i].opacity = Float(o); posed[i].o = Float(o) }
+            if posed[i].y != y { words[i].position = CGPoint(x: home[i].x, y: home[i].y + y); posed[i].y = y }
+            if c != posed[i].c { (words[i] as? CAShapeLayer)?.fillColor = ramp[c]; posed[i].c = c }
+        }
+    }
+
+    // Setting
+
+    private static func width(_ s: String, _ f: CTFont) -> CGFloat {
+        CGFloat(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(NSAttributedString(string: s, attributes: [.font: f as NSFont])), nil, nil, nil))
+    }
+
+    /// Scripts written without spaces may break between any two characters.
+    private static func breaks(_ c: Character) -> Bool {
+        guard let v = c.unicodeScalars.first?.value else { return false }
+        switch v {
+        case 0x0E00...0x0FFF, 0x1000...0x109F, 0x1780...0x17FF, 0x2E80...0x312F, 0x31A0...0x9FFF, 0xF900...0xFAFF, 0xFF00...0xFFEF, 0x20000...0x3FFFF: return true
+        default: return false
+        }
+    }
+    private static let closers = Set("、。，．・：；？！）」』】〕〉》’”…ーぁぃぅぇぉっゃゅょァィゥェォッャュョ々!?,.)")
+    private static let openers = Set("（「『【〔〈《‘“(")
+
+    static func isRTL(_ s: String) -> Bool {
+        for u in s.unicodeScalars where u.properties.isAlphabetic {
+            return (0x0590...0x08FF).contains(u.value) || (0xFB1D...0xFDFF).contains(u.value) || (0xFE70...0xFEFF).contains(u.value)
+        }
+        return false
+    }
+
+    private static func split(_ line: LyricsTrack.Line) -> [Piece] {
+        var out: [Piece] = []
+        for w in line.words {
+            let text = String(w.text.map { $0.isNewline || $0 == "\t" ? " " : $0 })
+            var runs: [String] = [], open = false
+            for c in text {
+                if breaks(c) || runs.last?.last.map(breaks) == true {
+                    if !runs.isEmpty, open || closers.contains(c) { runs[runs.count - 1].append(c) } else { runs.append(String(c)) }
+                } else if runs.isEmpty { runs.append(String(c)) } else { runs[runs.count - 1].append(c) }
+                open = openers.contains(c)
+            }
+            // No space between two characters of a script that doesn't use them.
+            let joins = out.last?.text.last.map(breaks) == true && text.first.map(breaks) == true
+            out += spread(runs, w.start, w.end, glued: joins)
+        }
+        return out
+    }
+
+    /// A word's parts, each with its share of the word's time.
+    private static func spread(_ runs: [String], _ start: Double, _ end: Double, glued: Bool) -> [Piece] {
+        let total = Double(max(runs.reduce(0) { $0 + $1.count }, 1))
+        var at = 0.0
+        return runs.enumerated().map { i, r in
+            let a = start + (end - start) * at / total
+            at += Double(r.count)
+            return Piece(text: r, start: a, end: start + (end - start) * at / total, glued: i > 0 || glued)
+        }
+    }
+
+    private static func broken(_ p: Piece, _ f: CTFont, _ width: CGFloat) -> [Piece] {
+        if isRTL(p.text) { return [p] }      // joined letters: it shrinks
+        var runs = [""]
+        for c in p.text {
+            if !runs[runs.count - 1].isEmpty, Self.width(runs[runs.count - 1] + String(c), f) > width { runs.append("") }
+            runs[runs.count - 1].append(c)
+        }
+        return spread(runs, p.start, p.end, glued: p.glued)
+    }
+
+    /// LyricsText.wrap, minding the pieces that take no space between them.
+    private static func wrap(_ parts: [Piece], space: CGFloat, width: CGFloat) -> (place: [(line: Int, x: CGFloat)], lines: [CGFloat]) {
+        func lay(_ limit: CGFloat) -> (place: [(line: Int, x: CGFloat)], lines: [CGFloat]) {
+            var place: [(line: Int, x: CGFloat)] = [], lines: [CGFloat] = [], x: CGFloat = 0
+            for (i, p) in parts.enumerated() {
+                let gap = i == 0 || x == 0 || p.glued ? 0 : space
+                if x > 0, x + gap + p.width > limit { lines.append(x); x = 0; place.append((lines.count, 0)); x = p.width; continue }
+                place.append((lines.count, x + gap))
+                x += gap + p.width
+            }
+            if !parts.isEmpty { lines.append(x) }
+            return (place, lines)
+        }
+        let loose = lay(width)
+        guard loose.lines.count > 1 else { return loose }
+        var lo = parts.map(\.width).max() ?? 0, hi = width
+        for _ in 0..<12 { let m = (lo + hi) / 2; if lay(m).lines.count <= loose.lines.count { hi = m } else { lo = m } }
+        return lay(hi)
+    }
+}
+
+// MARK: - Drawing
+
+private enum PhoneKit {
+    /// A run of type as outlines, or as a picture where the font has only pictures (emoji).
+    static func type(_ s: String, font: CTFont, color: RGBA, scale: CGFloat) -> (layer: CALayer, width: CGFloat, descent: CGFloat) {
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: s, attributes: [.font: font as NSFont, .foregroundColor: NSColor(cgColor: color.cg) ?? .white]))
+        let pictures = (CTLineGetGlyphRuns(line) as! [CTRun]).contains { run in
+            let f = (CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName] as! CTFont
+            return CTFontGetSymbolicTraits(f).contains(.traitColorGlyphs)
+        }
+        guard pictures else {
+            let o = LyricsText.outline(s, font: font)
+            return (LyricsText.layer(o, color: color, scale: scale), o.width, o.descent)
+        }
+        var a: CGFloat = 0, d: CGFloat = 0
+        let w = CGFloat(CTLineGetTypographicBounds(line, &a, &d, nil))
+        let l = CALayer()
+        l.bounds = CGRect(x: 0, y: 0, width: max(w, 1), height: max(a + d, 1))
+        l.contentsScale = scale
+        l.contents = picture(l.bounds.size, scale) { c in c.textPosition = CGPoint(x: 0, y: d); CTLineDraw(line, c) }
+        return (l, w, d)
+    }
+
+    static func picture(_ size: CGSize, _ scale: CGFloat, _ draw: (CGContext) -> Void) -> CGImage? {
+        guard let c = CGContext(data: nil, width: max(Int((size.width * scale).rounded(.up)), 1), height: max(Int((size.height * scale).rounded(.up)), 1),
+                                bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
+        c.scaleBy(x: scale, y: scale)
+        draw(c)
+        return c.makeImage()
+    }
+
+    /// Small type on one line, no wider than `width`: it shrinks a little, then loses its end.
+    static func label(_ s: String, size: CGFloat, weight: NSFont.Weight, color: RGBA, scale: CGFloat, width: CGFloat = .infinity) -> CALayer {
+        var text = s, font = LyricsText.font(.system, size: size, weight: weight)
+        func wide() -> CGFloat { CGFloat(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font as NSFont])), nil, nil, nil)) }
+        let w = wide()
+        if w > width {
+            font = LyricsText.font(.system, size: size * max(width / w, 0.75), weight: weight)
+            while wide() > width, text.count > 2 { text = String(text.dropLast(text.hasSuffix("…") ? 2 : 1)) + "…" }
+        }
+        return type(text, font: font, color: color, scale: scale).layer
+    }
+
+    private static let symbols = NSCache<NSString, CGImage>()
+
+    /// A generic system symbol, centred in a square `box` wide.
+    static func symbol(_ name: String, box: CGFloat, color: RGBA, scale: CGFloat) -> CALayer {
+        let l = CALayer()
+        l.bounds = CGRect(x: 0, y: 0, width: box, height: box)
+        l.contentsScale = scale
+        let key = "\(name)|\(box)|\(scale)|\(color)" as NSString
+        if let i = symbols.object(forKey: key) { l.contents = i; return l }
+        guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: box * 0.8, weight: .semibold)) else { return l }
+        let k = min(box / max(image.size.width, 1), box / max(image.size.height, 1), 1)
+        let size = CGSize(width: image.size.width * k, height: image.size.height * k)
+        let made = picture(l.bounds.size, scale) { c in
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: c, flipped: false)
+            image.draw(in: CGRect(x: (box - size.width) / 2, y: (box - size.height) / 2, width: size.width, height: size.height))
+            NSGraphicsContext.restoreGraphicsState()
+            c.setBlendMode(.sourceAtop)
+            c.setFillColor(color.cg)
+            c.fill(l.bounds)
+        }
+        if let made { symbols.setObject(made, forKey: key); l.contents = made }
+        return l
+    }
+
+    static func box(_ size: CGSize, radius: CGFloat, color: RGBA) -> CALayer {
+        let l = CALayer()
+        l.bounds = CGRect(origin: .zero, size: size)
+        l.cornerRadius = min(radius, size.width / 2, size.height / 2)
+        l.cornerCurve = .continuous
+        l.backgroundColor = color.cg
+        return l
+    }
+
+    /// A rounded box with a radius for each corner: bottom-left, bottom-right, top-right, top-left.
+    static func rounded(_ r: CGRect, _ bl: CGFloat, _ br: CGFloat, _ tr: CGFloat, _ tl: CGFloat) -> CGPath {
+        let p = CGMutablePath()
+        p.move(to: CGPoint(x: r.midX, y: r.minY))
+        p.addArc(tangent1End: CGPoint(x: r.maxX, y: r.minY), tangent2End: CGPoint(x: r.maxX, y: r.midY), radius: br)
+        p.addArc(tangent1End: CGPoint(x: r.maxX, y: r.maxY), tangent2End: CGPoint(x: r.midX, y: r.maxY), radius: tr)
+        p.addArc(tangent1End: CGPoint(x: r.minX, y: r.maxY), tangent2End: CGPoint(x: r.minX, y: r.midY), radius: tl)
+        p.addArc(tangent1End: CGPoint(x: r.minX, y: r.minY), tangent2End: CGPoint(x: r.midX, y: r.minY), radius: bl)
+        p.closeSubpath()
+        return p
+    }
+
+    static func shape(_ path: CGPath, fill: RGBA?, scale: CGFloat) -> CAShapeLayer {
+        let l = CAShapeLayer()
+        l.path = path
+        l.fillColor = fill?.cg
+        l.contentsScale = scale
+        return l
+    }
+
+    /// The scene's clock: the song begins on a late evening of its own.
+    static func clock(_ t: Double, seed: UInt64) -> String {
+        let m = 21 * 60 + 8 + Int(seed % 140) + Int(max(t, 0) / 60)
+        return String(format: "%d:%02d", m / 60 % 24, m % 60)
+    }
+
+    /// What's around the words waits for the host's title card to leave.
+    static func arrival(_ t: Double, first: Double) -> Double {
+        first < 2 ? 1 : LyricsEase.smooth(LyricsEase.ramp(t, from: first - 0.8, 0.6))
+    }
+}
+
+/// Figures that change every frame: one path, put together from glyphs kept ready.
+private final class PhoneFigures {
+    let layer = CAShapeLayer()
+    private let glyphs: [Character: (path: CGPath, width: CGFloat)]
+    private let fromRight: Bool
+    private var shown = ""
+
+    init(size: CGFloat, weight: NSFont.Weight, color: RGBA, scale: CGFloat, fromRight: Bool, extra: String = "") {
+        let font: CTFont = NSFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
+        var g: [Character: (CGPath, CGFloat)] = [:]
+        for c in "0123456789$.,-" + extra { let o = LyricsText.outline(String(c), font: font); g[c] = (o.path, o.width) }
+        glyphs = g
+        self.fromRight = fromRight
+        layer.fillColor = color.cg
+        layer.contentsScale = scale
+    }
+
+    func set(_ s: String) {
+        guard s != shown else { return }
+        shown = s
+        let p = CGMutablePath()
+        var x: CGFloat = fromRight ? -s.reduce(0) { $0 + (glyphs[$1]?.width ?? 0) } : 0
+        for c in s { if let g = glyphs[c] { p.addPath(g.path, transform: CGAffineTransform(translationX: x, y: 0)); x += g.width } }
+        layer.path = p
+    }
+}
+
+/// The lines near the cursor, in order, built as they come and dropped as they go.
+private final class PhoneDeck<Node> {
+    let layer = CALayer()
+    private(set) var nodes: [Int: (node: Node, layer: CALayer)] = [:]
+    /// Later lines over earlier ones, or under them.
+    private let newestOnTop: Bool
+    private let make: (Int) -> (Node, CALayer)
+    private let drop: (Node) -> Void
+
+    init(newestOnTop: Bool = true, make: @escaping (Int) -> (Node, CALayer), drop: @escaping (Node) -> Void) {
+        self.newestOnTop = newestOnTop; self.make = make; self.drop = drop
+    }
+
+    func show(_ range: Range<Int>) {
+        for (i, n) in nodes where !range.contains(i) { n.layer.removeFromSuperlayer(); drop(n.node); nodes[i] = nil }
+        for i in range where nodes[i] == nil {
+            let (n, l) = make(i)
+            let under = nodes.keys.filter { newestOnTop ? $0 < i : $0 > i }.count
+            layer.insertSublayer(l, at: UInt32(under))
+            nodes[i] = (n, l)
+        }
+    }
+}
+
+extension CALayer {
+    fileprivate func fade(_ o: Double) {
+        let f = Float(min(max(o, 0), 1))
+        if opacity != f { opacity = f }
+        if isHidden != (f <= 0) { isHidden = f <= 0 }
+    }
+    fileprivate func put(_ p: CGPoint) { if position != p { position = p } }
+}
+
+/// Without motion the screens don't scroll: they fill from the top, then start afresh.
+private struct PhonePages {
+    var page: [Int] = [], offset: [CGFloat] = []
+    /// `advance` is what each item pushes the next by, `full` what it needs itself.
+    init(advance: [CGFloat], full: [CGFloat], room: CGFloat) {
+        var p = 0, y: CGFloat = 0
+        for i in advance.indices {
+            if y > 0, y + full[i] > room { p += 1; y = 0 }
+            page.append(p); offset.append(y)
+            y += advance[i]
+        }
+    }
+}
+
+/// How many lines have started by `t`.
+private func started(_ starts: [Double], _ t: Double) -> Int {
+    var lo = 0, hi = starts.count
+    while lo < hi { let m = (lo + hi) / 2; if starts[m] <= t { lo = m + 1 } else { hi = m } }
+    return lo
+}
+
+// MARK: - Messages
+
+final class ThreadLyricScene: LyricScene {
+    private enum Ink {
+        static let mine = RGBA(0.87, 0.29, 0.20), theirs = RGBA(0.155, 0.165, 0.195)
+        static let text = RGBA(1, 1, 1), small = RGBA(0.56, 0.57, 0.62), dots = RGBA(0.72, 0.73, 0.78)
+    }
+
+    private struct Bubble {
+        var text: PhoneText
+        var size: CGSize
+        var mine: Bool
+        /// Last of its run: the corner it speaks from is drawn in.
+        var speaks: Bool
+        var reaction: String?
+        var delivered: Bool
+        var stamp: String?
+        /// Where its top is in the thread, and what it adds to the thread's length.
+        var top: CGFloat, advance: CGFloat
+        var at: Double
+        /// When the dots show before it.
+        var typing: Double?
+        var stampAt: Double
+        var stampHeight: CGFloat
+        var line: LyricsTrack.Line
+    }
+
+    private final class Node {
+        let box: CALayer, text: PhoneText
+        var stamp: CALayer?, reaction: CALayer?, delivered: CALayer?
+        init(box: CALayer, text: PhoneText) { self.box = box; self.text = text }
+    }
+
+    private var bubbles: [Bubble] = []
+    private var starts: [Double] = []
+    private var deck: PhoneDeck<Node>!
+    private let header = CALayer(), typing = CALayer()
+    private var dots: [CALayer] = []
+    private var column = CGRect.zero, floor: CGFloat = 0, dotsHeight: CGFloat = 0
+    private var pages: PhonePages?
+    private static let lead = 0.16
+
+    override init(track: LyricsTrack, context c: LyricSceneContext) {
+        super.init(track: track, context: c)
+        let u = c.unit, s = c.safe, small = min(max(c.typeScale, 0.8), 1.25) * 0.025 * u
+        let em = 0.070 * u * c.typeScale, pad = CGSize(width: 0.44 * em, height: 0.30 * em)
+        let wide = min(s.width * 0.96, 1.30 * u)
+        column = CGRect(x: s.midX - wide / 2, y: s.minY, width: wide, height: s.height)
+        floor = s.minY + 0.10 * s.height
+        dotsHeight = em * 1.2 + 2 * pad.height
+        let most = wide * min(0.66 * max(c.typeScale, 1), 0.9) - 2 * pad.width
+
+        var coin = LyricsSeed(c.seed, 1)
+        var side = coin.next() < 0.5, left = 0, lastReaction = -3, lastStamp = 0, y: CGFloat = 0
+        let lines = track.lines
+        // Whose each line is: runs of one to three.
+        var mine: [Bool] = []
+        for i in lines.indices {
+            if left == 0 {
+                side.toggle()
+                var r = LyricsSeed(c.seed, 1000 + i)
+                let k = r.next()
+                left = k < 0.42 ? 1 : k < 0.86 ? 2 : 3
+            }
+            left -= 1
+            mine.append(side)
+        }
+        for (i, line) in lines.enumerated() {
+            var r = LyricsSeed(c.seed, 5000 + i)
+            let text = PhoneText(line, em: em, weight: .semibold, width: most, height: s.height * 0.60 - 2 * pad.height)
+            let size = CGSize(width: max(text.size.width + 2 * pad.width, dotsHeight * 1.05), height: text.size.height + 2 * pad.height)
+            let before = i > 0 ? lines[i - 1].end : 0, quiet = line.start - before
+            let at = max(line.start - Self.lead, i > 0 ? lines[i - 1].start + 0.05 : 0)
+            let ends = i + 1 < lines.count ? lines[i + 1].start : .infinity
+            let dots: Double? = i == 0 ? (line.start > 1.2 ? max(line.start - 2.4, line.start < 2 ? 0.1 : line.start - 0.8) : nil)
+                : quiet > 1.1 ? before + 0.45 : nil
+            var stamp: String?
+            if i > 0, quiet > 4 || (i - lastStamp > 7 && r.next() < 0.4) { stamp = "Today \(PhoneKit.clock(line.start, seed: c.seed))"; lastStamp = i }
+            var reaction: String?
+            if i - lastReaction > 2, line.words.count > 2, r.next() < 0.34 {
+                reaction = ["heart.fill", "hand.thumbsup.fill", "star.fill", "sparkles", "exclamationmark.2"][Int(r.next() * 5)]
+                lastReaction = i
+            }
+            let speaks = i + 1 == lines.count || mine[i + 1] != mine[i]
+            let delivered = mine[i] && speaks && ends - line.end > 0.9 && r.next() < 0.75
+            let stampHeight = stamp == nil ? 0 : small * 2.6
+            var gap = i == 0 ? 0 : (stamp != nil ? 0 : mine[i] == mine[i - 1] ? 0.012 * u : 0.030 * u)
+            if reaction != nil { gap += 0.022 * u }
+            let advance = stampHeight + gap + size.height
+            bubbles.append(Bubble(text: text, size: size, mine: mine[i], speaks: speaks, reaction: reaction, delivered: delivered, stamp: stamp,
+                                  top: y + stampHeight + gap, advance: advance, at: at, typing: dots, stampAt: dots ?? at, stampHeight: stampHeight, line: line))
+            y += advance + (delivered ? small * 1.7 : 0)
+            starts.append(dots ?? at)
+        }
+        if c.reduceMotion {
+            let extra = bubbles.map { $0.delivered ? small * 1.7 : 0 }
+            pages = PhonePages(advance: zip(bubbles, extra).map { $0.advance + $1 }, full: zip(bubbles, extra).map { $0.advance + $1 }, room: s.maxY - 0.09 * u - s.minY)
+        }
+
+        deck = PhoneDeck(make: { [unowned self] in self.make($0) }, drop: { $0.text.drop() })
+        root.addSublayer(deck.layer)
+
+        // Whose thread it is.
+        let disc = PhoneKit.box(CGSize(width: small * 1.9, height: small * 1.9), radius: small, color: Ink.mine.mixed(.black, 0.25))
+        let initial = PhoneKit.label(String((c.artist.isEmpty ? c.title : c.artist).first ?? "♪").uppercased(), size: small * 0.95, weight: .bold, color: Ink.text, scale: c.scale)
+        initial.position = CGPoint(x: small * 0.95, y: small * 0.95)
+        disc.addSublayer(initial)
+        let name = PhoneKit.label(c.title, size: small, weight: .semibold, color: Ink.small.mixed(.white, 0.45), scale: c.scale, width: wide * 0.6)
+        let all = disc.bounds.width + small * 0.5 + name.bounds.width
+        disc.position = CGPoint(x: s.midX - all / 2 + disc.bounds.width / 2, y: s.maxY - small)
+        name.position = CGPoint(x: s.midX + all / 2 - name.bounds.width / 2, y: s.maxY - small)
+        header.addSublayer(disc); header.addSublayer(name)
+        root.addSublayer(header)
+
+        let d = dotsHeight, p = PhoneKit.rounded(CGRect(x: 0, y: 0, width: d * 1.45, height: d), d / 2, d / 2, d / 2, d / 2)
+        typing.bounds = CGRect(x: 0, y: 0, width: d * 1.45, height: d)
+        typing.addSublayer(PhoneKit.shape(p, fill: .white, scale: c.scale))
+        for k in 0..<3 {
+            let dot = PhoneKit.box(CGSize(width: d * 0.17, height: d * 0.17), radius: d, color: Ink.dots)
+            dot.position = CGPoint(x: d * (0.725 + 0.29 * CGFloat(k - 1)), y: d / 2)
+            typing.addSublayer(dot)
+            dots.append(dot)
+        }
+        typing.isHidden = true
+        root.addSublayer(typing)
+    }
+
+    private func make(_ i: Int) -> (Node, CALayer) {
+        let b = bubbles[i], c = context, u = c.unit, r = min(b.size.height / 2, 0.62 * b.text.em)
+        let holder = CALayer(), box = CALayer()
+        box.bounds = CGRect(origin: .zero, size: b.size)
+        // It grows out of the corner it speaks from.
+        box.anchorPoint = CGPoint(x: b.mine ? 1 : 0, y: 0)
+        let own = b.speaks ? r * 0.28 : r
+        let bg = PhoneKit.shape(PhoneKit.rounded(box.bounds, b.mine ? r : own, b.mine ? own : r, r, r), fill: b.mine ? Ink.mine : Ink.theirs, scale: c.scale)
+        box.addSublayer(bg)
+        let words = b.text.build(color: Ink.text, scale: c.scale)
+        words.position = CGPoint(x: PhoneText.isRTL(b.line.text) ? b.size.width - b.text.size.width - 0.44 * b.text.em : min(0.44 * 0.070 * u * c.typeScale, (b.size.width - b.text.size.width) / 2),
+                                 y: (b.size.height - b.text.size.height) / 2)
+        box.addSublayer(words)
+        holder.addSublayer(box)
+        let n = Node(box: box, text: b.text), small = min(max(c.typeScale, 0.8), 1.25) * 0.025 * u
+        if let s = b.reaction {
+            let d = 0.062 * u * min(max(c.typeScale, 0.8), 1.2)
+            let disc = PhoneKit.box(CGSize(width: d, height: d), radius: d, color: RGBA(0.26, 0.275, 0.32))
+            disc.cornerCurve = .circular
+            disc.borderColor = RGBA.black.cg
+            disc.borderWidth = d * 0.07
+            let mark = PhoneKit.symbol(s, box: d * 0.5, color: s == "heart.fill" ? RGBA(1, 0.44, 0.50) : RGBA(1, 0.80, 0.36), scale: c.scale)
+            mark.position = CGPoint(x: d / 2, y: d / 2)
+            disc.addSublayer(mark)
+            disc.position = CGPoint(x: b.mine ? d * 0.02 : b.size.width - d * 0.02, y: b.size.height + d * 0.06)
+            box.addSublayer(disc)
+            n.reaction = disc
+        }
+        if let s = b.stamp {
+            let l = PhoneKit.label(s, size: small, weight: .medium, color: Ink.small, scale: c.scale)
+            holder.addSublayer(l); n.stamp = l
+        }
+        if b.delivered {
+            let l = PhoneKit.label("Delivered", size: small * 0.9, weight: .medium, color: Ink.small, scale: c.scale)
+            holder.addSublayer(l); n.delivered = l
+        }
+        return (n, holder)
+    }
+
+    private func spring(_ x: Double, _ response: Double, _ damping: Double) -> Double {
+        x <= 0 ? 0 : x > 2.5 ? 1 : LyricsEase.spring(x, response: response, damping: damping)
+    }
+
+    override func render(at t: Double) {
+        guard !bubbles.isEmpty else { return }
+        let c = context, u = c.unit, s = c.safe, still = c.reduceMotion, small = min(max(c.typeScale, 0.8), 1.25) * 0.025 * u
+        let n = started(starts, t), now = n - 1
+        header.fade(PhoneKit.arrival(t, first: track.lines[0].start))
+        // How far the thread has scrolled: what each bubble adds, as it adds it.
+        var scroll: CGFloat = 0, seen = 0
+        if let last = bubbles[..<n].last {
+            let from = max(n - 8, 0)
+            scroll = bubbles[from].top - (bubbles[from].advance - bubbles[from].size.height)
+            for i in from..<n {
+                let b = bubbles[i]
+                scroll += b.stampHeight * CGFloat(spring(t - b.stampAt, 0.5, 0.95))
+                scroll += (b.advance - b.stampHeight) * CGFloat(spring(t - b.at, 0.46, 0.86))
+                if b.delivered { scroll += small * 1.7 * CGFloat(spring(t - b.line.end - 0.35, 0.5, 0.95)) }
+            }
+            if let d = last.typing { scroll += (dotsHeight + 0.03 * u) * CGFloat(spring(t - d, 0.46, 0.95) - spring(t - last.at, 0.46, 0.86)) }
+        }
+        // The lines that still show.
+        seen = now
+        while seen > 0, bubbles[seen - 1].top - bubbles[seen - 1].size.height + s.height > scroll - floor + s.minY, now - seen < 24 { seen -= 1 }
+        if let pages { while seen > 0, pages.page[seen - 1] >= pages.page[max(now, 0)] - 1 { seen -= 1 }; while seen < now, pages.page[seen] < pages.page[now] - 1 { seen += 1 } }
+        deck.show(n == 0 ? 0..<0 : max(seen, 0)..<n)
+
+        for (i, e) in deck.nodes {
+            let b = bubbles[i], node = e.node
+            var top: CGFloat, shade = 1.0
+            if let pages {
+                let p = pages.page[i], next = pages.page.firstIndex(of: p + 1)
+                top = s.maxY - 0.09 * u - pages.offset[i] - (b.advance - b.size.height)
+                if let next { shade = 1 - LyricsEase.ramp(t, from: bubbles[next].stampAt, 0.25) }
+            } else {
+                top = floor + scroll - b.top
+                shade = LyricsEase.smooth(Double((s.maxY - small * 2.4 - top) / (0.16 * u)))
+            }
+            e.layer.fade(shade)
+            guard shade > 0 else { continue }
+            let x = b.mine ? column.maxX : column.minX
+            node.box.put(CGPoint(x: x, y: top - b.size.height))
+            let grow = still ? 1 : 0.62 + 0.38 * spring(t - b.at, 0.40, 0.68)
+            let m = CGAffineTransform(scaleX: CGFloat(grow), y: CGFloat(grow))
+            if node.box.affineTransform() != m { node.box.setAffineTransform(m) }
+            node.box.fade(LyricsEase.ramp(t, from: b.at, still ? 0.25 : 0.11))
+            b.text.pose(t, .rise, still: still)
+            if let r = node.reaction {
+                let at = b.line.end + 0.35, k = still ? 1 : spring(t - at, 0.36, 0.55)
+                r.fade(LyricsEase.ramp(t, from: at, still ? 0.25 : 0.08))
+                let m = CGAffineTransform(scaleX: CGFloat(0.3 + 0.7 * k), y: CGFloat(0.3 + 0.7 * k))
+                if r.affineTransform() != m { r.setAffineTransform(m) }
+            }
+            if let l = node.stamp { l.put(CGPoint(x: s.midX, y: top + (b.advance - b.size.height) - b.stampHeight * 0.55)); l.fade(LyricsEase.ramp(t, from: b.stampAt, 0.3)) }
+            if let l = node.delivered {
+                l.put(CGPoint(x: column.maxX - l.bounds.width / 2 - small * 0.4, y: top - b.size.height - small * 0.85))
+                l.fade(LyricsEase.ramp(t, from: b.line.end + 0.4, 0.3))
+            }
+        }
+
+        if let b = bubbles[..<n].last, let d = b.typing, t < b.at + 0.12 {
+            var top = floor + scroll - b.top
+            if let pages { top = s.maxY - 0.09 * u - pages.offset[now] - (b.advance - b.size.height) }
+            typing.put(CGPoint(x: b.mine ? column.maxX - typing.bounds.width / 2 : column.minX + typing.bounds.width / 2, y: top - dotsHeight / 2))
+            (typing.sublayers?.first as? CAShapeLayer)?.fillColor = (b.mine ? Ink.mine.mixed(.black, 0.35) : Ink.theirs).cg
+            typing.fade(LyricsEase.ramp(t, from: d, 0.2) * (1 - LyricsEase.ramp(t, from: b.at, 0.1)))
+            for (k, dot) in dots.enumerated() {
+                let wave = max(0, sin((t - d) * 2 * .pi / 1.15 - Double(k) * 0.85))
+                dot.fade(0.40 + 0.60 * wave)
+                dot.put(CGPoint(x: dot.position.x, y: dotsHeight * (0.5 + (still ? 0 : 0.075 * CGFloat(wave)))))
+            }
+        } else { typing.fade(0) }
+    }
+}
+
+// MARK: - Payments
+
+final class PaymentsLyricScene: LyricScene {
+    /// A card's colour and what's printed on it.
+    private static let cards: [(face: RGBA, ink: RGBA)] = [
+        (RGBA(0.11, 0.35, 0.27), RGBA(1, 1, 1)), (RGBA(0.95, 0.71, 0.26), RGBA(0.12, 0.08, 0.02)),
+        (RGBA(0.43, 0.17, 0.36), RGBA(1, 1, 1)), (RGBA(0.14, 0.26, 0.53), RGBA(1, 1, 1)),
+        (RGBA(0.80, 0.32, 0.22), RGBA(1, 1, 1)), (RGBA(0.93, 0.90, 0.83), RGBA(0.11, 0.10, 0.09)),
+        (RGBA(0.09, 0.44, 0.48), RGBA(1, 1, 1)),
+    ]
+    /// What it went on, and what that costs (in cents).
+    private static let kinds: [(symbol: String, name: String, low: Double, high: Double)] = [
+        ("cup.and.saucer.fill", "Late coffee", 320, 890), ("tram.fill", "Night tram", 275, 640), ("fork.knife", "Supper", 1450, 6200),
+        ("music.note", "Jukebox", 100, 450), ("ticket.fill", "Two tickets", 1800, 7400), ("book.fill", "Second-hand books", 650, 2800),
+        ("leaf.fill", "Flowers", 900, 3600), ("gift.fill", "A small present", 1200, 5200), ("umbrella.fill", "Umbrella", 1100, 2600),
+        ("bolt.fill", "Electricity", 1900, 4800), ("cart.fill", "Corner shop", 480, 3100), ("bicycle", "Bike hire", 350, 1200),
+        ("camera.fill", "Film and prints", 1300, 3900), ("moon.stars.fill", "Night porter", 500, 2000),
+    ]
+
+    private struct Payment {
+        var text: PhoneText
+        var line: LyricsTrack.Line
+        var top: CGFloat, strip: CGFloat
+        var at: Double
+        var cents: Int
+        /// The total before it.
+        var before: Int
+        var card: Int, kind: Int
+    }
+    private final class Node {
+        let card: CALayer, text: PhoneText, amount: PhoneFigures
+        init(card: CALayer, text: PhoneText, amount: PhoneFigures) { self.card = card; self.text = text; self.amount = amount }
+    }
+
+    private var payments: [Payment] = [], starts: [Double] = []
+    private var deck: PhoneDeck<Node>!
+    private var pages: PhonePages?
+    private var area = CGRect.zero, floor: CGFloat = 0, foot: CGFloat = 0, pad: CGFloat = 0, tile: CGFloat = 0, minor: CGFloat = 0
+    private let panel = CALayer()
+    private var total: PhoneReels!, count: PhoneFigures!
+    private let paid = CAShapeLayer(), paying = CALayer()
+    private var bars = CGRect.zero, barsFor = -1, highest = 1
+
+    override init(track: LyricsTrack, context c: LyricSceneContext) {
+        super.init(track: track, context: c)
+        guard !track.lines.isEmpty else { return }
+        let u = c.unit, s = c.safe, small = min(max(c.typeScale, 0.8), 1.25), still = c.reduceMotion
+        minor = 0.027 * u * small
+        let em = 0.062 * u * c.typeScale
+        pad = 0.036 * u; tile = 0.074 * u * small; foot = minor * 1.5 + pad
+        let beside = s.width > s.height * 1.2
+        let wide = min(s.width, beside ? 1.50 * u : 1.36 * u), left = s.midX - wide / 2
+        let panelWidth = beside ? 0.42 * u : wide, panelHeight = beside ? 0.34 * u : 0.22 * u
+        area = beside ? CGRect(x: left + panelWidth + 0.07 * u, y: s.minY, width: wide - panelWidth - 0.07 * u, height: s.height)
+            : CGRect(x: left, y: s.minY, width: wide, height: s.height - panelHeight - 0.05 * u)
+        floor = s.minY + (beside ? 0.10 : 0.06) * area.height
+        let textWidth = area.width - 2 * pad - tile - 0.028 * u - 0.22 * u * small
+
+        // What every line costs.
+        var y: CGFloat = 0, sum = 0, card = Int(c.seed % UInt64(Self.cards.count)), kind = Int(c.seed / 7 % UInt64(Self.kinds.count))
+        for (i, line) in track.lines.enumerated() {
+            let text = PhoneText(line, em: em, weight: .semibold, width: textWidth, height: area.height * 0.50)
+            var r = LyricsSeed(LyricsSeed.of(line.text), 0)
+            kind = (kind + 1 + Int(r.next() * Double(Self.kinds.count - 1))) % Self.kinds.count
+            let k = Self.kinds[kind], low = k.low / 100, high = k.high / 100, end = [0, 0, 50, 95, 99, 25, 40, 75, 80, 60][Int(r.next() * 10)]
+            let cents = Int(low + (high - low) * pow(r.next(), 1.6)) * 100 + end
+            let strip = pad * 0.85 + max(text.size.height, tile) + pad * 0.75
+            let at = max(line.start - 0.20, i > 0 ? track.lines[i - 1].start + 0.05 : 0)
+            payments.append(Payment(text: text, line: line, top: y, strip: strip, at: at, cents: cents, before: sum, card: card, kind: kind))
+            starts.append(at)
+            y += strip; sum += cents; highest = max(highest, cents)
+            card = (card + 1 + Int(r.next() * Double(Self.cards.count - 1))) % Self.cards.count
+        }
+        if still { pages = PhonePages(advance: payments.map(\.strip), full: payments.map { $0.strip + foot }, room: area.height) }
+        deck = PhoneDeck(make: { [unowned self] in self.make($0) }, drop: { $0.text.drop() })
+        root.addSublayer(deck.layer)
+
+        // What it has come to.
+        let grey = RGBA(0.58, 0.59, 0.64)
+        let title = PhoneKit.label("Spent tonight", size: minor, weight: .medium, color: grey, scale: c.scale, width: panelWidth)
+        let reelWidth = beside ? panelWidth : wide * 0.52
+        total = PhoneReels(size: 0.12 * u, width: reelWidth, most: sum, color: .white, scale: c.scale, still: still)
+        count = PhoneFigures(size: minor, weight: .medium, color: grey, scale: c.scale, fromRight: false, extra: "payments of")
+        let topY = beside ? s.midY + panelHeight / 2 : s.maxY
+        title.position = CGPoint(x: left + title.bounds.width / 2, y: topY - title.bounds.height / 2)
+        total.layer.position = CGPoint(x: left, y: topY - title.bounds.height - 0.012 * u - total.height)
+        let base = total.layer.position.y - 0.015 * u
+        bars = beside ? CGRect(x: left, y: base - 0.12 * u, width: panelWidth, height: 0.085 * u)
+            : CGRect(x: left + wide * 0.58, y: total.layer.position.y + 0.02 * u, width: wide * 0.42, height: 0.10 * u)
+        count.layer.position = CGPoint(x: left, y: beside ? bars.minY - minor * 1.7 : base - minor)
+        let n = payments.count, step = bars.width / CGFloat(max(n, 12))
+        let stubs = CGMutablePath()
+        for i in 0..<n { stubs.addRect(CGRect(x: bars.minX + CGFloat(i) * step, y: bars.minY, width: step * 0.66, height: max(0.003 * u, 0.5))) }
+        panel.addSublayer(PhoneKit.shape(stubs, fill: RGBA(1, 1, 1, 0.18), scale: c.scale))
+        paid.fillColor = RGBA(1, 1, 1, 0.42).cg
+        paid.contentsScale = c.scale
+        paying.anchorPoint = .zero
+        for l in [paid, paying, title, total.layer, count.layer] { panel.addSublayer(l) }
+        root.addSublayer(panel)
+    }
+
+    private func bar(_ i: Int) -> CGRect {
+        let step = bars.width / CGFloat(max(payments.count, 12))
+        return CGRect(x: bars.minX + CGFloat(i) * step, y: bars.minY, width: step * 0.66,
+                      height: bars.height * CGFloat(0.10 + 0.90 * Double(payments[i].cents) / Double(highest)))
+    }
+
+    private func make(_ i: Int) -> (Node, CALayer) {
+        let p = payments[i], c = context, u = c.unit, look = Self.cards[p.card], kind = Self.kinds[p.kind]
+        let size = CGSize(width: area.width, height: p.strip + foot), holder = CALayer()
+        let card = PhoneKit.box(size, radius: 0.036 * u, color: look.face)
+        card.shadowPath = CGPath(roundedRect: card.bounds, cornerWidth: card.cornerRadius, cornerHeight: card.cornerRadius, transform: nil)
+        card.shadowOpacity = 0.45; card.shadowRadius = 0.016 * u; card.shadowOffset = .zero
+        let top = size.height - pad * 0.85, text = max(p.text.size.height, tile)
+        let t = PhoneKit.box(CGSize(width: tile, height: tile), radius: tile * 0.28, color: RGBA(look.ink.r, look.ink.g, look.ink.b, 0.15))
+        t.position = CGPoint(x: pad + tile / 2, y: top - (p.text.rows == 1 ? text / 2 : tile / 2))
+        let mark = PhoneKit.symbol(kind.symbol, box: tile * 0.56, color: look.ink, scale: c.scale)
+        mark.position = CGPoint(x: tile / 2, y: tile / 2)
+        t.addSublayer(mark); card.addSublayer(t)
+        let words = p.text.build(color: look.ink, scale: c.scale)
+        words.position = CGPoint(x: pad + tile + 0.028 * u, y: top - (text + p.text.size.height) / 2)
+        card.addSublayer(words)
+        let big = 0.048 * u * min(max(c.typeScale, 0.8), 1.25)
+        let amount = PhoneFigures(size: big, weight: .semibold, color: look.ink, scale: c.scale, fromRight: true)
+        amount.layer.position = CGPoint(x: size.width - pad, y: t.position.y - big * 0.35)
+        card.addSublayer(amount.layer)
+        let faint = RGBA(look.ink.r, look.ink.g, look.ink.b, 0.72)
+        let what = PhoneKit.label(kind.name, size: minor, weight: .medium, color: faint, scale: c.scale)
+        what.position = CGPoint(x: pad + tile + 0.028 * u + what.bounds.width / 2, y: foot * 0.5 + pad * 0.1)
+        let when = PhoneKit.label(PhoneKit.clock(p.line.start, seed: c.seed), size: minor, weight: .medium, color: faint, scale: c.scale)
+        when.position = CGPoint(x: size.width - pad - when.bounds.width / 2, y: what.position.y)
+        card.addSublayer(what); card.addSublayer(when)
+        holder.addSublayer(card)
+        return (Node(card: card, text: p.text, amount: amount), holder)
+    }
+
+    /// How much of a line has been paid.
+    private func paidShare(_ p: Payment, _ t: Double) -> Double {
+        let a = p.line.words[0].start, b = max(p.line.end, a + 0.4)
+        return LyricsEase.smooth((t - a) / (b - a))
+    }
+
+    override func render(at t: Double) {
+        guard !payments.isEmpty else { return }
+        let c = context, u = c.unit, still = c.reduceMotion, n = started(starts, t), now = n - 1
+        panel.fade(PhoneKit.arrival(t, first: track.lines[0].start))
+        var scroll: CGFloat = foot
+        let from = max(n - 8, 0)
+        if n > 0 { scroll += payments[from].top }
+        for p in payments[from..<n] {
+            let x = t - p.at
+            scroll += p.strip * CGFloat(x > 2.5 ? 1 : LyricsEase.spring(x, response: 0.50, damping: 0.84))
+        }
+        var seen = max(now, 0)
+        if let pages { while seen > 0, pages.page[seen - 1] >= pages.page[now] - 1 { seen -= 1 } }
+        else { while seen > 0, floor + scroll - payments[seen - 1].top - payments[seen - 1].strip < area.maxY { seen -= 1 } }
+        deck.show(n == 0 ? 0..<0 : seen..<n)
+        for (i, e) in deck.nodes {
+            let p = payments[i], height = p.strip + foot, x = t - p.at
+            var top = floor + scroll - p.top, shade = 1.0
+            if let pages {
+                top = area.maxY - pages.offset[i]
+                if let next = pages.page.firstIndex(of: pages.page[i] + 1) { shade = 1 - LyricsEase.ramp(t, from: payments[next].at, 0.25) }
+            } else { shade = LyricsEase.smooth(Double((area.maxY - top) / (0.13 * u))) }
+            e.layer.fade(shade)
+            guard shade > 0 else { continue }
+            let land = still || x > 2.5 ? 1 : LyricsEase.spring(x, response: 0.46, damping: 0.78)
+            e.node.card.put(CGPoint(x: area.midX, y: top - height / 2 - 0.16 * u * CGFloat(1 - land)))
+            let k = CGFloat(0.93 + 0.07 * min(land, 1)), m = CGAffineTransform(scaleX: k, y: k)
+            if e.node.card.affineTransform() != m { e.node.card.setAffineTransform(m) }
+            e.node.card.fade(LyricsEase.ramp(x, from: 0, still ? 0.25 : 0.12))
+            p.text.pose(t, .light, still: still)
+            e.node.amount.set(PhoneReels.money(Int((Double(p.cents) * paidShare(p, t)).rounded())))
+        }
+        // The total rolls with the payment being made.
+        guard n > 0 else { total.set(0); count.set(""); paid.path = nil; paying.isHidden = true; barsFor = -1; return }
+        let p = payments[now], share = paidShare(p, t)
+        total.set(Double(p.before) + (still ? (Double(p.cents) * share).rounded() : Double(p.cents) * share))
+        count.set(n == 1 ? "1 payment" : "\(n) payments")
+        if barsFor != now {
+            barsFor = now
+            let path = CGMutablePath()
+            for i in 0..<now { path.addRect(bar(i)) }
+            paid.path = path
+            let face = Self.cards[p.card].face
+            paying.backgroundColor = (face.r + face.g + face.b < 1.2 ? face.mixed(.white, 0.35) : face).cg
+            paying.isHidden = false
+        }
+        var r = bar(now); r.size.height *= CGFloat(share)
+        paying.position = r.origin
+        paying.bounds = CGRect(origin: .zero, size: r.size)
+    }
+}
+
+/// An amount of money on reels, like a meter: each figure rolls the next one over.
+private final class PhoneReels {
+    let layer = CALayer(), height: CGFloat
+    private let size: CGFloat, digit: CGFloat, mark: CGFloat, still: Bool
+    private let strips: [CAShapeLayer], cells: [CALayer], commas: [CAShapeLayer], point: CAShapeLayer, sign: CAShapeLayer
+    private var last = -1.0
+
+    static func money(_ cents: Int) -> String {
+        let d = cents / 100, r = cents % 100
+        return "$" + (d >= 1000 ? "\(d / 1000),\(String(format: "%03d", d % 1000))" : "\(d)") + "." + (r < 10 ? "0" : "") + "\(r)"
+    }
+
+    /// As large as `size` while the most it will show fits `width`.
+    init(size wanted: CGFloat, width: CGFloat, most: Int, color: RGBA, scale: CGFloat, still: Bool) {
+        func face(_ s: CGFloat) -> CTFont { NSFont.monospacedDigitSystemFont(ofSize: s, weight: .semibold) }
+        let whole = LyricsText.outline(Self.money(most), font: face(wanted)).width
+        size = wanted * min(1, width / max(whole, 1))
+        let font = face(size), figures = max(String(most / 100).count, 1) + 2, size = self.size
+        self.still = still
+        height = size * 0.95
+        digit = LyricsText.outline("0", font: font).width
+        mark = LyricsText.outline(".", font: font).width
+        func one(_ s: String) -> CAShapeLayer { PhoneKit.shape(LyricsText.outline(s, font: font).path, fill: color, scale: scale) }
+        sign = one("$"); point = one(".")
+        commas = (0..<max((figures - 3) / 3, 0)).map { _ in one(",") }
+        let strip = CGMutablePath()
+        for k in 0...10 { strip.addPath(LyricsText.outline("\(k % 10)", font: font).path, transform: CGAffineTransform(translationX: 0, y: -CGFloat(k) * size)) }
+        var cells: [CALayer] = [], strips: [CAShapeLayer] = []
+        for _ in 0..<figures {
+            let cell = CALayer(), s = PhoneKit.shape(strip, fill: color, scale: scale)
+            cell.bounds = CGRect(x: 0, y: 0, width: digit, height: size * 0.95)
+            cell.anchorPoint = .zero
+            cell.masksToBounds = true
+            cell.addSublayer(s)
+            layer.addSublayer(cell)
+            cells.append(cell); strips.append(s)
+        }
+        self.cells = cells; self.strips = strips
+        for l in [sign, point] + commas { layer.addSublayer(l) }
+    }
+
+    func set(_ cents: Double) {
+        guard cents != last else { return }
+        last = cents
+        let base = size * 0.12
+        var x = digit * 1.04, unit = 1.0
+        sign.put(CGPoint(x: 0, y: base))
+        var units = [1.0]
+        for _ in 1..<cells.count { unit *= 10; units.append(unit) }
+        for k in stride(from: cells.count - 1, through: 0, by: -1) {
+            let here = units[k], raw = (cents / here).rounded(.down), under = cents - raw * here
+            // A figure turns with the last step of the ones under it.
+            let roll = still ? 0 : k == 0 ? under : max(0, under - (here - 1))
+            let at = raw.truncatingRemainder(dividingBy: 10) + roll
+            // Figures that aren't needed yet take no room.
+            let need = k < 3 ? 1 : LyricsEase.smooth((cents - here * 0.97) / (here * 0.03))
+            cells[k].put(CGPoint(x: x, y: 0))
+            cells[k].fade(need)
+            strips[k].put(CGPoint(x: 0, y: base + CGFloat(at) * size))
+            x += digit * CGFloat(need)
+            if k == 2 { point.put(CGPoint(x: x, y: base)); x += mark }
+            if k > 2, (k - 2) % 3 == 0, (k - 2) / 3 - 1 < commas.count {
+                let l = commas[(k - 2) / 3 - 1]
+                l.put(CGPoint(x: x, y: base)); l.fade(need)
+                x += mark * CGFloat(need)
+            }
+        }
+    }
+}
+
+// MARK: - Walk
+
+final class WalkLyricScene: LyricScene {
+    private enum Ink {
+        static let card = RGBA(0.058, 0.070, 0.110), text = RGBA(0.97, 0.97, 0.98), hot = RGBA(1.0, 0.73, 0.30), small = RGBA(0.60, 0.64, 0.75)
+        static let route = RGBA(1.0, 0.66, 0.22), casing = RGBA(0.05, 0.06, 0.10)
+    }
+
+    private struct Stop {
+        var text: PhoneText
+        var line: LyricsTrack.Line
+        var card: CGSize
+        var pin: CGPoint
+        /// Where the camera stands to show the pin and its card, and how close.
+        var view: CGPoint, zoom: CGFloat
+        /// The way here from the stop before.
+        var way: [CGPoint], length: CGFloat, walked: CGFloat
+        /// When the camera comes here.
+        var leave: Double, arrive: Double
+    }
+    private final class Node {
+        let pin: CALayer, card: CALayer, text: PhoneText, ring: CAShapeLayer
+        init(pin: CALayer, card: CALayer, text: PhoneText, ring: CAShapeLayer) { self.pin = pin; self.card = card; self.text = text; self.ring = ring }
+    }
+
+    private var stops: [Stop] = [], starts: [Double] = [], comes: [Double] = []
+    private let city: PhoneCity
+    private let world = CALayer(), screen = CALayer(), head = CALayer(), halo = CALayer(), odometer = CALayer()
+    private var tiles: [CALayer] = []
+    private var deck: PhoneDeck<Node>!, ways: PhoneDeck<(CAShapeLayer, CAShapeLayer)>!
+    private var distance: PhoneFigures!
+    private var stem: CGFloat = 0, pad: CGFloat = 0, minor: CGFloat = 0
+
+    override init(track: LyricsTrack, context c: LyricSceneContext) {
+        city = PhoneCity.make(size: c.size, unit: c.unit, scale: c.scale, seed: c.seed)
+        super.init(track: track, context: c)
+        guard !track.lines.isEmpty else { return }
+        let u = c.unit, s = c.safe, small = min(max(c.typeScale, 0.8), 1.25)
+        minor = 0.025 * u * small; pad = 0.030 * u; stem = 0.092 * u
+        let em = 0.066 * u * c.typeScale, most = min(s.width * 0.86, 0.92 * u * max(c.typeScale, 1)) - 2 * pad
+        let tall = min(s.height * 0.62, s.height - stem - 0.24 * u) - 2 * pad - minor * 1.5
+
+        // The walk: from crossing to crossing, far enough that the cards never meet.
+        var at = (x: city.xs.count / 2, y: city.ys.count / 2), walked: CGFloat = 0, climb = 1.0
+        let lines = track.lines
+        while city.nearWater(city.point(at.x, at.y)), at.y < city.ys.count * 2 { at.y += 1 }
+        for (i, line) in lines.enumerated() {
+            var r = LyricsSeed(c.seed, 9000 + i)
+            let text = PhoneText(line, em: em, weight: .semibold, width: most, height: tall)
+            let card = CGSize(width: max(text.size.width, 0.16 * u) + 2 * pad, height: text.size.height + 1.75 * pad + minor * 1.35)
+            var way = [city.point(at.x, at.y)]
+            if i > 0 {
+                let old = stops[i - 1].card
+                if r.next() < 0.3 { climb = -climb }
+                var best = (score: Double.infinity, x: at.x + 2, y: at.y, flat: true)
+                for dx in 0...8 {
+                    for dy in -8...8 where dx + abs(dy) > 0 {
+                        let a = city.point(at.x, at.y), b = city.point(at.x + dx, at.y + dy), w = b.x - a.x, h = b.y - a.y
+                        let apart = w >= card.width / 2 + 0.36 * old.width + 0.04 * u || h >= 0.72 * old.height + 0.05 * u || -h >= card.height + stem + 0.03 * u
+                        var score = abs(Double((w + abs(h)) / u) - 0.80) + r.next() * 0.30
+                        score += max(0, Double(w / s.width) - 0.50) * 4 + max(0, Double(abs(h) / s.height) - 0.42) * 4
+                        if !apart { score += 3 }
+                        if dy != 0, (dy > 0) != (climb > 0) { score += 0.25 }
+                        if dx == 0 { score += 0.5 }
+                        if score > best.score { continue }
+                        for flat in [true, false] {
+                            let wet = city.crosses(at.x, at.y, at.x + dx, at.y + dy, flatFirst: flat) ? 6.0 : 0
+                            if score + wet < best.score { best = (score + wet, at.x + dx, at.y + dy, flat) }
+                        }
+                    }
+                }
+                let a = way[0], b = city.point(best.x, best.y)
+                if a.x != b.x, a.y != b.y { way.append(best.flat ? CGPoint(x: b.x, y: a.y) : CGPoint(x: a.x, y: b.y)) }
+                way.append(b)
+                at = (best.x, best.y)
+            }
+            let length = zip(way, way.dropFirst()).reduce(0) { $0 + hypot($1.1.x - $1.0.x, $1.1.y - $1.0.y) }
+            walked += length
+            let pin = way[way.count - 1]
+            var leave = line.start, arrive = line.start
+            if i > 0 {
+                leave = max(min(lines[i - 1].end, line.start - 0.50), stops[i - 1].arrive)
+                arrive = max(line.start + 0.28, leave + 0.05)
+            }
+            stops.append(Stop(text: text, line: line, card: card, pin: pin, view: CGPoint(x: pin.x, y: pin.y + (stem + card.height) / 2),
+                              zoom: CGFloat(0.96 + 0.13 * r.next()), way: way, length: length, walked: walked, leave: leave, arrive: arrive))
+            starts.append(max(line.start - 0.22, i > 0 ? lines[i - 1].start + 0.05 : 0))
+            comes.append(leave)
+        }
+
+        world.anchorPoint = .zero
+        for _ in 0..<4 {
+            let l = CALayer()
+            l.anchorPoint = .zero
+            l.bounds = CGRect(origin: .zero, size: city.drawn)
+            l.contents = city.picture
+            l.isOpaque = true
+            world.addSublayer(l)
+            tiles.append(l)
+        }
+        ways = PhoneDeck(make: { [unowned self] in self.makeWay($0) }, drop: { _ in })
+        world.addSublayer(ways.layer)
+        screen.addSublayer(world)
+        let d = 0.034 * u
+        for (l, k, color) in [(halo, 2.4, RGBA(1, 0.66, 0.22, 0.30)), (head, 1.0, RGBA.white)] {
+            l.bounds = CGRect(x: 0, y: 0, width: d * k, height: d * k)
+            l.cornerRadius = d * k / 2
+            l.backgroundColor = color.cg
+            screen.addSublayer(l)
+        }
+        let core = PhoneKit.box(CGSize(width: d * 0.64, height: d * 0.64), radius: d, color: Ink.route)
+        core.cornerCurve = .circular
+        core.position = CGPoint(x: d / 2, y: d / 2)
+        head.addSublayer(core)
+        deck = PhoneDeck(make: { [unowned self] in self.make($0) }, drop: { $0.text.drop() })
+        screen.addSublayer(deck.layer)
+
+        // How far it has been.
+        distance = PhoneFigures(size: minor * 1.25, weight: .semibold, color: Ink.text, scale: c.scale, fromRight: false, extra: " km")
+        let widest = LyricsText.outline("88.88 km", font: NSFont.monospacedDigitSystemFont(ofSize: minor * 1.25, weight: .semibold)).width
+        let h = minor * 2.5, pill = PhoneKit.box(CGSize(width: widest + minor * 3.4, height: h), radius: h / 2, color: Ink.card)
+        let walker = PhoneKit.symbol("figure.walk", box: minor * 1.4, color: Ink.hot, scale: c.scale)
+        walker.position = CGPoint(x: minor * 1.4, y: h / 2)
+        distance.layer.position = CGPoint(x: minor * 2.4, y: h / 2 - minor * 0.45)
+        pill.addSublayer(walker); pill.addSublayer(distance.layer)
+        pill.position = CGPoint(x: s.minX + pill.bounds.width / 2, y: s.minY + h / 2)
+        odometer.addSublayer(pill)
+        screen.addSublayer(odometer)
+        root.addSublayer(screen)
+    }
+
+    private func makeWay(_ i: Int) -> ((CAShapeLayer, CAShapeLayer), CALayer) {
+        let u = context.unit, pts = stops[i].way, p = CGMutablePath(), holder = CALayer()
+        // Drawn about its own start, so its numbers stay small however far the walk goes.
+        let o = pts[0]
+        func q(_ k: Int) -> CGPoint { CGPoint(x: pts[k].x - o.x, y: pts[k].y - o.y) }
+        p.move(to: .zero)
+        if pts.count == 3 { p.addArc(tangent1End: q(1), tangent2End: q(2), radius: 0.024 * u) }
+        if pts.count > 1 { p.addLine(to: q(pts.count - 1)) }
+        func stroke(_ w: CGFloat, _ color: RGBA) -> CAShapeLayer {
+            let l = PhoneKit.shape(p, fill: nil, scale: context.scale)
+            l.strokeColor = color.cg
+            l.lineWidth = w * u
+            l.lineCap = .round
+            l.lineJoin = .round
+            l.position = o
+            holder.addSublayer(l)
+            return l
+        }
+        return ((stroke(0.024, Ink.casing), stroke(0.014, Ink.route)), holder)
+    }
+
+    private func make(_ i: Int) -> (Node, CALayer) {
+        let stop = stops[i], c = context, u = c.unit, holder = CALayer()
+        // A pin of our own: a disc on a stalk that comes to a point.
+        let r = 0.026 * u, p = CGMutablePath()
+        p.addArc(center: CGPoint(x: 0, y: 2.15 * r), radius: r, startAngle: -.pi * 0.14, endAngle: .pi * 1.14, clockwise: false)
+        p.addQuadCurve(to: .zero, control: CGPoint(x: -0.34 * r, y: 1.05 * r))
+        p.addQuadCurve(to: CGPoint(x: r * cos(-.pi * 0.14), y: r * (2.15 + sin(-.pi * 0.14))), control: CGPoint(x: 0.34 * r, y: 1.05 * r))
+        p.closeSubpath()
+        let pin = CALayer()
+        let body = PhoneKit.shape(p, fill: Ink.route, scale: c.scale)
+        body.strokeColor = Ink.casing.cg
+        body.lineWidth = 0.004 * u
+        pin.addSublayer(body)
+        pin.addSublayer(PhoneKit.shape(CGPath(ellipseIn: CGRect(x: -0.40 * r, y: 1.75 * r, width: 0.8 * r, height: 0.8 * r), transform: nil), fill: Ink.casing, scale: c.scale))
+        let ring = PhoneKit.shape(CGPath(ellipseIn: CGRect(x: -0.05 * u, y: -0.05 * u, width: 0.1 * u, height: 0.1 * u), transform: nil), fill: nil, scale: c.scale)
+        ring.strokeColor = Ink.route.cg
+        ring.lineWidth = 0.005 * u
+        let card = PhoneKit.box(stop.card, radius: 0.030 * u, color: Ink.card)
+        card.anchorPoint = CGPoint(x: 0.5, y: 0)
+        card.borderColor = RGBA(1, 1, 1, 0.16).cg
+        card.borderWidth = max(0.0016 * u, 0.5)
+        card.shadowPath = CGPath(roundedRect: card.bounds, cornerWidth: card.cornerRadius, cornerHeight: card.cornerRadius, transform: nil)
+        card.shadowOpacity = 0.5; card.shadowRadius = 0.02 * u; card.shadowOffset = CGSize(width: 0, height: -0.006 * u)
+        let words = stop.text.build(color: Ink.text, scale: c.scale)
+        words.position = CGPoint(x: PhoneText.isRTL(stop.line.text) ? stop.card.width - pad - stop.text.size.width : pad, y: pad * 0.75)
+        let where_ = PhoneKit.label(i == 0 ? "Start" : "Stop \(i + 1)  ·  \(Self.km(stop.walked, u)) km", size: minor, weight: .medium, color: Ink.small, scale: c.scale, width: stop.card.width - 2 * pad)
+        where_.position = CGPoint(x: pad + where_.bounds.width / 2, y: stop.card.height - pad * 0.8 - minor * 0.6)
+        card.addSublayer(words); card.addSublayer(where_)
+        for l in [ring, pin, card] { holder.addSublayer(l) }
+        return (Node(pin: pin, card: card, text: stop.text, ring: ring), holder)
+    }
+
+    private static func km(_ d: CGFloat, _ u: CGFloat) -> String { String(format: "%.2f", Double(d / u) * 0.21) }
+
+    /// Where the walker is, and how much of the way to the stop ahead is behind them.
+    private func walker(_ t: Double) -> (at: CGPoint, stop: Int, share: CGFloat) {
+        var i = 0, hi = stops.count
+        while i < hi { let m = (i + hi) / 2; if stops[m].line.start <= t { i = m + 1 } else { hi = m } }
+        guard i > 0 else { return (stops[0].pin, 0, 1) }
+        guard i < stops.count else { return (stops[i - 1].pin, i - 1, 1) }
+        let a = stops[i - 1].line.start, x = LyricsEase.clamp((t - a) / max(stops[i].line.start - a, 0.01))
+        let share = CGFloat(0.35 * x + 0.65 * LyricsEase.smooth(x)), way = stops[i].way
+        var left = share * stops[i].length
+        for (p, q) in zip(way, way.dropFirst()) {
+            let d = hypot(q.x - p.x, q.y - p.y)
+            if left <= d, d > 0 { return (CGPoint(x: p.x + (q.x - p.x) * left / d, y: p.y + (q.y - p.y) * left / d), i, share) }
+            left -= d
+        }
+        return (stops[i].pin, i, share)
+    }
+
+    override func render(at t: Double) {
+        guard !stops.isEmpty else { return }
+        let c = context, u = c.unit, s = c.safe, still = c.reduceMotion
+        // The host's title card is under the map until the first line.
+        screen.fade(PhoneKit.arrival(t, first: track.lines[0].start))
+        guard !screen.isHidden else { return }
+        let walk = walker(t)
+
+        // The camera: standing by a stop, leaning after the walker, then on to the next.
+        let k = max(started(comes, t) - 1, 0), here = stops[k]
+        func stand(_ i: Int) -> CGPoint {
+            var v = stops[i].view
+            if !still, t > stops[i].line.start {
+                let to = walk.stop > i + 1 ? stops[i + 1].pin : walk.stop == i + 1 ? walk.at : stops[i].pin
+                v.x += (to.x - stops[i].pin.x) * 0.10; v.y += (to.y - stops[i].pin.y) * 0.10
+            }
+            return v
+        }
+        var eye = stand(k), zoom = here.zoom, dip = 1.0
+        if k > 0, t < here.arrive {
+            let x = LyricsEase.clamp((t - here.leave) / (here.arrive - here.leave))
+            if still {
+                // No travel: the picture goes out and comes back at the next stop.
+                let cut = max(here.line.start - 0.16, here.leave)
+                if t < cut { eye = stops[k - 1].view; zoom = stops[k - 1].zoom }
+                dip = t < cut ? LyricsEase.clamp((cut - t) / 0.16) : LyricsEase.clamp((t - cut) / 0.26)
+            } else {
+                let e = CGFloat(x * x * x * (x * (6 * x - 15) + 10)), from = stand(k - 1)
+                eye = CGPoint(x: from.x + (eye.x - from.x) * e, y: from.y + (eye.y - from.y) * e)
+                zoom = stops[k - 1].zoom + (zoom - stops[k - 1].zoom) * e
+            }
+        }
+        if still { zoom = 1 }
+        let mid = CGPoint(x: s.midX, y: s.midY)
+        func project(_ p: CGPoint) -> CGPoint { CGPoint(x: mid.x + (p.x - eye.x) * zoom, y: mid.y + (p.y - eye.y) * zoom) }
+
+        world.put(project(.zero))
+        let m = CGAffineTransform(scaleX: zoom, y: zoom)
+        if world.affineTransform() != m { world.setAffineTransform(m) }
+        let ox = ((eye.x - mid.x / zoom) / city.size.width).rounded(.down), oy = ((eye.y - mid.y / zoom) / city.size.height).rounded(.down)
+        for (i, l) in tiles.enumerated() { l.put(CGPoint(x: (ox + CGFloat(i % 2)) * city.size.width, y: (oy + CGFloat(i / 2)) * city.size.height)) }
+        world.fade(dip)
+
+        let n = started(starts, t), shown = max(n - 5, 0)..<n
+        ways.show(max(walk.stop - 5, 1)..<max(walk.stop + 1, 1))
+        for (i, e) in ways.nodes {
+            let end: CGFloat = i < walk.stop || still ? 1 : walk.share
+            if e.node.0.strokeEnd != end { e.node.0.strokeEnd = end; e.node.1.strokeEnd = end }
+        }
+        let p = project(walk.at), beat = still ? 0.5 : 0.5 - 0.5 * cos(t * 2 * .pi / 1.6)
+        head.put(p); halo.put(p)
+        head.fade(dip)
+        halo.fade(dip * (0.35 + 0.65 * (1 - beat)))
+        let swell = CGAffineTransform(scaleX: CGFloat(0.75 + 0.35 * beat), y: CGFloat(0.75 + 0.35 * beat))
+        halo.setAffineTransform(swell)
+        distance.set(Self.km(stops[walk.stop].walked - stops[walk.stop].length * (still ? 0 : 1 - walk.share), u) + " km")
+
+        deck.show(shown)
+        for (i, e) in deck.nodes {
+            let stop = stops[i], at = project(stop.pin), x = t - starts[i], node = e.node
+            let fall = still || x > 2 ? 0 : abs(1 - LyricsEase.spring(x, response: 0.36, damping: 0.50))
+            node.pin.put(CGPoint(x: at.x, y: at.y + 0.20 * u * CGFloat(fall)))
+            node.pin.fade(dip * LyricsEase.ramp(x, from: 0, 0.08))
+            let wave = LyricsEase.ramp(x, from: 0.09, 0.7)
+            node.ring.put(at)
+            node.ring.fade(still || wave <= 0 || wave >= 1 ? 0 : 0.8 * (1 - wave))
+            if wave > 0, wave < 1 { let k = CGFloat(0.2 + LyricsEase.outCubic(wave)); node.ring.setAffineTransform(CGAffineTransform(scaleX: k, y: k)) }
+            // Its card: full size while it's sung, small and quiet once the walk has moved on.
+            func gone(_ j: Int) -> Double { j < stops.count ? LyricsEase.smooth(LyricsEase.ramp(t, from: stops[j].leave, max(stops[j].arrive - stops[j].leave, 0.1))) : 0 }
+            let past = gone(i + 1), after = gone(i + 2)
+            var k = CGFloat(1 - 0.40 * past)
+            if !still, x < 2 { k *= CGFloat(0.72 + 0.28 * LyricsEase.spring(x - 0.06, response: 0.38, damping: 0.66)) }
+            let foot = CGPoint(x: at.x, y: at.y + stem * (1 - 0.10 * CGFloat(past)))
+            node.card.put(foot)
+            let m = CGAffineTransform(scaleX: k, y: k)
+            if node.card.affineTransform() != m { node.card.setAffineTransform(m) }
+            let half = stop.card.width * k / 2, room = min(foot.x - half - s.minX, s.maxX - foot.x - half, s.maxY - foot.y - stop.card.height * k, foot.y - s.minY)
+            let inside = past > 0 ? LyricsEase.clamp(1 + Double(room / (0.10 * u))) : 1
+            node.card.fade(dip * LyricsEase.ramp(x, from: 0.06, 0.12) * (1 - 0.25 * past) * (1 - after) * inside)
+            stop.text.pose(t, .tint(Ink.text, Ink.hot), still: still)
+        }
+    }
+}
+
+/// A city that isn't anywhere: a grid of uneven streets with an avenue cut across it, a river and
+/// some parks. It's drawn once, as a tile whose edges meet, so a walk of any length crosses it.
+private final class PhoneCity {
+    let size: CGSize
+    /// The tile and a hair more, to cover the seam between two.
+    let drawn: CGSize
+    let xs: [CGFloat], ys: [CGFloat]
+    private(set) var picture: CGImage?
+    private let unit: CGFloat, wide: (x: [Bool], y: [Bool]), river: (y: CGFloat, a: CGFloat, b: CGFloat, phase: Double, half: CGFloat)
+
+    /// Displays of one size share it.
+    private static var made: [(key: String, city: Weak)] = []
+    private final class Weak { weak var city: PhoneCity?; init(_ c: PhoneCity) { city = c } }
+
+    static func make(size: CGSize, unit: CGFloat, scale: CGFloat, seed: UInt64) -> PhoneCity {
+        let key = "\(size)|\(scale)|\(seed)"
+        made.removeAll { $0.city.city == nil }
+        if let c = made.first(where: { $0.key == key })?.city.city { return c }
+        let c = PhoneCity(view: size, unit: unit, scale: scale, seed: seed)
+        made.append((key, Weak(c)))
+        return c
+    }
+
+    private init(view: CGSize, unit u: CGFloat, scale: CGFloat, seed: UInt64) {
+        let size = CGSize(width: max(view.width * 1.25, 2.6 * u), height: max(view.height * 1.25, 2.1 * u))
+        self.size = size
+        unit = u
+        func streets(_ length: CGFloat, _ step: CGFloat, _ salt: Int) -> [CGFloat] {
+            var r = LyricsSeed(seed, salt)
+            let n = max(Int((length / step).rounded()), 3), w = (0..<n).map { _ in CGFloat(r.range(0.72, 1.28)) }, k = length / w.reduce(0, +)
+            var x: CGFloat = 0
+            return w.map { d in defer { x += d * k }; return x }
+        }
+        xs = streets(size.width, 0.235 * u, 11)
+        ys = streets(size.height, 0.165 * u, 12)
+        wide = (xs.indices.map { $0 % 3 == 0 }, ys.indices.map { $0 % 4 == 0 })
+        var r = LyricsSeed(seed, 13)
+        river = (size.height * CGFloat(r.range(0.16, 0.26)), 0.13 * u, 0.05 * u, r.range(0, 6), 0.070 * u)
+        // As sharp as the screen, up to about 8 million pixels.
+        let sharp = min(scale, (8_000_000 / (size.width * size.height)).squareRoot())
+        drawn = CGSize(width: size.width + 2 / sharp, height: size.height + 2 / sharp)
+        picture = PhoneKit.picture(drawn, sharp) { self.draw($0, seed) }
+    }
+
+    func point(_ i: Int, _ j: Int) -> CGPoint {
+        func at(_ v: [CGFloat], _ k: Int, _ length: CGFloat) -> CGFloat {
+            let q = Int((Double(k) / Double(v.count)).rounded(.down))
+            return v[k - q * v.count] + CGFloat(q) * length
+        }
+        return CGPoint(x: at(xs, i, size.width), y: at(ys, j, size.height))
+    }
+
+    private func water(_ x: CGFloat) -> CGFloat {
+        let a = Double(x / size.width) * 2 * .pi
+        return river.y + river.a * CGFloat(sin(a + river.phase)) + river.b * CGFloat(sin(3 * a + river.phase * 2))
+    }
+    func nearWater(_ p: CGPoint) -> Bool {
+        var d = (p.y - water(p.x)).truncatingRemainder(dividingBy: size.height)
+        if d < 0 { d += size.height }
+        return min(d, size.height - d) < river.half + 0.035 * unit
+    }
+    /// Whether the way between two crossings leaves dry land anywhere but on a bridge.
+    func crosses(_ i: Int, _ j: Int, _ k: Int, _ l: Int, flatFirst: Bool) -> Bool {
+        let a = point(i, j), b = point(k, l), y = flatFirst ? a.y : b.y, up = flatFirst ? k : i
+        if nearWater(b) { return true }
+        for s in 0...10 where nearWater(CGPoint(x: a.x + (b.x - a.x) * CGFloat(s) / 10, y: y)) { return true }
+        let q = ((up % xs.count) + xs.count) % xs.count
+        if wide.x[q] { return false }
+        let x = flatFirst ? b.x : a.x
+        for s in 0...10 where nearWater(CGPoint(x: x, y: a.y + (b.y - a.y) * CGFloat(s) / 10)) { return true }
+        return false
+    }
+
+    private func draw(_ c: CGContext, _ seed: UInt64) {
+        let u = unit, w = size.width, h = size.height, all = CGRect(x: 0, y: 0, width: w + u, height: h + u)
+        let land = RGBA(0.072, 0.088, 0.135), street = RGBA(0.135, 0.162, 0.235), road = RGBA(0.205, 0.240, 0.335)
+        let park = RGBA(0.070, 0.170, 0.140), sea = RGBA(0.055, 0.150, 0.245)
+        c.setFillColor(land.cg); c.fill(all)
+        let gx = xs + [w], gy = ys + [h]
+        var r = LyricsSeed(seed, 21)
+        // Buildings, a lot at a time.
+        for i in xs.indices {
+            for j in ys.indices {
+                let b = CGRect(x: gx[i], y: gy[j], width: gx[i + 1] - gx[i], height: gy[j + 1] - gy[j]).insetBy(dx: 0.016 * u, dy: 0.016 * u)
+                var x = b.minX
+                while x < b.maxX - 0.01 * u {
+                    let d = min(CGFloat(r.range(0.035, 0.085)) * u, b.maxX - x), deep = r.next() < 0.35
+                    let parts = deep ? [b.height] : { let k = CGFloat(r.range(0.36, 0.60)); return [b.height * k, b.height * (1 - k)] }()
+                    var y = b.minY
+                    for p in parts {
+                        let tone = land.mixed(RGBA(0.22, 0.26, 0.38), r.range(0.06, 0.34))
+                        let lot = CGRect(x: x, y: y, width: d, height: p).insetBy(dx: 0.0028 * u, dy: 0.0028 * u)
+                        c.setFillColor(tone.cg); c.fill(lot)
+                        if r.next() < 0.30 {      // a light left on
+                            c.setFillColor(RGBA(1, 0.80, 0.48, r.range(0.25, 0.75)).cg)
+                            let z = 0.0052 * u
+                            c.fill(CGRect(x: lot.minX + (lot.width - z) * CGFloat(r.next()), y: lot.minY + (lot.height - z) * CGFloat(r.next()), width: z, height: z))
+                        }
+                        y += p
+                    }
+                    x += d
+                }
+            }
+        }
+        func lines(_ v: [(CGPoint, CGPoint)], _ width: CGFloat, _ color: RGBA) {
+            c.setStrokeColor(color.cg); c.setLineWidth(width * u); c.setLineCap(.butt)
+            for (a, b) in v { c.move(to: a); c.addLine(to: b) }
+            c.strokePath()
+        }
+        func down(_ k: Int) -> (CGPoint, CGPoint) { (CGPoint(x: gx[k], y: -u), CGPoint(x: gx[k], y: h + u)) }
+        func over(_ k: Int) -> (CGPoint, CGPoint) { (CGPoint(x: -u, y: gy[k]), CGPoint(x: w + u, y: gy[k])) }
+        let majorX = gx.indices.filter { wide.x[$0 % xs.count] }, majorY = gy.indices.filter { wide.y[$0 % ys.count] }
+        lines(gx.indices.filter { !majorX.contains($0) }.map(down) + gy.indices.filter { !majorY.contains($0) }.map(over), 0.013, street)
+        // Parks, a few blocks each, with a path through.
+        for k in 0..<4 {
+            let i = min(Int(r.next() * Double(xs.count)), xs.count - 2), j = min(Int((Double(k) + r.next()) / 4 * Double(ys.count)), ys.count - 2)
+            let i2 = min(i + 1 + Int(r.next() * 2), xs.count), j2 = min(j + 1 + Int(r.next() * 3), ys.count)
+            let b = CGRect(x: gx[i], y: gy[j], width: gx[i2] - gx[i], height: gy[j2] - gy[j]).insetBy(dx: 0.010 * u, dy: 0.010 * u)
+            c.addPath(CGPath(roundedRect: b, cornerWidth: 0.018 * u, cornerHeight: 0.018 * u, transform: nil))
+            c.setFillColor(park.cg); c.fillPath()
+            c.setStrokeColor(park.mixed(.white, 0.10).cg); c.setLineWidth(0.005 * u)
+            c.move(to: CGPoint(x: b.minX, y: b.minY + b.height * 0.2))
+            c.addCurve(to: CGPoint(x: b.maxX, y: b.maxY - b.height * 0.2), control1: CGPoint(x: b.midX, y: b.minY), control2: CGPoint(x: b.midX, y: b.maxY))
+            c.strokePath()
+            c.setFillColor(park.mixed(.white, 0.07).cg)
+            for _ in 0..<Int(b.width * b.height / (u * u) * 420) {
+                let d = CGFloat(r.range(0.006, 0.013)) * u
+                c.fillEllipse(in: CGRect(x: b.minX + (b.width - d) * CGFloat(r.next()), y: b.minY + (b.height - d) * CGFloat(r.next()), width: d, height: d))
+            }
+        }
+        lines(majorY.map(over), 0.024, road)
+        // The river, and the bridges over it.
+        let flow = CGMutablePath()
+        for k in -10...110 { let x = w * CGFloat(k) / 100, p = CGPoint(x: x, y: water(x)); if k == -10 { flow.move(to: p) } else { flow.addLine(to: p) } }
+        c.setLineJoin(.round)
+        for (extra, color) in [(0.016, street), (0.0, sea)] {
+            c.addPath(flow); c.setStrokeColor(color.cg); c.setLineWidth(2 * river.half + CGFloat(extra) * u); c.strokePath()
+        }
+        lines(majorX.map(down), 0.024, road)
+        lines([(CGPoint(x: -w, y: -h), CGPoint(x: 2 * w, y: 2 * h))], 0.032, road.mixed(.white, 0.05))
+    }
+}
+
+// MARK: - Notifications
+
+final class NoticesLyricScene: LyricScene {
+    private enum Ink {
+        static let card = RGBA(0.125, 0.132, 0.160), text = RGBA(1, 1, 1), small = RGBA(0.64, 0.65, 0.71)
+    }
+    /// Who's writing: nobody's app, everybody's phone.
+    private static let senders: [(symbol: String, name: String, color: RGBA)] = [
+        ("bell.fill", "Reminder", RGBA(0.93, 0.36, 0.28)), ("cloud.moon.fill", "Weather", RGBA(0.22, 0.45, 0.80)),
+        ("radio.fill", "Night Shift Radio", RGBA(0.80, 0.50, 0.12)), ("calendar", "Calendar", RGBA(0.72, 0.24, 0.40)),
+        ("door.left.hand.closed", "Front Door", RGBA(0.36, 0.38, 0.46)), ("tram.fill", "Last Tram", RGBA(0.10, 0.52, 0.50)),
+        ("waveform", "Voicemail", RGBA(0.16, 0.56, 0.32)), ("moon.zzz.fill", "Bedtime", RGBA(0.33, 0.30, 0.66)),
+        ("water.waves", "Tide Times", RGBA(0.10, 0.48, 0.66)), ("leaf.fill", "Houseplants", RGBA(0.28, 0.50, 0.20)),
+        ("book.fill", "Library", RGBA(0.55, 0.34, 0.20)), ("lightbulb.fill", "Hallway Light", RGBA(0.78, 0.58, 0.10)),
+    ]
+
+    private struct Notice {
+        var text: PhoneText
+        var line: LyricsTrack.Line
+        var at: Double
+        var height: CGFloat
+        var sender: Int
+        /// The wide one: how far through the song's lines this is, as a ring.
+        var ring: Bool
+    }
+    /// Where a card rests.
+    private struct Slot {
+        var y: CGFloat = 0, height: CGFloat = 0, width = 1.0, content = 1.0, face = 1.0
+    }
+    private final class Node {
+        let card: CALayer, inside: CALayer, text: PhoneText, time: PhoneFigures
+        var arc: CAShapeLayer?
+        init(card: CALayer, inside: CALayer, text: PhoneText, time: PhoneFigures) { self.card = card; self.inside = inside; self.text = text; self.time = time }
+    }
+
+    private var notices: [Notice] = [], starts: [Double] = []
+    /// With each line the newest, where it and the ones before it rest.
+    private var rests: [[Slot]] = []
+    private var pages: PhonePages?
+    private var deck: PhoneDeck<Node>!
+    private var wide: CGFloat = 0, pad: CGFloat = 0, tile: CGFloat = 0, minor: CGFloat = 0, ceiling: CGFloat = 0, dial: CGFloat = 0
+    private let header = CALayer()
+    private static let kept = 9
+
+    override init(track: LyricsTrack, context c: LyricSceneContext) {
+        super.init(track: track, context: c)
+        guard !track.lines.isEmpty else { return }
+        let u = c.unit, s = c.safe, small = min(max(c.typeScale, 0.8), 1.25)
+        wide = min(s.width * 0.97, 1.24 * u); pad = 0.034 * u; tile = 0.088 * u * small; minor = 0.027 * u * small; dial = 0.165 * u * small
+        ceiling = s.maxY - minor * 2.4
+        let em = 0.066 * u * c.typeScale, gap = 0.018 * u
+        var sender = Int(c.seed % UInt64(Self.senders.count)), lastRing = -2
+        for (i, line) in track.lines.enumerated() {
+            var r = LyricsSeed(c.seed, 3000 + i)
+            let ring = i - lastRing > 4 && track.lines.count > 3 && r.next() < 0.45
+            if ring { lastRing = i }
+            let lead = ring ? dial : tile
+            let text = PhoneText(line, em: em, weight: .semibold, width: wide - 2 * pad - lead - 0.030 * u, height: s.height * 0.55)
+            let height = max(text.size.height + minor * 1.5, lead) + pad * 1.6
+            notices.append(Notice(text: text, line: line, at: max(line.start - 0.20, i > 0 ? track.lines[i - 1].start + 0.05 : 0), height: height, sender: sender, ring: ring))
+            starts.append(notices[i].at)
+            sender = (sender + 1 + Int(r.next() * Double(Self.senders.count - 1))) % Self.senders.count
+        }
+        let peek = 0.024 * u, room = ceiling - s.minY - 2 * peek - 0.02 * u
+        for n in notices.indices {
+            var out: [Slot] = [], bottom: CGFloat = 0, host: CGFloat = 0, depth = 0
+            for i in stride(from: n, through: max(n - Self.kept, 0), by: -1) {
+                let h = notices[i].height, y = i == n ? 0 : bottom + gap
+                if depth == 0, i == n || y + h <= room { out.append(Slot(y: y, height: h)); bottom = y + h; host = h; continue }
+                // No room left: it goes behind the last one that shows.
+                depth += 1
+                let tall = min(h, host * 0.8), k = min(depth, 3)
+                out.append(Slot(y: bottom + peek * CGFloat(min(depth, 2)) - tall, height: tall, width: 1 - 0.055 * Double(k), content: 0, face: depth > 2 ? 0 : 1 - 0.28 * Double(depth)))
+            }
+            rests.append(out)
+        }
+        if c.reduceMotion { pages = PhonePages(advance: notices.map { $0.height + gap }, full: notices.map(\.height), room: ceiling - s.minY) }
+        deck = PhoneDeck(make: { [unowned self] in self.make($0) }, drop: { $0.text.drop() })
+        root.addSublayer(deck.layer)
+        let title = PhoneKit.label(c.title, size: minor, weight: .medium, color: Ink.small, scale: c.scale, width: wide * 0.8)
+        title.position = CGPoint(x: s.midX, y: s.maxY - minor * 0.8)
+        header.addSublayer(title)
+        root.addSublayer(header)
+    }
+
+    private func make(_ i: Int) -> (Node, CALayer) {
+        let n = notices[i], c = context, u = c.unit, from = Self.senders[n.sender], holder = CALayer()
+        let card = PhoneKit.box(CGSize(width: wide, height: n.height), radius: 0.042 * u, color: Ink.card)
+        card.borderColor = RGBA(1, 1, 1, 0.09).cg
+        card.borderWidth = max(0.0016 * u, 0.5)
+        // Hung from the card's top, so the card can close up under it.
+        let inside = CALayer(), lead = n.ring ? dial : tile, x = pad + lead + 0.030 * u
+        let mid = -n.height / 2
+        var arc: CAShapeLayer?
+        if n.ring {
+            let r = dial * 0.43, circle = CGMutablePath()
+            circle.addArc(center: .zero, radius: r, startAngle: .pi / 2, endAngle: -1.5 * .pi, clockwise: true)
+            for (k, color) in [from.color.mixed(.black, 0.62), from.color.mixed(.white, 0.22)].enumerated() {
+                let l = PhoneKit.shape(circle, fill: nil, scale: c.scale)
+                l.strokeColor = color.cg
+                l.lineWidth = dial * 0.12
+                l.lineCap = .round
+                l.position = CGPoint(x: pad + dial / 2, y: mid)
+                inside.addSublayer(l)
+                if k == 1 { arc = l }
+            }
+            let a = PhoneKit.label("\(i + 1)", size: dial * 0.30, weight: .bold, color: Ink.text, scale: c.scale, width: dial * 0.6)
+            let b = PhoneKit.label("of \(notices.count)", size: dial * 0.13, weight: .medium, color: Ink.small, scale: c.scale, width: dial * 0.6)
+            a.position = CGPoint(x: pad + dial / 2, y: mid + dial * 0.06)
+            b.position = CGPoint(x: pad + dial / 2, y: mid - dial * 0.15)
+            inside.addSublayer(a); inside.addSublayer(b)
+        } else {
+            let t = PhoneKit.box(CGSize(width: tile, height: tile), radius: tile * 0.27, color: from.color)
+            t.position = CGPoint(x: pad + tile / 2, y: n.text.rows == 1 ? mid : -pad * 0.9 - tile / 2)
+            let mark = PhoneKit.symbol(from.symbol, box: tile * 0.58, color: .white, scale: c.scale)
+            mark.position = CGPoint(x: tile / 2, y: tile / 2)
+            t.addSublayer(mark); inside.addSublayer(t)
+        }
+        let block = n.text.size.height + minor * 1.5, top = mid + block / 2
+        let name = PhoneKit.label(n.ring ? "Song Progress" : from.name, size: minor, weight: .medium, color: Ink.small, scale: c.scale, width: (wide - x) * 0.6)
+        name.position = CGPoint(x: x + name.bounds.width / 2, y: top - minor * 0.6)
+        let words = n.text.build(color: Ink.text, scale: c.scale)
+        words.position = CGPoint(x: PhoneText.isRTL(n.line.text) ? wide - pad - n.text.size.width : x, y: top - block)
+        let time = PhoneFigures(size: minor, weight: .medium, color: Ink.small, scale: c.scale, fromRight: true, extra: "nowmsag ")
+        time.layer.position = CGPoint(x: wide - pad, y: top - minor * 0.95)
+        for l in [name, words, time.layer] { inside.addSublayer(l) }
+        card.addSublayer(inside)
+        holder.addSublayer(card)
+        let node = Node(card: card, inside: inside, text: n.text, time: time)
+        node.arc = arc
+        return (node, holder)
+    }
+
+    override func render(at t: Double) {
+        guard !notices.isEmpty else { return }
+        let c = context, u = c.unit, s = c.safe, still = c.reduceMotion, n = started(starts, t), now = n - 1
+        header.fade(PhoneKit.arrival(t, first: track.lines[0].start))
+        guard n > 0 else { deck.show(0..<0); return }
+        var low = max(n - Self.kept, 0)
+        if let pages { low = now; while low > 0, pages.page[low - 1] >= pages.page[now] - 1 { low -= 1 } }
+        deck.show(low..<n)
+        // The arrivals still settling, each pulling the cards to where it leaves them.
+        let calm = max(now - 6, 0)
+        let pull = (calm...now).map { j -> Double in let x = t - starts[j]; return x > 2.5 ? 1 : LyricsEase.spring(x, response: 0.46, damping: 0.80) }
+        for (i, e) in deck.nodes {
+            let a = notices[i], node = e.node, x = t - a.at
+            var slot = Slot(), shade = 1.0, grow = 1.0
+            if let pages {
+                slot = Slot(y: pages.offset[i], height: a.height)
+                if let next = pages.page.firstIndex(of: pages.page[i] + 1) { shade = 1 - LyricsEase.ramp(t, from: starts[next], 0.25) }
+                shade *= LyricsEase.ramp(x, from: 0, 0.25)
+            } else {
+                func rest(_ newest: Int) -> Slot { newest - i < rests[newest].count ? rests[newest][newest - i] : { var l = rests[newest].last!; l.face = 0; l.content = 0; return l }() }
+                let first = max(calm, i)
+                slot = rest(first)
+                if first == i {      // dropping in
+                    let k = pull[i - calm]
+                    slot.y = -0.15 * u * CGFloat(1 - k)
+                    grow = 0.90 + 0.10 * k
+                    shade = LyricsEase.ramp(x, from: 0, 0.12)
+                }
+                if first < now {
+                    for j in (first + 1)...now {
+                        let p = rest(j - 1), q = rest(j), k = pull[j - calm]
+                        slot.y += (q.y - p.y) * CGFloat(k); slot.height += (q.height - p.height) * CGFloat(k)
+                        slot.width += (q.width - p.width) * k
+                        slot.content += (q.content - p.content) * LyricsEase.clamp(k * 1.6); slot.face += (q.face - p.face) * LyricsEase.clamp(k)
+                    }
+                }
+            }
+            e.layer.fade(shade * slot.face)
+            guard !e.layer.isHidden else { continue }
+            let h = max(slot.height, 1), size = CGRect(x: 0, y: 0, width: wide, height: h)
+            if node.card.bounds != size { node.card.bounds = size; node.inside.position = CGPoint(x: 0, y: h) }
+            if node.inside.position.y != h { node.inside.position = CGPoint(x: 0, y: h) }
+            node.card.put(CGPoint(x: s.midX, y: ceiling - slot.y - h / 2))
+            let k = CGFloat(slot.width * grow), m = CGAffineTransform(scaleX: k, y: CGFloat(grow))
+            if node.card.affineTransform() != m { node.card.setAffineTransform(m) }
+            node.inside.fade(slot.content)
+            a.text.pose(t, .rise, still: still)
+            let ago = Int(max(t - a.line.start, 0))
+            node.time.set(ago < 8 ? "now" : ago < 60 ? "\(ago / 5 * 5)s ago" : "\(ago / 60)m ago")
+            if let arc = node.arc {
+                let w = a.line.words[0].start, k = still ? 1 : LyricsEase.smooth((t - w) / max(a.line.end - w, 0.4)), v = CGFloat((Double(i) + k) / Double(notices.count))
+                if arc.strokeEnd != v { arc.strokeEnd = v }
+            }
+        }
+    }
+}
