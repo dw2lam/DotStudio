@@ -622,13 +622,13 @@ final class ThreadLyricScene: LyricScene {
             guard let last else { return 0 }
             var y = bubbles[from].top - (bubbles[from].advance - bubbles[from].size.height)
             for j in from..<n {
-                let b = bubbles[j], late = 0.022 * Double(min(max(j - i, 0), 6)), soft = 0.43 + 0.012 * Double(min(max(j - i, 0), 6))
+                let b = bubbles[j], late = 0.009 * Double(min(max(j - i, 0), 6)), soft = 0.43 + 0.005 * Double(min(max(j - i, 0), 6))
                 y += b.stampHeight * CGFloat(spring(t - b.stampAt - late, 0.5, 0.95))
                 y += (b.advance - b.stampHeight) * CGFloat(spring(t - b.at - late, soft, 0.66))
                 if b.delivered { y += small * 1.7 * CGFloat(spring(t - b.line.end - 0.35 - late, 0.5, 0.95)) }
             }
             if let d = last.typing {
-                let late = 0.022 * Double(min(max(now - i, 0), 6))
+                let late = 0.009 * Double(min(max(now - i, 0), 6))
                 y += (dotsHeight + 0.03 * u) * CGFloat(spring(t - d - late, 0.46, 0.80) - spring(t - last.at - late, 0.43, 0.66))
             }
             return y
