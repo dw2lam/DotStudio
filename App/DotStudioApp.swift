@@ -67,6 +67,7 @@ struct DotStudioApp: App {
         WallpaperController.shared.attach(model: model)   // restored in applicationDidFinishLaunching
         DisplaySetupCenter.shared.attach(model: model)    // display setups (DisplaysSettingsModel.swift)
         MusicLifecycle.shared.attach(model: model)        // started in applicationDidFinishLaunching
+        LyricsWindows.shared.attach(store: model.store, library: model.$library)   // started there too
         WeatherService.shared.attach(model: model)        // started in applicationDidFinishLaunching
         SignalService.shared.attach(model: model)         // Signals + When rules (App/Signals); started there too
         AppPresence.shared.attach(model: model)
@@ -170,12 +171,16 @@ struct DotStudioApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         ColorMode.apply()   // Settings › General › Mode (Auto follows macOS)
-        // Safe mode (two quick crashes in a row): no live wallpaper until "Start Normally".
+        // Safe mode (two quick crashes in a row): no live wallpaper or lyrics windows until "Start Normally".
         if CrashReporter.shared.safeMode {
             NotificationCenter.default.addObserver(forName: CrashReporter.safeModeChanged, object: nil,
-                                                   queue: .main) { _ in WallpaperController.shared.restore() }
+                                                   queue: .main) { _ in
+                WallpaperController.shared.restore()
+                LyricsWindows.shared.start()
+            }
         } else {
             WallpaperController.shared.restore()
+            LyricsWindows.shared.start()          // lyrics over the desktop / the lock screen (LyricsWindows.swift)
         }
         // The last session crashed: offer the report once the launch has settled.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { CrashReportPanel.shared.presentPendingIfNeeded() }
@@ -218,6 +223,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         Breadcrumbs.note("quit")
         AIBridgeHost.shared.stop()     // dotstudio-mcp edits the files from now on
+        LyricsWindows.shared.stop()
         MusicLifecycle.shared.stop()   // clears music.json: the saver shows no stale track
         WallpaperController.shared.shutdown()
     }

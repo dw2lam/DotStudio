@@ -920,7 +920,7 @@ private struct MusicPage: View {
                 if spec.displayMode == .fullScreen {
                     MusicLayoutChoice(selection: Binding(get: { model.library.musicSettings.layout },
                                                          set: { l in model.updateMusic { $0.fullLayout = l } }),
-                                      backdrop: spec.backdrop)
+                                      backdrop: spec.backdrop, lyricsBackdrop: spec.lyricsSettings.backdropPreference)
                         .transition(.opacity)
                 }
                 Text(modeLine(spec))
@@ -939,6 +939,9 @@ private struct MusicPage: View {
         case .corner:
             return "The song sits in a compact card. \(paused)"
         case .fullScreen:
+            if spec.layout == .lyrics {
+                return "The words, lit as they're sung, in the style picked in Settings › Music. They come from LRCLIB, a free community library: only the song's title, artist, album and length are sent. \(paused)"
+            }
             let over = !spec.layout.usesBackdrop ? "The cover fills the screen."
                 : spec.backdrop == .albumArt ? "The song fills the screen, over the album's living art."
                 : "The song fills the screen, over your blurred screensaver."

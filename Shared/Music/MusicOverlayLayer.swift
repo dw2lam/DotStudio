@@ -127,6 +127,8 @@ final class MusicOverlayLayer: CALayer {
     private var group: MusicOverlayGroup?
     private var groupKey: GroupKey?
     private var lyrics: LyricsLayer?
+    /// Lyrics floating over the desktop (LyricSceneContext.overDesktop). Set before `update`.
+    var overDesktop = false
 
     /// True while something is on screen (hosts may stop ticking when false).
     var isShowing: Bool { group != nil || lyrics?.isShowing == true }
@@ -237,12 +239,14 @@ final class MusicOverlayLayer: CALayer {
         let safe = CGRect(x: i.left + margin, y: i.bottom + margin, width: bounds.width - i.left - i.right - 2 * margin,
                           height: bounds.height - i.bottom - max(i.top, notch) - 2 * margin)
         let song = state.trackID ?? "\(state.title ?? "")\u{1F}\(state.artist ?? "")"
+        let style = spec.stylePreference, cover = style.usesArtwork
         let context = LyricSceneContext(
             size: bounds.size, safe: safe, scale: contentsScale,
             colors: spec.colors(palette: spec.matchesCover ? music.palette : []),
             font: spec.fontPreference, typeScale: CGFloat(spec.scale), icons: spec.showsIcons,
-            reduceMotion: reduceMotion, seed: LyricsSeed.of(song), title: state.title ?? "", artist: state.artist ?? "")
-        host.show(.init(song: song, style: spec.stylePreference, context: context, track: music.lyrics),
+            reduceMotion: reduceMotion, seed: LyricsSeed.of(song), title: state.title ?? "", artist: state.artist ?? "",
+            artwork: cover ? music.artwork : nil, palette: cover ? music.palette : [], overDesktop: overDesktop)
+        host.show(.init(song: song, style: style, context: context, track: music.lyrics),
                   state: state, now: now, animated: animated)
     }
 

@@ -6,7 +6,7 @@ How to keep a DotStudio style from marking the screen. A screensaver exists to p
 
 - **Clock digits and dials.** The same figures sit in the same place for a minute at a time, and the colon, the frame and the dial furniture never change.
 - **Logos and words.** A brand mark, a watermark, a title.
-- **The music card.** Artwork, title and artist in a fixed corner for the length of a song (Corner mode), or the big Album/Stage/Cover type in Full Screen.
+- **The music card.** Artwork, title and artist in a fixed corner for the length of a song (Corner mode), or the big Album/Stage/Cover type in Full Screen. (The Lyrics layout changes with every line.)
 - **Horizon lines and ridges.** Golden Hour's sea horizon, Meadow's ridges, Night Sky's ridge, Neon Horizon's grid horizon: a long edge with the same contrast in the same row.
 - **UI chrome.** Borders, frames, vignettes with hard edges, progress bars, labels.
 - **Still frames.** The live wallpaper holds one frame in Low Power Mode, when the Mac is hot, and on battery when set to Still; the optional lock-screen picture is a still.
