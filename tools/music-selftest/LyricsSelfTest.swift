@@ -404,13 +404,18 @@ extension MusicSelfTest {
                     overlay.lyricsFrame(now: Date(timeIntervalSince1970: (s.positionAt ?? 0) + t - (s.position ?? 0) - (s.lyricsOffset ?? 0)))
                     guard let c = CGContext(data: nil, width: 640, height: 400, bitsPerComponent: 8, bytesPerRow: 2560,
                                             space: MusicArtImage.srgb, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+                    c.setFillColor(CGColor(gray: 0, alpha: 1)); c.fill(CGRect(x: 0, y: 0, width: 640, height: 400))
                     overlay.render(in: c)
                     return c.data.map { Data(bytes: $0, count: 2560 * 400) }
                 }
                 let line = files.lyrics?.lines.first, start = line?.start ?? 0, end = line?.end ?? 1
                 // Both while the line is sung: the title's fade must not pass for the words.
-                let before = picture(start + 0.1 * (end - start)), sung = picture(start + 0.9 * (end - start))
-                check(p.overlay == .lyrics && overlay.wantsFrames && sung != nil && before != sung, "\(style.label): from the files to a moving picture")
+                let early = picture(start + 0.1 * (end - start)), late = picture(start + 0.9 * (end - start))
+                let again = picture(start + 0.1 * (end - start))
+                func off(_ a: Data?, _ b: Data?) -> Int { zip(a ?? Data(), b ?? Data()).reduce(0) { $0 + (abs(Int($1.0) - Int($1.1)) > 24 ? 1 : 0) } }
+                let moved = off(early, late), jitter = off(early, again)
+                check(p.overlay == .lyrics && overlay.wantsFrames && early != nil && moved > 3000 && jitter * 4 < moved,
+                      "\(style.label): from the files to a moving picture (\(moved) bytes change over a line, \(jitter) on drawing a moment again)")
             }
         } else { check(false, "the feed has a snapshot") }
 

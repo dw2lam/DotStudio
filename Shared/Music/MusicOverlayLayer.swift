@@ -137,7 +137,14 @@ final class MusicOverlayLayer: CALayer {
     /// Called when `wantsFrames` may have changed.
     var framesChanged: (() -> Void)?
 
-    func lyricsFrame(now: Date = Date()) { lyrics?.frame(now: now) }
+    func lyricsFrame(now: Date = Date()) {
+        clock = (now, CACurrentMediaTime())
+        lyrics?.frame(now: now)
+    }
+
+    /// The time last drawn for, and when that was: a layout pass (drawing can bring one on)
+    /// carries on from it, so a still of some other moment isn't posed for the present.
+    private var clock: (now: Date, at: CFTimeInterval)?
     /// Tools: the artwork the arrangement on screen was built with (nil: none / placeholder).
     var shownArt: ObjectIdentifier? { groupKey?.art }
 
@@ -158,12 +165,13 @@ final class MusicOverlayLayer: CALayer {
         self.mode = mode
         self.music = music
         self.settings = settings
+        clock = (now, CACurrentMediaTime())
         refresh(now: now, animated: animated)
     }
 
     override func layoutSublayers() {
         super.layoutSublayers()
-        refresh(now: Date(), animated: false)
+        refresh(now: clock.map { $0.now.addingTimeInterval(CACurrentMediaTime() - $0.at) } ?? Date(), animated: false)
     }
 
     // MARK: Resolve + transitions
