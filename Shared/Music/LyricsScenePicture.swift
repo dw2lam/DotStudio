@@ -175,6 +175,10 @@ private class PictureScene: LyricScene {
         return a
     }
 
+    /// With no motion one line is gone before the next fades up in its place.
+    static let clear = 0.10
+    func arrive(_ i: Int, _ t: Double) -> Double { E.ramp(t, from: enter[i] + (i > 0 ? Self.clear : 0), 0.15) }
+
     /// 1 while the word is being sung.
     func heat(_ t: Double, _ i: Int, _ k: Int) -> Double {
         guard t >= track.lines[i].words[k].start else { return 0 }
@@ -391,7 +395,7 @@ private final class TerminalPicture: PictureScene {
     }
 
     private final class Block: PictureLine {
-        var typed: [Typed] = [], numbers: [(layer: CAShapeLayer, at: Double)] = []
+        var rows: [CALayer] = [], typed: [Typed] = [], numbers: [(layer: CAShapeLayer, at: Double)] = []
     }
 
     private let size: CGFloat, cell: CGFloat, pitch: CGFloat, cols: Int, gutter: Int
@@ -684,6 +688,7 @@ private final class TerminalPicture: PictureScene {
 
     private func make(_ i: Int) -> Block {
         let b = Block(), st = statements[i]
+        for _ in 0..<st.rows { let l = CALayer(); b.layer.addSublayer(l); b.rows.append(l) }
         for tk in st.tokens {
             let at = CGPoint(x: CGFloat(tk.col) * cell, y: -CGFloat(tk.row) * pitch)
             if let name = tk.icon {
@@ -695,7 +700,7 @@ private final class TerminalPicture: PictureScene {
                     l.contents = im.image
                 }
                 l.position = CGPoint(x: at.x + w / 2, y: at.y + h / 2)
-                b.layer.addSublayer(l)
+                b.rows[tk.row].addSublayer(l)
                 b.typed.append(Typed(tk, ink: nil, layer: l))
                 continue
             }
@@ -705,7 +710,7 @@ private final class TerminalPicture: PictureScene {
             l.position = CGPoint(x: at.x, y: at.y - size * 0.3)
             l.contentsScale = context.scale
             let ink = tk.word != nil ? Tinted(l, cold: colors.text, hot: colors.highlight) : Tinted(l, cold: self.ink(tk.tone), hot: self.ink(tk.tone))
-            b.layer.addSublayer(l)
+            b.rows[tk.row].addSublayer(l)
             let typed = Typed(tk, ink: ink, layer: l)
             if tk.word != nil {
                 for (j, c) in tk.chars.enumerated() {
@@ -724,7 +729,7 @@ private final class TerminalPicture: PictureScene {
             let l = LyricsText.layer(o, color: colors.secondary.mixed(RGBA(0, 0, 0), 0.35), scale: context.scale)
             l.anchorPoint = CGPoint(x: 1, y: 0)
             l.position = CGPoint(x: -1.5 * cell, y: -CGFloat(r) * pitch - o.descent)
-            b.layer.addSublayer(l)
+            b.rows[r].addSublayer(l)
             b.numbers.append((l, rowTimes[st.row + r]))
         }
         return b
@@ -838,11 +843,13 @@ private final class TerminalPicture: PictureScene {
         let opened = max(r - 1, 0)
         while r > 1, t < rowTimes[r - 1] + Self.scroll { at -= 1 - E.smooth((t - rowTimes[r - 1]) / Self.scroll); r -= 1 }
         let page = pageOf[c], top = ceiling - pitch * 0.9
-        func y(_ row: Int) -> CGFloat { still ? top - CGFloat(row - pages[page].first) * pitch : home + CGFloat(at - Double(row)) * pitch }
+        // With no motion the file is read a page at a time; a statement longer than one pushes its own top off.
+        let head = max(pages[page].first, opened - pageRows + 1)
+        func y(_ row: Int) -> CGFloat { still ? top - CGFloat(row - head) * pitch : home + CGFloat(at - Double(row)) * pitch }
 
         let reach = Int(context.size.height / pitch) + 2
         var lo = c
-        while lo > 0, c - lo < 12, statements[lo].row > opened - reach { lo -= 1 }
+        while lo > 0, c - lo < 24, statements[lo].row > opened - reach { lo -= 1 }
         window.keep(lo, c + 1)
         for (i, b) in window.live {
             let st = statements[i]
@@ -850,8 +857,9 @@ private final class TerminalPicture: PictureScene {
             let a = age(i, t, over: 0.4)
             var o = between([1, 0.50, 0.36, 0.28, 0.22, 0.18], a)
             if still { o *= pageOf[i] == page ? E.ramp(t, from: pages[page].at, 0.3) : 0 }
-            else { o *= E.clamp(Double((ceiling - y(st.row) - size * 0.8) / (pitch * 0.9))) }
             b.layer.fade(i > c ? 0 : o)
+            // Row by row, the top of the file fades out of the screen.
+            for (r, l) in b.rows.enumerated() { l.fade(still ? (st.row + r >= head ? 1 : 0) : E.clamp(Double((ceiling - y(st.row + r) - size * 0.8) / (pitch * 0.9)))) }
             guard i <= c, o > 0 else { continue }
             for n in b.numbers { n.layer.fade(t >= n.at ? 1 : 0) }
             for k in b.typed {
@@ -1288,7 +1296,7 @@ private final class BranchPicture: PictureScene {
         window.keep(c - (still ? 1 : 4), c + 1)
         for i in stride(from: c, through: max(c - 4, 0), by: -1) {
             guard let v = window.live[i] else { break }
-            let a = age(i, t, over: still ? 0.16 : Self.turn), s = still ? 1 : CGFloat(pow(Self.shrink, a))
+            let a = age(i, t, over: still ? Self.clear : Self.turn), s = still ? 1 : CGFloat(pow(Self.shrink, a))
             if still { joint = focus(i, t) } else if i < c { let d = step(i); joint = CGPoint(x: joint.x - d.x * s, y: joint.y - d.y * s) }
             v.layer.move(joint)
             v.layer.size(s)
@@ -1297,7 +1305,7 @@ private final class BranchPicture: PictureScene {
             // Words that climb out of the safe area go; the vine runs on.
             v.words.fade(i < c && !still ? E.clamp(Double((context.safe.maxY - head) / (0.05 * u)) + 1) : 1)
             v.shades.fade(Double(v.words.opacity))
-            if still { o *= E.ramp(t, from: enter[i], 0.3) }
+            if still { o *= arrive(i, t) }
             v.layer.fade(o)
             if o > 0 { pose(v, i, t) }
         }
@@ -1586,7 +1594,7 @@ private final class WebPicture: PictureScene {
         }
         window.keep(c - 2, c + 1)
         for (i, net) in window.live {
-            let gone = i + 1 < enter.count ? E.ramp(t, from: enter[i + 1], still ? 0.25 : Self.letGo) : 0
+            let gone = i + 1 < enter.count ? E.ramp(t, from: enter[i + 1], still ? Self.clear : Self.letGo) : 0
             net.layer.fade(i > c || gone >= 1 ? 0 : 1)
             if i <= c, gone < 1 { pose(net, i, t, gone, t < first) }
         }
@@ -1594,7 +1602,7 @@ private final class WebPicture: PictureScene {
 
     private func pose(_ net: Net, _ i: Int, _ t: Double, _ gone: Double, _ early: Bool) {
         let words = track.lines[i].words, hold = 1 - gone, slip = E.smooth(gone)
-        let shown = still ? E.ramp(t, from: enter[i], 0.35) * hold : 1
+        let shown = still ? arrive(i, t) * hold : 1
         for s in net.strands {
             // Let go, a strand springs back to the hub.
             s.ink.layer.draw(to: still ? 1 : E.outCubic((t - s.from) / (s.to - s.from)) * (1 - slip))
@@ -1861,7 +1869,7 @@ private final class ConstellationPicture: PictureScene {
             let rows = min(least + pass, max(most, least), n)
             let deal = Self.rows(ws.map { $0 * 0.8 }, space: gap, rows: rows)
             best = Chart()
-            for _ in 0..<(n == 1 ? 1 : 24) {
+            for _ in 0..<(n == 1 ? 1 : 60) {
                 let c = chart(os, rows: deal, area: area, gap: gap, &seed, rtl: rtl)
                 if c.cost < best.cost { best = c }
                 if best.clashes == 0, best.knots == 0 { break }
@@ -1980,9 +1988,9 @@ private final class ConstellationPicture: PictureScene {
         window.keep(c - 3, c + 1)
         for (i, f) in window.live {
             guard i <= c else { f.layer.fade(0); continue }
-            let a = age(i, t, over: still ? 0.16 : Self.turn)
+            let a = age(i, t, over: still ? Self.clear : Self.turn)
             let room = window.live[c]?.tall ?? 0
-            let o = still ? between([1, 0], a) : between([1, 0.30 - 0.2 * room, 0.12, 0], a)
+            let o = still ? between([1, 0], a) * arrive(i, t) : between([1, 0.30 - 0.2 * room, 0.12, 0], a)
             f.layer.fade(o)
             guard o > 0 else { continue }
             f.names.fade(1 - a * 1.6)
