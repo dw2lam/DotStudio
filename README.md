@@ -28,7 +28,9 @@ the app. Native, local, free.
 
 ## Features
 
-- **Span across displays.** *New in 1.7.1.* One wallpaper or screensaver stretched across all your
+- **Lyrics.** *New in 1.8.* Every word of the song you're playing, lit as it's sung, in 17 styles, on
+  your screensaver, lock screen or desktop. [More below](#music-spotify--apple-music).
+- **Span across displays.** One wallpaper or screensaver stretched across all your
   screens, sized to their real physical size so the picture lines up from one to the next. Or play
   the same style on each, or a different one on each. Each display keeps its own settings by name,
   and DotStudio remembers every desk setup you plug into. [More below](#multiple-displays).
@@ -45,8 +47,8 @@ the app. Native, local, free.
 - **Live skies.** Golden Hour can follow the real sun and moon; the sea scenes follow your local
   weather — cloud, rain, storms, fog and snow.
 - **What's playing.** Spotify or Apple Music over any screensaver or the live wallpaper: Compact,
-  in any corner, edge or the centre, or Full Screen in Album, Stage or Cover layouts over the
-  album's living art.
+  in any corner, edge or the centre; Full Screen in Album, Stage or Cover layouts over the
+  album's living art; or Lyrics.
 - **Live wallpaper with SYNC.** Any style behind your windows, or press SYNC and the desktop plays
   the screensaver's scene in step, so the screensaver starts right where your desktop was.
 - **Playlist and Night.** One style, a rotation, and another look after your real sunset.
@@ -81,7 +83,9 @@ Every frame here is rendered by the app.
 |:--:|:--:|
 | <img src="docs/gallery/music-album.jpg" alt="Full Screen music, Album layout"><br>**Full Screen** · Album | <img src="docs/gallery/music-corner.jpg" alt="A compact now-playing card in the corner of Topography"><br>**Compact** · over Topography |
 
-<sub>Demo track and artwork.</sub>
+| <img src="docs/gallery/lyrics-drift.jpg" alt="Lyrics in the Drift style: words on a wall in space"><br>**Lyrics** · Drift | <img src="docs/gallery/lyrics-orbit.jpg" alt="Lyrics in the Orbit style: words circling the album cover"><br>**Lyrics** · Orbit |
+
+<sub>Demo tracks and artwork.</sub>
 
 ### The editor
 
@@ -180,15 +184,16 @@ playing, and optionally on the live wallpaper too. When the music stops, it goes
 song stays for 5 minutes (or 1, or 15).
 
 - **Show music**: **Off**, **Compact** (the default; any corner, the middle of the top or bottom
-  edge, or the centre, in a size you pick), or **Full Screen** in an **Album**, **Stage** or **Cover** layout, over the album's living art or over
-  your screensaver, softly blurred, or as **Lyrics**.
-- **Lyrics** (Full Screen): the words, lit as they're sung, in 11 styles: moving type (Drift, Lens,
-  Stack), pictures the words draw (Terminal, Branch, Web, Constellation) and phone screens (Messages,
+  edge, or the centre, in a size you pick), **Full Screen** in an **Album**, **Stage** or **Cover**
+  layout, over the album's living art or over your screensaver, softly blurred, or **Lyrics**.
+- **Lyrics**: the words, lit as they're sung, in 17 styles: moving type (Drift, Lens, Stack), the
+  album cover (Zoom Blur, Expand, Repeat, Close-Up, Slices, Orbit), pictures the words draw (Terminal, Branch, Web, Constellation) and phone screens (Messages,
   Payments, Walk, Notifications). Pick what's behind them, the size and, where the style uses them,
   the font, the colours (the album cover's, or your own) and word icons. Words early or late? Nudge
   that song's timing in **Settings › Music** while it plays. A song without lyrics shows as Album.
-- **Lyrics outside the screensaver** (**Settings › Music › Lyrics**): on the lock screen, or floating
-  over your desktop while you work (clicks pass through), on the displays you pick. A checklist there
+- **Lyrics outside the screensaver** (**Settings › Music › Lyrics**): on the lock screen, or on
+  your desktop behind your windows (or floating above them; clicks pass through), on the displays you
+  pick. Behind the words: your wallpaper, black, or the album cover. A checklist there
   says why a song's words aren't showing.
 - **Where to change it**: the **Music** key on the Screensaver card, or **Settings › Music**,
   which also has **Also on the live wallpaper**, how long a paused song stays, and the
@@ -212,7 +217,8 @@ resets DotStudio's Automation answers for every app).
 player doesn't hand over the cover, DotStudio looks it up in Spotify's or Apple's public catalog;
 only the song's ID, or its artist and album, is sent. While lyrics are on, DotStudio looks
 each song's words up in [LRCLIB](https://lrclib.net), a free community library; only the song's title,
-artist, album and length are sent.
+artist, album and length are sent. The sample song in Settings is looked up the same way, not shipped
+with the app.
 
 **Keep it running.** The screensaver only knows what's playing while DotStudio runs. With **Keep
 running in the menu bar** (on by default), closing the window leaves it in the menu bar; turn on

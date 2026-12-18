@@ -14,6 +14,7 @@ struct LyricsSettingsSection: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject private var now = MusicNow.shared
     @ObservedObject private var roster = DisplayRoster.shared
+    @ObservedObject private var sample = LyricsSample.shared
     @Environment(\.layout) private var layout
     @Environment(\.consoleSettings) private var console
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -54,7 +55,7 @@ struct LyricsSettingsSection: View {
             SettingsHeader("Lyrics")
         } footer: {
             VStack(alignment: .leading, spacing: Space.xs) {
-                SettingsNote("Lyrics come from LRCLIB, a free community library, so some songs have none and some are a little off. Only the song's title, artist, album and length are sent, and only while lyrics are on.")
+                SettingsNote("Lyrics come from LRCLIB, a free community library, so some songs have none and some are a little off. Only the song's title, artist, album and length are sent, and only while lyrics are on. The sample song is looked up the same way.")
             }
         }
     }
@@ -163,11 +164,11 @@ struct LyricsSettingsSection: View {
         return s.usesWindowBackdrop && s.windowBackdropPreference == .cover ? .cover : .black
     }
 
-    /// The song that's on, once it has words (or while they're looked up); else the verse.
+    /// The song that's on, once it has words (or while they're looked up); else the sample.
     private func song(_ music: MusicSpec) -> LyricsSong {
-        guard now.isVisible(music) else { return .verse }
+        guard now.isVisible(music) else { return sample.song }
         if let track = now.lyricsTrack, !track.lines.isEmpty { return LyricsSong(track: track, state: now.state, artwork: now.artwork) }
-        return now.lyricsStatus == .searching ? LyricsSong(track: nil, state: now.state, artwork: now.artwork) : .verse
+        return now.lyricsStatus == .searching ? LyricsSong(track: nil, state: now.state, artwork: now.artwork) : sample.song
     }
 
     @ViewBuilder
@@ -246,6 +247,7 @@ private struct LyricsStyleGallery: View {
     let song: LyricsSong
     @State private var hovered: LyricsStyle?
     @ObservedObject private var stills = LyricsStills.shared
+    @ObservedObject private var sample = LyricsSample.shared
     @Environment(\.layout) private var layout
     @Environment(\.consoleSettings) private var console
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -291,7 +293,8 @@ private struct LyricsStyleGallery: View {
         .animation(reduceMotion ? Motion.reduced : Motion.snappy, value: selection)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Lyrics style")
-        .onAppear { stills.load() }
+        .onAppear { sample.load(); stills.load(sample.song) }
+        .onChange(of: sample.song) { stills.load(sample.song) }
     }
 
     private var columns: [GridItem] {
@@ -300,7 +303,10 @@ private struct LyricsStyleGallery: View {
     }
 
     private var caption: String {
-        if song.isVerse { return "A sample verse. Play a song that has lyrics to see its own words here." }
+        if song == .verse { return "A sample verse. Play a song that has lyrics to see its own words here." }
+        if song.isVerse {
+            return "\u{201C}\(song.state.title ?? "")\u{201D} by \(song.state.artist ?? ""), as a sample. Play a song that has lyrics to see its own words here."
+        }
         let title = song.state.title ?? ""
         return song.track == nil ? "Looking for the words of \u{201C}\(title)\u{201D}\u{2026}"
             : "\u{201C}\(title)\u{201D}, \(song.state.isPlaying == true ? "as it plays" : "paused")"

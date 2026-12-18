@@ -1,25 +1,27 @@
 # Changelog
 
-## Unreleased — Lyrics
+## 1.8.0 — Lyrics
+
+![Turning a knob through the lyrics styles, then the lock screen and the desktop](https://dotstudio.davidlam.online/media/whatsnew/1.8.0.webp)
 
 ### New
-- **Lyrics.** Music on the screensaver has a new choice, next to Compact and Full Screen, that lights each word as it's sung, with whatever
-  Spotify or Apple Music is playing. Seventeen styles: words landing on a wall in space, bulging
-  through a lens or stacking up; a message thread, payments, notifications or a night walk across a
-  city; code, a vine, a spider's web or a constellation; and the album cover filling the screen,
-  rushing outward, repeating, cut into strips or turning under the words.
-- **Lyrics on the lock screen and the desktop.** Turn on either in Settings › Music. On the desktop
-  they sit behind your windows, or float above them if you like. You choose the displays, and the
-  screen can stay awake while a song plays.
-- **Shortened songs get their words too.** Spotify's DJ often plays a song cut short; DotStudio uses
-  the lyrics of the full one, and Timing moves further if they're off.
-- **Black or the album cover behind the words**, on the screensaver, the lock screen and the desktop.
-- Pick the font, size and colours, or match the album cover. Nudge the timing for a song, and keep
-  your favourite styles in the menu bar.
+- **Lyrics.** Play a song in Spotify or Apple Music and every word lights up as it's sung. Go to
+  Settings › Music and set Show music to **Lyrics**.
+- **17 styles:**
+  - **Moving type:** Drift, Lens, Stack.
+  - **Album art:** Zoom Blur, Expand, Repeat, Close-Up, Slices, Orbit.
+  - **Drawn by the words:** Terminal, Branch, Web, Constellation.
+  - **On a phone:** Messages, Payments, Walk, Notifications.
+- **On your screensaver, lock screen or desktop.** Turn on the last two in Settings › Music. On the
+  desktop, lyrics sit behind your windows, or float above them if you like.
+- **Pick what's behind the words:** your wallpaper, black, or the album cover.
+- **Make it yours.** Change the font, size and colours, or match the album cover.
+- **Fix the timing.** If the words run early or late, nudge them for that song. Songs that Spotify's
+  DJ cuts short get their lyrics too.
 
-Lyrics come from LRCLIB, a free community library. Only the song's title, artist, album and length
-are sent, and only while lyrics are on. Some songs are timed line by line, so their words are
-estimated; a song with no lyrics shows as Album.
+Words come from LRCLIB, a free community library. With lyrics on, each song's title, artist, album
+and length are sent there to find them. Some songs are only timed line by line, so their words are
+estimated. Songs without lyrics show as Album.
 
 ## 1.7.4 — Lighter on the GPU
 

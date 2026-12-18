@@ -324,6 +324,7 @@ enum WhatsNewClip {
     /// `<base>-dark` (.mov, with a .jpg poster) for the appearance it wears. A release with its
     /// own clip bundles the film and adds a row.
     static let films: [String: String] = [
+        "1.8.0": "whatsnew-1.8.0-lyrics", // one screen, one knob (tools/whatsnew-lyrics)
         "1.7.0": "whatsnew-1.7.0-retro", // Retro, assembled (App/ThemeFilms; the Theme picker keeps its own films)
     ]
 
@@ -551,6 +552,14 @@ extension WhatsNew {
                       && Bundle.main.url(forResource: name, withExtension: "mov") != nil, "\(name).mov + .jpg are bundled")
             }
         } else { check(false, "1.7.0 found") }
+        if let r180 = bundled.release(for: "1.8.0") {
+            for dark in [false, true] {
+                let name = WhatsNewClip.filmName(for: r180, dark: dark) ?? "?"
+                check(name == "whatsnew-1.8.0-lyrics-\(dark ? "dark" : "light")"
+                      && Bundle.main.url(forResource: name, withExtension: "jpg") != nil
+                      && Bundle.main.url(forResource: name, withExtension: "mov") != nil, "1.8.0 → \(name).mov + .jpg are bundled")
+            }
+        } else { check(false, "1.8.0 found") }
         check(bundled.releases.allSatisfy { $0.media == nil || WhatsNewClip.film(for: $0.media) != nil },
               "every bundled media line maps to a bundled film")
         if let r168 = bundled.release(for: "1.6.8") {

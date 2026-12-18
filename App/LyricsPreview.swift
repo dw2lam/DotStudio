@@ -1,7 +1,7 @@
 //  LyricsPreview.swift — the lyrics styles in the app's own chrome. LyricsPreviewView plays the
 //  song that's on, in time with it (as the screensaver does: the same LyricsLayer), or, with
-//  nothing on, the built-in verse (LyricsDemo). LyricsStills are the style tiles' pictures,
-//  always the verse. Nothing here reads a player, a file or the network.
+//  nothing on, the sample song (LyricsSample; our own verse until it's here). LyricsStills are
+//  the style tiles' pictures, always the sample. Nothing here reads a player, a file or the network.
 
 import SwiftUI
 import AppKit
@@ -48,13 +48,16 @@ struct LyricsLook: Equatable {
     }
 }
 
-/// What the preview plays: a song where it is now, or the built-in verse.
+/// What the preview plays: a song where it is now, or the sample.
 struct LyricsSong: Equatable {
     /// nil while the lyrics are looked up (its title holds the screen).
     var track: LyricsTrack?
     var state: MusicState
     var artwork: CGImage?
+    /// A sample: it keeps its own clock, round and round, rather than a player's.
     var isVerse = false
+    /// How long the sample is before it starts over.
+    var length = LyricsDemo.duration
 
     /// As the overlay names it: the same song draws the same picture.
     var id: String { state.trackID ?? "\(state.title ?? "")\u{1F}\(state.artist ?? "")" }
@@ -64,9 +67,18 @@ struct LyricsSong: Equatable {
                                                     positionAt: 0, isPlaying: true, palette: LyricsDemo.palette),
                                   artwork: LyricsDemo.artwork, isVerse: true)
 
+    /// The second of a sample that shows `style` best, and that it starts from: the last word of
+    /// the line `LyricsStyle.tellingMoment` falls in.
+    func telling(_ style: LyricsStyle) -> Double {
+        guard self != .verse, let lines = track?.lines, !lines.isEmpty else { return style.tellingMoment }
+        let verse = LyricsDemo.track.lines
+        let line = lines[min(verse.lastIndex { $0.start <= style.tellingMoment } ?? 0, lines.count - 1)]
+        return (line.words.last?.start ?? line.start) + 0.05
+    }
+
     /// A moment to hold in `style` with Reduce Motion on: a few lines in, the line nearly sung.
     func stillMoment(_ style: LyricsStyle) -> Double {
-        if isVerse { return style.tellingMoment }
+        if isVerse { return telling(style) }
         guard let lines = track?.lines, !lines.isEmpty else { return 0 }
         return (lines[min(3, lines.count - 1)].words.last?.start ?? 0) + 0.05
     }
@@ -104,7 +116,7 @@ final class LyricsPreviewHost: NSView {
         self.look = look
         self.song = song
         self.still = still
-        verseTime = look.style.tellingMoment
+        verseTime = song.telling(look.style)
         super.init(frame: .zero)
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
@@ -120,7 +132,7 @@ final class LyricsPreviewHost: NSView {
 
     func set(look l: LyricsLook, song s: LyricsSong, still st: Bool) {
         guard l != look || s != song || st != still else { return }
-        if l.style != look.style || s.isVerse != song.isVerse { verseTime = l.style.tellingMoment }
+        if l.style != look.style || s.isVerse != song.isVerse || (s.isVerse && s.id != song.id) { verseTime = s.telling(l.style) }
         // A new style or song cross-fades; a dragged slider or colour just follows.
         let fades = l.style != look.style || s.id != song.id || s.track != song.track
         look = l
@@ -179,7 +191,7 @@ final class LyricsPreviewHost: NSView {
     /// The verse ends and starts over behind a short dip, not a jump cut.
     private func seam() {
         let o = !song.isVerse || still ? 1
-            : min(LyricsEase.ramp(verseTime, from: 0, 0.3), 1 - LyricsEase.ramp(verseTime, from: LyricsDemo.duration - 0.5, 0.5))
+            : min(LyricsEase.ramp(verseTime, from: 0, 0.3), 1 - LyricsEase.ramp(verseTime, from: song.length - 0.5, 0.5))
         if Double(lyrics.opacity) != o { lyrics.opacity = Float(o) }
     }
 
@@ -254,7 +266,7 @@ final class LyricsPreviewHost: NSView {
 
     /// Pose the next frame: the song's own time, or the verse `dt` seconds on, looping.
     func advance(by dt: Double) {
-        if song.isVerse { verseTime = (verseTime + dt).truncatingRemainder(dividingBy: LyricsDemo.duration) }
+        if song.isVerse { verseTime = (verseTime + dt).truncatingRemainder(dividingBy: song.length) }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         lyrics.frame(now: moment)
@@ -265,37 +277,45 @@ final class LyricsPreviewHost: NSView {
 
 // MARK: - The tiles' pictures
 
-/// Each style's telling moment as a picture, in the demo cover's colours on black. Drawn once
-/// per launch, one a turn of the run loop, the first time the tiles show.
+/// Each style's telling moment as a picture, in the sample cover's colours on black. Drawn one a
+/// turn of the run loop, the first time the tiles show, and again when the sample song arrives.
 final class LyricsStills: ObservableObject {
     static let shared = LyricsStills()
     @Published private(set) var images: [LyricsStyle: CGImage] = [:]
     private var loading = false
+    /// What the pictures are of, and the styles drawn of it so far.
+    private var song = LyricsSong.verse
+    private var drawn: Set<LyricsStyle> = []
 
     /// Laid out at this size and drawn at `scale` pixels a point: a Settings tile on a 2× display.
     private static let size = CGSize(width: 480, height: 300), scale: CGFloat = 0.8
 
-    func load() {
+    func load(_ s: LyricsSong) {
+        if s != song { song = s; drawn = [] }     // the old pictures stay until theirs is ready
         guard !loading else { return }
         loading = true
         next()
     }
 
     private func next() {
-        guard let style = LyricsStyle.allCases.first(where: { images[$0] == nil }) else { loading = false; return }
+        guard let style = LyricsStyle.allCases.first(where: { !drawn.contains($0) }) else { loading = false; return }
         DispatchQueue.main.async { [self] in
-            guard let image = Self.draw(LyricsLook(style: style)) else { loading = false; return }
+            let of = song
+            let look = LyricsLook(style: style, colors: LyricsSpec().colors(palette: of.state.palette ?? []))
+            guard let image = Self.draw(look, of) else { loading = false; return }
             images[style] = image
+            drawn.insert(style)
             next()
         }
     }
 
-    static func draw(_ look: LyricsLook) -> CGImage? {
-        let context = look.context(.verse, size: size, scale: scale, reduceMotion: true)
-        let s = LyricScene.make(look.style, track: LyricsDemo.track, context: context)
+    static func draw(_ look: LyricsLook, _ song: LyricsSong) -> CGImage? {
+        guard let track = song.track else { return nil }
+        let context = look.context(song, size: size, scale: scale, reduceMotion: true)
+        let s = LyricScene.make(look.style, track: track, context: context)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        s.render(at: look.style.tellingMoment)
+        s.render(at: song.telling(look.style))
         CATransaction.commit()
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let c = CGContext(data: nil, width: Int(size.width * scale), height: Int(size.height * scale), bitsPerComponent: 8,
