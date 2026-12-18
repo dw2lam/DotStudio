@@ -180,31 +180,47 @@ enum UIShots {
 
     /// Settings › Music with Lyrics on, and the song's lyrics in one state.
     private enum LyricsShot: String, CaseIterable {
-        case words, colours, phone, searching
+        case words, colours, phone, searching, windows, checks, off
 
         func apply(_ model: AppModel) {
-            MusicDemo.apply(.playing)
-            let (style, status): (LyricsStyle, LyricsStatus) = switch self {
+            MusicDemo.apply(self == .off ? .off : self == .checks ? .denied : .playing)
+            let (style, status): (LyricsStyle, LyricsStatus?) = switch self {
             case .words: (.drift, .word)
             case .colours: (.stack, .line)
             case .phone: (.thread, .missing)
             case .searching: (.web, .searching)
+            case .windows: (.lens, .word)
+            case .checks: (.terminal, .offline)
+            case .off: (.drift, nil)
             }
-            model.updateMusic { $0.setDisplay(.fullScreen); $0.fullLayout = .lyrics }
+            model.updateMusic { m in
+                switch self {
+                case .windows, .off: m.setDisplay(.off)
+                default: m.setDisplay(.fullScreen); m.fullLayout = .lyrics
+                }
+            }
             model.updateLyrics { l in
                 l.style = style
                 switch self {
-                case .words, .searching: break
+                case .words, .searching, .checks, .off: break
                 case .colours:
                     l.backdrop = .albumArt; l.matchCover = false; l.size = 1.2
                     l.highlight = RGBA(0.45, 0.85, 1)
                 case .phone: l.backdrop = .screensaver
+                case .windows:
+                    l.onLockScreen = true; l.whileUnlocked = true
+                    l.pinned = [.lens, .constellation, .thread]
+                    l.hiddenDisplays = [DisplayRoster.demoDisplay.key]
                 }
             }
+            if self == .windows { DisplayRoster.shared.setDemo(true) }
             MainActor.assumeIsolated {
                 guard var d = MusicNow.shared.demo else { return }
                 d.state.lyricsStatus = status
                 if self == .colours { d.state.lyricsOffset = 0.25 }
+                // The song's own words (the verse's, later in the song and called by its name).
+                let has = status == .word || status == .line
+                MusicNow.demoLyrics = has ? LyricsTrack(lines: LyricsDemo.track.lines, timing: status == .line ? .line : .word, source: "LRCLIB") : nil
                 MusicNow.shared.setDemo(d)
             }
         }
@@ -1319,6 +1335,7 @@ enum UIShots {
             WallpaperSlot.shared.stop()
             WallpaperController.shared.update { $0.enabled = false; $0.followsScreensaver = false; $0.displayStyles = [:] }
             MusicDemo.apply(.idle)   // watching, nothing playing (music screens set their own)
+            MainActor.assumeIsolated { MusicNow.demoLyrics = nil }
             if WallpaperController.shared.userPaused { WallpaperController.shared.togglePause() }
             AppPresence.shared.menuBarMode = true   // the default (prefs are in-memory here)
             if !WeatherService.shared.enabled { WeatherService.shared.enabled = true }

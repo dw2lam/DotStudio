@@ -29,6 +29,10 @@ enum SettingType: Equatable {
     case color
     /// "#rrggbb" (sRGB, opaque).
     case hex
+    /// An array of some of these strings.
+    case choices([String])
+    /// An array of display keys (list_displays).
+    case displayKeys
     /// A style id (dotstudio-mcp resolves names first).
     case style
     /// source.photos: "builtIn", or absolute paths of images to copy into the library.
@@ -83,6 +87,8 @@ struct SettingDef {
         case .numberChoice(let n): return .array(n.map { .number($0) })
         case .color: return .string("{r, g, b, a?} each 0…1")
         case .hex: return .string("\"#rrggbb\"")
+        case .choices(let c): return .object(["arrayOf": .array(c.map { .string($0) })])
+        case .displayKeys: return .string("an array of display keys (list_displays)")
         case .style: return .string("a style id or exact name (list_styles)")
         case .photos: return .string("\"builtIn\", or an array of absolute paths to image files (copied into the library)")
         case .mediaFile: return .string("an absolute path to an image or video file (copied into the library)")
@@ -107,7 +113,9 @@ enum AppSettings {
         ("system", "macOS (read-only)"),
     ]
 
-    private static let lyricsPlace = "Settings ▸ Music (Full Screen, Lyrics)"
+    private static let lyricsSection = "Settings ▸ Music ▸ Lyrics"
+    private static let lyricsPlace = lyricsSection + " (shown while lyrics are on somewhere)"
+    private static let lyricsSource = "Songs' title, artist, album and length are sent to LRCLIB, a free community library, to find the words."
     private static let lyricsOwnLook = "The phone styles ("
         + LyricsStyle.allCases.filter { !$0.takesAppearance }.map(\.rawValue).joined(separator: ", ") + ") keep their own."
     private static let lyricsColorNote = "Used only while music.lyrics.matchCover is false. " + lyricsOwnLook
@@ -168,7 +176,7 @@ enum AppSettings {
                    meaning: "How the words arrive: " + LyricsStyle.allCases.map { "\($0.rawValue) (\($0.label): \($0.detail.prefix(1).lowercased() + $0.detail.dropFirst().dropLast()))" }.joined(separator: "; ") + ".",
                    type: .choice(LyricsStyle.allCases.map(\.rawValue)), store: .library),
         SettingDef(key: "music.lyrics.behind", label: "Behind the lyrics", place: lyricsPlace,
-                   meaning: "What's behind the words: black, the album art blurred (albumArt), or your screensaver, blurred and dimmed.",
+                   meaning: "What's behind the words in the lyrics layout: black, the album art blurred (albumArt), or your screensaver, blurred and dimmed.",
                    type: .choice(LyricsSpec.Backdrop.allCases.map(\.rawValue)), store: .library),
         SettingDef(key: "music.lyrics.font", label: "Font", place: lyricsPlace,
                    meaning: "The words' typeface. " + lyricsOwnLook,
@@ -192,6 +200,21 @@ enum AppSettings {
         SettingDef(key: "music.lyrics.secondaryColor", label: "Secondary colour", place: lyricsPlace,
                    meaning: "Words to come, lines and small type. " + lyricsColorNote,
                    type: .hex, store: .library),
+        SettingDef(key: "music.lyrics.onLockScreen", label: "Lyrics on the lock screen", place: lyricsSection,
+                   meaning: "Show the words over the lock screen while a song plays, whatever music.show says (DotStudio running). " + lyricsSource,
+                   type: .bool, store: .library, gated: true),
+        SettingDef(key: "music.lyrics.whileUnlocked", label: "Show lyrics while unlocked", place: lyricsSection,
+                   meaning: "Float the words over the desktop and every window while a song plays, whatever music.show says; clicks pass through (DotStudio running). " + lyricsSource,
+                   type: .bool, store: .library, gated: true),
+        SettingDef(key: "music.lyrics.keepAwake", label: "Keep the screen awake while music plays", place: lyricsSection,
+                   meaning: "Keep the displays from sleeping while a song plays and the lock-screen or floating lyrics show. Uses more battery. Only with music.lyrics.onLockScreen or .whileUnlocked on.",
+                   type: .bool, store: .library),
+        SettingDef(key: "music.lyrics.hiddenDisplays", label: "Displays without lyrics", place: lyricsSection,
+                   meaning: "Displays the lock-screen and floating lyrics stay off (the app shows a switch per display); [] = they show on every one. The screensaver's own music per display is displays.music and display.<key>.music.",
+                   type: .displayKeys, store: .library),
+        SettingDef(key: "music.lyrics.pinned", label: "Keep in the menu bar", place: lyricsSection,
+                   meaning: "The lyrics styles pinned to DotStudio's menu-bar menu, to switch from there.",
+                   type: .choices(LyricsStyle.allCases.map(\.rawValue)), store: .library),
         SettingDef(key: "music.onWallpaper", label: "Also on the live wallpaper", place: "Settings ▸ Music",
                    meaning: "Show the music on the live wallpaper too (only while Show music isn't off).",
                    type: .bool, store: .library, gated: true),
@@ -421,6 +444,11 @@ enum AppSettings {
         o["music.lyrics.size"] = .number(ly.scale)
         o["music.lyrics.icons"] = .bool(ly.showsIcons)
         o["music.lyrics.matchCover"] = .bool(ly.matchesCover)
+        o["music.lyrics.onLockScreen"] = .bool(ly.showsOnLockScreen)
+        o["music.lyrics.whileUnlocked"] = .bool(ly.showsWhileUnlocked)
+        o["music.lyrics.keepAwake"] = .bool(ly.keepsAwake)
+        o["music.lyrics.hiddenDisplays"] = .array((ly.hiddenDisplays ?? []).map { .string($0) })
+        o["music.lyrics.pinned"] = .array(LyricsStyle.allCases.filter(ly.pinnedStyles.contains).map { .string($0.rawValue) })
         o["music.lyrics.textColor"] = .string(hex(own.text))
         o["music.lyrics.highlightColor"] = .string(hex(own.highlight))
         o["music.lyrics.secondaryColor"] = .string(hex(own.secondary))
@@ -519,6 +547,11 @@ enum AppSettings {
     static func hex(_ c: RGBA) -> String {
         func b(_ v: Double) -> Int { Int((min(max(v, 0), 1) * 255).rounded()) }
         return String(format: "#%02x%02x%02x", b(c.r), b(c.g), b(c.b))
+    }
+
+    static func strings(_ v: JSONValue) -> [String] {
+        guard case .array(let a) = v else { return [] }
+        return a.compactMap(\.stringValue)
     }
 
     static func rgba(hex: String?) -> RGBA? {
@@ -652,6 +685,17 @@ enum AppSettings {
                 return .failure(SettingsError("\(v.display) isn't a colour — expected \"#rrggbb\""))
             }
             return .success(.string(h))
+        case .choices(let c):
+            guard case .array(let items) = v else { return .failure(SettingsError("expected an array of \(c.joined(separator: ", "))")) }
+            if let bad = items.first(where: { i in !c.contains { $0 == i.stringValue } }) {
+                return .failure(SettingsError("\(bad.display) isn't one of \(c.joined(separator: ", "))"))
+            }
+            return .success(.array(c.map { .string($0) }.filter { items.contains($0) }))      // the app's order, once each
+        case .displayKeys:
+            guard case .array(let items) = v, items.allSatisfy({ $0.stringValue?.isEmpty == false }) else {
+                return .failure(SettingsError("expected an array of display keys (list_displays), [] for none"))
+            }
+            return .success(.array(items.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }))
         case .style:
             guard let s = v.stringValue, let id = UUID(uuidString: s), lib.presets.contains(where: { $0.id == id }) else {
                 return .failure(SettingsError("no such style (pass an id or exact name from list_styles)"))
@@ -773,6 +817,19 @@ enum AppSettings {
         case "music.lyrics.size": lyrics { $0.size = v.doubleValue }
         case "music.lyrics.icons": lyrics { $0.icons = v.boolValue }
         case "music.lyrics.matchCover": lyrics { $0.matchCover = v.boolValue }
+        case "music.lyrics.onLockScreen": lyrics { $0.onLockScreen = v.boolValue }
+        case "music.lyrics.whileUnlocked": lyrics { $0.whileUnlocked = v.boolValue }
+        case "music.lyrics.keepAwake": lyrics { $0.keepAwake = v.boolValue }
+        case "music.lyrics.hiddenDisplays":
+            let keys = strings(v), known = Set(connected(s).map(\.key) + (lib.knownDisplays ?? []).map(\.key)
+                                               + (lib.musicSettings.lyricsSettings.hiddenDisplays ?? []))
+            if let bad = keys.first(where: { !known.contains($0) }) {
+                throw SettingsError("“\(bad)” isn't connected or remembered (list_displays for keys) — nothing was changed")
+            }
+            lyrics { $0.hiddenDisplays = keys.isEmpty ? nil : keys }
+        case "music.lyrics.pinned":
+            let styles = strings(v).compactMap { LyricsStyle(rawValue: $0) }
+            lyrics { $0.pinned = styles.isEmpty ? nil : styles }
         case "music.lyrics.textColor": lyrics { $0.text = rgba(hex: v.stringValue) }
         case "music.lyrics.highlightColor": lyrics { $0.highlight = rgba(hex: v.stringValue) }
         case "music.lyrics.secondaryColor": lyrics { $0.secondary = rgba(hex: v.stringValue) }

@@ -60,8 +60,8 @@ the app. Native, local, free.
 - **Updates itself.** New versions arrive from GitHub Releases and install when you quit.
 - **Private.** Your library stays on your Mac. Weather is fetched for your approximate location,
   rounded to about 10 km. When a player doesn't hand over a cover, DotStudio looks it up in
-  Spotify's or Apple's public catalog — only the song's ID, or its artist and album, is sent. With Full
-  Screen music on Lyrics, each song's title, artist, album and length go to LRCLIB to find its words.
+  Spotify's or Apple's public catalog — only the song's ID, or its artist and album, is sent. With lyrics
+  on, each song's title, artist, album and length go to LRCLIB to find its words.
 
 ## Gallery
 
@@ -187,6 +187,9 @@ song stays for 5 minutes (or 1, or 15).
   Payments, Walk, Notifications). Pick what's behind them, the size and, where the style uses them,
   the font, the colours (the album cover's, or your own) and word icons. Words early or late? Nudge
   that song's timing in **Settings › Music** while it plays. A song without lyrics shows as Album.
+- **Lyrics outside the screensaver** (**Settings › Music › Lyrics**): on the lock screen, or floating
+  over your desktop while you work (clicks pass through), on the displays you pick. A checklist there
+  says why a song's words aren't showing.
 - **Where to change it**: the **Music** key on the Screensaver card, or **Settings › Music**,
   which also has **Also on the live wallpaper**, how long a paused song stays, and the
   **Source**: **Automatic**, **Spotify** or **Apple Music**.
@@ -207,7 +210,7 @@ resets DotStudio's Automation answers for every app).
 
 **What leaves your Mac.** Song details come from the players on this Mac and stay there. When a
 player doesn't hand over the cover, DotStudio looks it up in Spotify's or Apple's public catalog;
-only the song's ID, or its artist and album, is sent. While **Lyrics** is the layout, DotStudio looks
+only the song's ID, or its artist and album, is sent. While lyrics are on, DotStudio looks
 each song's words up in [LRCLIB](https://lrclib.net), a free community library; only the song's title,
 artist, album and length are sent.
 

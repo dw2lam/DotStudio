@@ -14,10 +14,11 @@
 //  │ MusicSettingsSlot — the Music section, right after Settings › General: each player's  │
 //  │ status and permission (with its fix-it), what's playing with controls, Show music     │
 //  │ (Off / Corner / Full Screen) and that mode's options — corner + size, or what's       │
-//  │ layout (Album/Stage/Cover/Lyrics miniatures) + behind the music (Lyrics: its own rows,│
-//  │ LyricsSettings.swift) — then, while music shows,                                      │
+//  │ layout (Album/Stage/Cover/Lyrics miniatures) + behind the music — then, while music  │
+//  │ shows,                                                                                 │
 //  │ also on the wallpaper,                                                                 │
-//  │ the paused linger and the source; the privacy note. As WallpaperSettingsSection.      │
+//  │ the paused linger and the source; the privacy note. Then the Lyrics section           │
+//  │ (LyricsSettings.swift). As WallpaperSettingsSection.                                   │
 //  └───────────────────────────────────────────────────────────────────────────────────────┘
 
 import SwiftUI
@@ -108,7 +109,10 @@ enum MenuArt {
 
 /// MUSIC SLOT (Settings): the Music section, after General.
 struct MusicSettingsSlot: View {
-    var body: some View { MusicSettingsSection() }
+    var body: some View {
+        MusicSettingsSection()
+        LyricsSettingsSection()         // LyricsSettings.swift
+    }
 }
 
 struct MusicSettingsSection: View {
@@ -129,7 +133,7 @@ struct MusicSettingsSection: View {
                 MusicPlayerRow(status: now.spotify, now: now, showsTrack: !showsTrack)
                 MusicPlayerRow(status: now.music, now: now, showsTrack: !showsTrack)
             } else {
-                Text("DotStudio isn't watching Spotify or Apple Music right now — choose Compact or Full Screen below.")
+                Text("DotStudio isn't watching Spotify or Apple Music right now — choose Compact or Full Screen, or turn on lyrics, below.")
                     .settingsText(.caption)
                     .foregroundStyle(.secondary)
                     .wrapping()
@@ -160,9 +164,6 @@ struct MusicSettingsSection: View {
                     MusicLayoutChoice(selection: binding(\.layout) { $0.fullLayout = $1 }, backdrop: spec.backdrop,
                                       lyricsBackdrop: spec.lyricsSettings.backdropPreference)
                 }
-                if spec.layout == .lyrics {
-                    LyricsSettingsRows(now: now)
-                }
                 if spec.layout.usesBackdrop {
                     SettingsValueRow("Behind the music", valueWidth: segmentWidth) {
                         ScaledSegmentedPicker(title: "Behind the music", selection: binding(\.backdrop) { $0.fullBackdrop = $1 },
@@ -179,6 +180,8 @@ struct MusicSettingsSection: View {
                     SettingsPopUp(title: "Keep a paused song for", selection: binding(\.linger) { $0.lingerMinutes = $1 },
                                   options: lingerOptions(spec.linger).map { (Self.lingerLabel($0), $0) })
                 }
+            }
+            if spec.needsMonitoring {       // (the lyrics windows follow it too)
                 SettingsValueRow("Source", valueWidth: segmentWidth) {
                     ScaledSegmentedPicker(title: "Source", selection: binding(\.sourcePreference) { $0.source = $1 },
                                           options: MusicSpec.SourcePreference.allCases.map { ($0.label, $0) }, fills: true)
@@ -198,9 +201,6 @@ struct MusicSettingsSection: View {
                     ? "DotStudio has to be running to know what's playing — closing its window keeps it in the menu bar."
                     : "DotStudio has to be running to know what's playing. With Keep running in the menu bar off, closing its window quits DotStudio — unless a live wallpaper is playing — and the screensaver stops showing what's playing.")
                 SettingsNote("Song details come from the players on this Mac. When a player doesn't hand over the cover, DotStudio looks it up in Spotify's or Apple's public catalog — only the song's ID, or its artist and album, is sent.")
-                if spec.needsLyrics {
-                    SettingsNote("Lyrics come from LRCLIB, a free community library, so some songs have none and some are a little off. Only the song's title, artist, album and length are sent, and only while Lyrics is the layout.")
-                }
             }
         }
         .onAppear { now.refreshAutomation() }

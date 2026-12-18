@@ -138,6 +138,8 @@ extension Toolbox {
         case .numberChoice(let n): return ["type": "number", "enum": n, "description": desc]
         case .color: var c = S.color; c["description"] = desc; return c
         case .hex: return S.str(desc, pattern: "^#[0-9A-Fa-f]{6}$")
+        case .choices(let c): return S.arr(S.str("One of them.", enum: c), desc, max: c.count)
+        case .displayKeys: return S.arr(S.str("A display key (list_displays)."), desc, max: 32)
         case .style: return S.str(desc + " A style id or exact name (list_styles).")
         case .photos: return ["description": desc, "anyOf": [S.str("\"builtIn\"", enum: ["builtIn"]),
                                                              S.arr(S.str("Absolute path to an image.", pattern: "^/"), "Image files.", min: 1, max: 200)]]
@@ -236,6 +238,8 @@ extension Toolbox {
         case .numberChoice(let n): return n.map(AppSettings.fmt).joined(separator: "|")
         case .color: return "{r,g,b,a?} 0…1"
         case .hex: return "#rrggbb"
+        case .choices(let c): return "[" + c.joined(separator: "|") + "]"
+        case .displayKeys: return "[display keys]"
         case .style: return "style id or name"
         case .photos: return "\"builtIn\" | [image paths]"
         case .mediaFile: return "image/video path"

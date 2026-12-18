@@ -1,6 +1,7 @@
-//  LyricsPreview.swift — a lyrics style drawn in the app's own chrome, always with the built-in
-//  demo verse (LyricsDemo): LyricsPreviewView plays it (Settings › Music's preview), LyricsStills
-//  are the style tiles' pictures. Neither touches a player, a file or the network.
+//  LyricsPreview.swift — the lyrics styles in the app's own chrome. LyricsPreviewView plays the
+//  song that's on, in time with it (as the screensaver does: the same LyricsLayer), or, with
+//  nothing on, the built-in verse (LyricsDemo). LyricsStills are the style tiles' pictures,
+//  always the verse. Nothing here reads a player, a file or the network.
 
 import SwiftUI
 import AppKit
@@ -9,7 +10,7 @@ import QuartzCore
 extension LyricsStyle {
     /// The second of the demo verse that shows the style best: a line mostly sung, with enough
     /// before it for the styles that pile lines up. The tiles and the Reduce Motion still hold
-    /// it; the preview starts from it.
+    /// it; the verse starts from it.
     var tellingMoment: Double {
         switch self {
         case .drift, .stack: return 7.4
@@ -18,9 +19,15 @@ extension LyricsStyle {
         case .thread, .payments, .walk, .notices: return 17.2
         }
     }
+
+    /// The style `by` places on in the gallery's order, round and round.
+    func stepped(_ by: Int) -> LyricsStyle {
+        let all = Self.allCases, i = all.firstIndex(of: self) ?? 0
+        return all[((i + by) % all.count + all.count) % all.count]
+    }
 }
 
-/// What the preview draws.
+/// How the words look.
 struct LyricsLook: Equatable {
     var style: LyricsStyle
     var colors = LyricsSpec().colors(palette: LyricsDemo.palette)
@@ -28,66 +35,93 @@ struct LyricsLook: Equatable {
     var typeScale: CGFloat = 1
     var icons = true
 
-    func scene(size: CGSize, scale: CGFloat, reduceMotion: Bool) -> LyricScene {
+    func context(_ song: LyricsSong, size: CGSize, scale: CGFloat, reduceMotion: Bool) -> LyricSceneContext {
         let m = 0.05 * MusicGeometry.unit(size)
-        return LyricScene.make(style, track: LyricsDemo.track, context: LyricSceneContext(
+        return LyricSceneContext(
             size: size, safe: CGRect(origin: .zero, size: size).insetBy(dx: m, dy: m), scale: scale,
             colors: colors, font: font, typeScale: typeScale, icons: icons, reduceMotion: reduceMotion,
-            seed: LyricsSeed.of(LyricsDemo.title), title: LyricsDemo.title, artist: LyricsDemo.artist))
+            seed: LyricsSeed.of(song.id), title: song.state.title ?? "", artist: song.state.artist ?? "")
+    }
+}
+
+/// What the preview plays: a song where it is now, or the built-in verse.
+struct LyricsSong: Equatable {
+    /// nil while the lyrics are looked up (its title holds the screen).
+    var track: LyricsTrack?
+    var state: MusicState
+    var isVerse = false
+
+    /// As the overlay names it: the same song draws the same picture.
+    var id: String { state.trackID ?? "\(state.title ?? "")\u{1F}\(state.artist ?? "")" }
+
+    static let verse = LyricsSong(track: LyricsDemo.track,
+                                  state: MusicState(title: LyricsDemo.title, artist: LyricsDemo.artist, position: 0,
+                                                    positionAt: 0, isPlaying: true, palette: LyricsDemo.palette),
+                                  isVerse: true)
+
+    /// A moment to hold in `style` with Reduce Motion on: a few lines in, the line nearly sung.
+    func stillMoment(_ style: LyricsStyle) -> Double {
+        if isVerse { return style.tellingMoment }
+        guard let lines = track?.lines, !lines.isEmpty else { return 0 }
+        return (lines[min(3, lines.count - 1)].words.last?.start ?? 0) + 0.05
     }
 }
 
 // MARK: - The preview
 
-/// The demo verse in `look`, over nothing (the backdrop is the caller's). Plays at 30 fps only
-/// while it's on screen in the active window; `still` holds the style's telling moment instead.
+/// `song` in `look`, over nothing (the backdrop is the caller's). Moves at 30 fps, only while
+/// it's on screen in the active window and the song plays; `still` holds one telling moment.
 struct LyricsPreviewView: NSViewRepresentable {
     let look: LyricsLook
+    let song: LyricsSong
     var still = false
 
-    func makeNSView(context: Context) -> LyricsPreviewHost { LyricsPreviewHost(look: look, still: still) }
-    func updateNSView(_ v: LyricsPreviewHost, context: Context) { v.set(look: look, still: still) }
+    func makeNSView(context: Context) -> LyricsPreviewHost { LyricsPreviewHost(look: look, song: song, still: still) }
+    func updateNSView(_ v: LyricsPreviewHost, context: Context) { v.set(look: look, song: song, still: still) }
     static func dismantleNSView(_ v: LyricsPreviewHost, coordinator: ()) { v.stop() }
 }
 
 final class LyricsPreviewHost: NSView {
     private var look: LyricsLook
+    private var song: LyricsSong
     private var still: Bool
-    private var scene: LyricScene?
-    /// Holds the playing scene, and fades at the verse's seam.
-    private let stage = CALayer()
-    /// Seconds into the verse: it only moves while playing, so a pause never skips.
-    private var time: Double
+    /// The very layer the screensaver shows lyrics with.
+    private let lyrics = LyricsLayer()
+    /// The verse's place in seconds: it only moves while it's playing, so a pause never skips.
+    private var verseTime: Double
     private var link: CADisplayLink?
     private var lastTick: Double?
     private var observers: [NSObjectProtocol] = []
 
     static let fps: Float = 30
 
-    init(look: LyricsLook, still: Bool) {
+    init(look: LyricsLook, song: LyricsSong, still: Bool) {
         self.look = look
+        self.song = song
         self.still = still
-        time = look.style.tellingMoment
+        verseTime = look.style.tellingMoment
         super.init(frame: .zero)
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
-        stage.actions = ["sublayers": NSNull(), "opacity": NSNull(), "bounds": NSNull(), "position": NSNull()]
     }
     required init?(coder: NSCoder) { fatalError("not from a nib") }
     deinit { link?.invalidate(); observers.forEach(NotificationCenter.default.removeObserver) }
 
-    /// Playing right now (its display link runs).
+    /// Moving right now (its display link runs).
     var isPlaying: Bool { link != nil }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func isAccessibilityElement() -> Bool { false }
 
-    func set(look l: LyricsLook, still s: Bool) {
-        guard l != look || s != still else { return }
-        if l.style != look.style || s { time = l.style.tellingMoment }
+    func set(look l: LyricsLook, song s: LyricsSong, still st: Bool) {
+        guard l != look || s != song || st != still else { return }
+        if l.style != look.style || s.isVerse != song.isVerse { verseTime = l.style.tellingMoment }
+        // A new style or song cross-fades; a dragged slider or colour just follows.
+        let fades = l.style != look.style || s.id != song.id || s.track != song.track
         look = l
-        still = s
-        rebuild()
+        song = s
+        still = st
+        show(animated: fades)
         sync()
     }
 
@@ -95,48 +129,58 @@ final class LyricsPreviewHost: NSView {
 
     override func layout() {
         super.layout()
-        if scene?.context.size != bounds.size { rebuild() }
+        show(animated: false)
         sync()
     }
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        rebuild()
+        show(animated: false)
     }
 
-    private func rebuild() {
+    private func show(animated: Bool) {
+        guard bounds.width >= 1, bounds.height >= 1 else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        scene?.root.removeFromSuperlayer()
-        scene = nil
-        needsDisplay = true
-        guard bounds.width >= 1, bounds.height >= 1 else { return }
-        let s = look.scene(size: bounds.size, scale: window?.backingScaleFactor ?? 2, reduceMotion: still)
-        scene = s
+        lyrics.frame = bounds
         if still {
-            stage.removeFromSuperlayer()     // `draw` paints the one frame
-        } else {
-            if stage.superlayer == nil { layer?.addSublayer(stage) }
-            stage.frame = bounds
-            stage.addSublayer(s.root)
+            lyrics.removeFromSuperlayer()     // `draw` paints the one frame
+            needsDisplay = true
+        } else if lyrics.superlayer == nil {
+            layer?.addSublayer(lyrics)
+            needsDisplay = true               // clear a still that was there
         }
-        pose()
+        let context = look.context(song, size: bounds.size, scale: window?.backingScaleFactor ?? 2, reduceMotion: still)
+        lyrics.show(.init(song: song.id, style: look.style, context: context, track: song.track),
+                    state: shownState, now: moment, animated: animated && !still)
+        seam()
     }
 
-    private func pose() {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        scene?.render(at: time)
-        // The verse ends and starts over behind a short dip, not a jump cut.
-        let seam = min(LyricsEase.ramp(time, from: 0, 0.3), 1 - LyricsEase.ramp(time, from: LyricsDemo.duration - 0.5, 0.5))
-        stage.opacity = still ? 1 : Float(seam)
-        CATransaction.commit()
+    /// The song's clock; for a still, one stopped at its telling moment.
+    private var shownState: MusicState {
+        guard still else { return song.state }
+        var s = song.state
+        s.isPlaying = false
+        s.position = song.stillMoment(look.style)
+        s.duration = nil
+        s.lyricsOffset = nil
+        return s
+    }
+
+    /// Now, by the song's clock; the verse's runs on its own (its state starts at the epoch).
+    private var moment: Date { song.isVerse ? Date(timeIntervalSince1970: verseTime) : Date() }
+
+    /// The verse ends and starts over behind a short dip, not a jump cut.
+    private func seam() {
+        let o = !song.isVerse || still ? 1
+            : min(LyricsEase.ramp(verseTime, from: 0, 0.3), 1 - LyricsEase.ramp(verseTime, from: LyricsDemo.duration - 0.5, 0.5))
+        if Double(lyrics.opacity) != o { lyrics.opacity = Float(o) }
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard still, let scene, let c = NSGraphicsContext.current?.cgContext else { return }
-        scene.root.render(in: c)
+        guard still, let c = NSGraphicsContext.current?.cgContext else { return }
+        lyrics.render(in: c)
     }
 
     // MARK: Playing
@@ -146,28 +190,30 @@ final class LyricsPreviewHost: NSView {
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
         stopLink()                  // it belongs to the old window's display
-        guard window != nil else { return }
-        let watch: [(Notification.Name, AnyObject?)] = [
+        guard let window else { return }
+        var watch: [(Notification.Name, AnyObject?)] = [
             (NSWindow.didChangeOcclusionStateNotification, window),
             (NSWindow.didBecomeKeyNotification, nil), (NSWindow.didResignKeyNotification, nil),
             (NSWindow.didBecomeMainNotification, nil), (NSWindow.didResignMainNotification, nil),
             (NSApplication.didBecomeActiveNotification, nil), (NSApplication.didResignActiveNotification, nil),
-            (NSView.boundsDidChangeNotification, enclosingScrollView?.contentView),     // scrolled away
         ]
-        enclosingScrollView?.contentView.postsBoundsChangedNotifications = true
-        for (name, object) in watch where name != NSView.boundsDidChangeNotification || object != nil {
+        if let clip = enclosingScrollView?.contentView {            // scrolled away
+            clip.postsBoundsChangedNotifications = true
+            watch.append((NSView.boundsDidChangeNotification, clip))
+        }
+        for (name, object) in watch {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: object, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.sync() }
             })
         }
-        rebuild()
+        show(animated: false)
         sync()
     }
 
     /// On screen, in the window being used (Settings is a sheet: its parent stays main, also
-    /// while the colour panel is open).
+    /// while the colour panel is open), with something that moves.
     private var shouldPlay: Bool {
-        guard !still, scene != nil, let window, NSApp.isActive, !isHiddenOrHasHiddenAncestor else { return false }
+        guard !still, lyrics.wantsFrames, let window, NSApp.isActive, !isHiddenOrHasHiddenAncestor else { return false }
         return window.occlusionState.contains(.visible) && !visibleRect.isEmpty
             && (window.isKeyWindow || window.isMainWindow || window.sheetParent?.isMainWindow == true)
     }
@@ -195,16 +241,20 @@ final class LyricsPreviewHost: NSView {
 
     @objc private func tick(_ l: CADisplayLink) {
         let now = l.targetTimestamp
-        // (displays slower to honour the range still get at most 30 a second)
+        // (a display that can't honour the range still gets at most 30 a second)
         if let last = lastTick, now - last < 0.9 / Double(Self.fps) { return }
         advance(by: lastTick.map { min(now - $0, 0.1) } ?? 0)
         lastTick = now
     }
 
-    /// Move on by `dt` seconds, looping.
+    /// Pose the next frame: the song's own time, or the verse `dt` seconds on, looping.
     func advance(by dt: Double) {
-        time = (time + dt).truncatingRemainder(dividingBy: LyricsDemo.duration)
-        pose()
+        if song.isVerse { verseTime = (verseTime + dt).truncatingRemainder(dividingBy: LyricsDemo.duration) }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        lyrics.frame(now: moment)
+        seam()
+        CATransaction.commit()
     }
 }
 
@@ -236,7 +286,8 @@ final class LyricsStills: ObservableObject {
     }
 
     static func draw(_ look: LyricsLook) -> CGImage? {
-        let s = look.scene(size: size, scale: scale, reduceMotion: true)
+        let context = look.context(.verse, size: size, scale: scale, reduceMotion: true)
+        let s = LyricScene.make(look.style, track: LyricsDemo.track, context: context)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         s.render(at: look.style.tellingMoment)

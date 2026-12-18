@@ -439,7 +439,7 @@ check(isinstance(st["system.screensaverInstalled"]["value"], bool) and isinstanc
 check(st["system.textSize"]["value"] == "follows macOS" and "Text Size" in st["system.textSize"]["howToChange"], "text size: follows macOS, says where")
 check({a["id"] for a in sc["actions"]} >= {"install_screensaver", "show_setup_guide", "guide_me", "open_screensaver_settings"}, "actions listed")
 res = tc.call("get_settings", {"group": "music"})
-check([g["id"] for g in res["structuredContent"]["groups"]] == ["music"] and len(settings_of(res)) == 17, "get_settings group filter")
+check([g["id"] for g in res["structuredContent"]["groups"]] == ["music"] and len(settings_of(res)) == 22, "get_settings group filter")
 res = tc.call("get_settings", {"keys": ["wallpaper.quality", "music.size"]})
 check(sorted(settings_of(res)) == ["music.size", "wallpaper.quality"], "get_settings keys filter")
 err(tc.call("get_settings", {"keys": ["music.nope"]}), "get_settings unknown key", "unknown setting")
@@ -504,6 +504,23 @@ check((v["style"]["value"], v["behind"]["value"], v["font"]["value"], v["size"][
       and settings_of(tc.call("get_settings", {"keys": ["music.layout"]}))["music.layout"]["value"] == "album"
       and len(library(T)["presets"]) == len(newer["presets"]), "lyrics: unknown values from a newer build load as the defaults, the rest kept")
 ok(upd({"music.layout": "stage"}), "lyrics: layout back to stage")
+# the app's own lyrics windows, pinned styles
+st = settings_of(tc.call("get_settings", {"group": "music"})); lw = lambda k: st["music.lyrics." + k]
+check([lw(k)["value"] for k in ["onLockScreen", "whileUnlocked", "keepAwake", "hiddenDisplays", "pinned"]] == [False, False, True, [], []]
+      and lw("onLockScreen")["changesWhatPlays"] and lw("whileUnlocked")["changesWhatPlays"] and not lw("keepAwake")["changesWhatPlays"],
+      "lyrics windows: off by default, gated")
+ok(upd({"music.lyrics.onLockScreen": True, "music.lyrics.whileUnlocked": True, "music.lyrics.keepAwake": False,
+        "music.lyrics.hiddenDisplays": ["DISPLAY-B", "DISPLAY-B"], "music.lyrics.pinned": ["web", "drift", "web"]}), "lyrics windows: every option")
+l = library(T)["music"]["lyrics"]
+check(l["onLockScreen"] and l["whileUnlocked"] and l["keepAwake"] is False and l["hiddenDisplays"] == ["DISPLAY-B"]
+      and l["pinned"] == ["drift", "web"] and l["size"] == 1.25, "  → library.json (each once, pins in the gallery's order, the look kept)")
+err(upd({"music.lyrics.hiddenDisplays": ["NOPE"]}), "a display that isn't there refused", "isn't connected")
+err(upd({"music.lyrics.hiddenDisplays": "DISPLAY-B"}), "displays must be an array", "expected array")
+err(upd({"music.lyrics.pinned": ["web", "karaoke"]}), "an unknown pinned style refused", "isn't one of")
+check(library(T)["music"]["lyrics"] == l, "  → nothing changed")
+ok(upd({"music.lyrics.onLockScreen": False, "music.lyrics.whileUnlocked": False, "music.lyrics.hiddenDisplays": [], "music.lyrics.pinned": []}),
+   "lyrics windows: off, every display, nothing pinned")
+check(not {"hiddenDisplays", "pinned"} & set(library(T)["music"]["lyrics"]), "  → empty lists aren't written")
 ok(upd({"weather.live": False}), "weather: live off")
 check(prefs(T).get("weatherEnabled") is False and prefs(T).get("menuBarMode") is False, "  → app-prefs.json, other prefs kept")
 # weather.location: the user's own place (no IP lookup), and back to automatic
