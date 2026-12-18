@@ -16,6 +16,7 @@ final class MusicOverlayView: NSView {
         layerContentsRedrawPolicy = .never
         autoresizingMask = [.width, .height]
         overlay.frame = bounds
+        overlay.framesChanged = { [weak self] in self?.syncFrames() }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
@@ -36,6 +37,48 @@ final class MusicOverlayView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         syncScale()
+        stopFrames()                // the link belongs to the old window's display
+        syncFrames()
+    }
+
+    // MARK: Lyrics' frames
+
+    /// Lyrics move every refresh, whatever the Metal view behind them does (black behind them
+    /// holds one frame). The view's own display link drives them — at most 60 a second, 30 on the
+    /// live wallpaper — only while a song with lyrics plays in a window.
+    private var link: CADisplayLink?
+    /// Where the link never fires (a host with no screen of its own), a timer does.
+    private var timer: Timer?
+    private var linkStarted = 0.0, linkFired = false
+
+    private func syncFrames() {
+        guard overlay.wantsFrames, window != nil else { stopFrames(); return }
+        if link == nil {
+            let fps: Float = overlay.ambientMotion ? 60 : 30
+            let l = displayLink(target: self, selector: #selector(linkFrame))
+            l.preferredFrameRateRange = CAFrameRateRange(minimum: fps / 2, maximum: fps, preferred: fps)
+            l.add(to: .main, forMode: .common)
+            link = l
+            linkStarted = CACurrentMediaTime()
+            linkFired = false
+        } else if !linkFired, timer == nil, CACurrentMediaTime() - linkStarted > 0.7 {
+            let t = Timer(timeInterval: overlay.ambientMotion ? 1 / 60 : 1 / 30, repeats: true) { [weak self] _ in self?.overlay.lyricsFrame() }
+            t.tolerance = 0.002
+            RunLoop.main.add(t, forMode: .common)
+            timer = t
+        }
+    }
+
+    private func stopFrames() {
+        link?.invalidate(); link = nil
+        timer?.invalidate(); timer = nil
+    }
+
+    @objc private func linkFrame(_ l: CADisplayLink) {
+        linkFired = true
+        if timer != nil { timer?.invalidate(); timer = nil }
+        // Posed for when this frame reaches the glass.
+        overlay.lyricsFrame(now: Date(timeIntervalSinceNow: max(l.targetTimestamp - CACurrentMediaTime(), 0)))
     }
 
     override func viewDidChangeBackingProperties() {

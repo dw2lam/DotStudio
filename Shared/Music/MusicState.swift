@@ -86,6 +86,12 @@ struct MusicState: Codable, Equatable {
     /// much older as stale (the app crashed or was force-quit without clearing). Absent (1.3
     /// writers) ⇒ no such promise, no such rule.
     var heartbeat: Double?
+    /// The song's timed lyrics: a file name inside `music/` (LyricsTrack JSON), nil = none (yet).
+    var lyrics: String?
+    /// What's known about them. nil: not looked for (lyrics aren't the layout, or an older writer).
+    var lyricsStatus: LyricsStatus?
+    /// Seconds the owner moved this song's lyrics earlier (+) or later (−).
+    var lyricsOffset: Double?
 }
 
 extension MusicState {

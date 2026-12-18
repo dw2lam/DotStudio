@@ -289,6 +289,7 @@ struct MusicLayoutChoice: View {
         case .album: return "Album — the cover on the left, the song in big type beside it"
         case .stage: return "Stage — the cover in the middle, the song centred under it"
         case .cover: return "Cover — the cover fills the screen, the song at the bottom left"
+        case .lyrics: return "Lyrics — the words, lit as they’re sung"
         }
     }
 }
@@ -330,6 +331,8 @@ private struct MusicLayoutMiniature: View {
                     lines(width: w * 0.36, scale: h, centred: true).offset(x: w * 0.32, y: h * 0.12 + s + h * 0.07)
                 case .cover:
                     lines(width: w * 0.4, scale: h).offset(x: w * 0.08, y: h * 0.58)
+                case .lyrics:
+                    lines(width: w * 0.6, scale: h, centred: true).offset(x: w * 0.2, y: h * 0.4)
                 }
             }
         }

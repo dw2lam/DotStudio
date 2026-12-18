@@ -85,6 +85,17 @@ struct MusicPresentation: Equatable {
             return MusicPresentation(overlay: .card(settings.corner), backdrop: .none)
         case .fullScreen:
             let o = settings.fullOptions
+            // Lyrics, once there are some (or while they're looked up: the song's title holds
+            // the screen). A song without any shows as Album.
+            if settings.layout == .lyrics, music.lyrics?.lines.isEmpty == false || music.state?.lyricsStatus == .searching {
+                let b: MusicBackdrop
+                switch settings.lyricsSettings.backdropPreference {
+                case .black: b = .black
+                case .albumArt: b = .artwork
+                case .screensaver: b = .veil
+                }
+                return MusicPresentation(overlay: .lyrics, backdrop: b)
+            }
             // Cover is the artwork filling the screen: always its living art, whatever
             // "Behind the music" says (that choice is kept for Album and Stage).
             let b: MusicBackdrop = settings.backdrop == .albumArt || !settings.layout.usesBackdrop

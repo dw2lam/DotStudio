@@ -539,7 +539,7 @@ enum SpanGeometry {
         switch p.overlay {
         case .hidden:
             break
-        case .full:
+        case .full, .lyrics:
             if !layout.showsMusicForeground(key) { out.overlay = .hidden }
         case .card(let c):
             if let place = cardPlacement(c, layout: layout), place.key == key {

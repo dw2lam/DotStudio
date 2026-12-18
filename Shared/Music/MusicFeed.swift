@@ -36,12 +36,15 @@ final class MusicFeed {
     private(set) var state: MusicState?
     /// Decoded artwork (sRGB, long edge ≤ `maxArtPixels`), or nil (draw a placeholder).
     private(set) var artwork: CGImage?
+    /// The song's timed lyrics, or nil (none, not found yet, or not looked for).
+    private(set) var lyrics: LyricsTrack?
     /// Bumps whenever `state` or `artwork` changes — cheap change detection for hosts.
     private(set) var revision = 0
 
     var maxArtPixels = 1400
     private var lastModified: FileStamp?
     private var artName: String?
+    private var lyricsName: String?
 
     init(baseDir: URL) {
         if let fake = ProcessInfo.processInfo.environment["DOTSTUDIO_MUSIC_FAKE"], !fake.isEmpty {
@@ -67,6 +70,12 @@ final class MusicFeed {
         if new?.artwork != artName {
             artName = new?.artwork
             artwork = artName.flatMap { decodeArtwork(artDir.appendingPathComponent($0)) }
+            changed = true
+        }
+        if new?.lyrics != lyricsName {
+            lyricsName = new?.lyrics
+            lyrics = lyricsName.flatMap { try? Data(contentsOf: artDir.appendingPathComponent($0)) }
+                .flatMap { try? JSONDecoder().decode(LyricsTrack.self, from: $0) }?.normalized()
             changed = true
         }
         if changed { revision &+= 1 }

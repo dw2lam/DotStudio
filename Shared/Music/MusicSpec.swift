@@ -131,24 +131,28 @@ struct MusicSpec: Codable, Equatable {
     /// Album) is the artwork itself filling the screen, type bottom-left — so it is its own
     /// background and ignores "Behind the music" (`usesBackdrop`).
     enum FullLayout: String, Codable, CaseIterable, Identifiable {
-        case album, stage, cover
+        /// Lyrics (add-only too): the words as they're sung, in `MusicSpec.lyrics`' style. A song
+        /// without any shows as Album.
+        case album, stage, cover, lyrics
         var id: String { rawValue }
         var label: String {
             switch self {
             case .album: return "Album"
             case .stage: return "Stage"
             case .cover: return "Cover"
+            case .lyrics: return "Lyrics"
             }
         }
         var kind: MusicLayoutKind {
             switch self {
-            case .album: return .album
+            case .album, .lyrics: return .album
             case .stage: return .stage
             case .cover: return .cover
             }
         }
-        /// Whether "Behind the music" applies (Cover's artwork is the whole screen).
-        var usesBackdrop: Bool { self != .cover }
+        /// Whether "Behind the music" applies (Cover's artwork is the whole screen;
+        /// Lyrics has its own, `LyricsSpec.backdrop`).
+        var usesBackdrop: Bool { self != .cover && self != .lyrics }
         init(from decoder: Decoder) throws {
             let raw = try decoder.singleValueContainer().decode(String.self)
             self = FullLayout(rawValue: raw) ?? .album
@@ -170,6 +174,8 @@ struct MusicSpec: Codable, Equatable {
     var fullBackdrop: Backdrop?
     /// Added in 1.4: Full Screen's layout. nil = Album.
     var fullLayout: FullLayout?
+    /// The Lyrics layout's settings. nil = all defaults.
+    var lyrics: LyricsSpec?
 
     // Resolved values (defaults applied).
     var displayMode: Display {
@@ -185,6 +191,9 @@ struct MusicSpec: Codable, Equatable {
     var cardSizePreference: CardSize { cardSize ?? .medium }
     var backdrop: Backdrop { fullBackdrop ?? .albumArt }
     var layout: FullLayout { fullLayout ?? .album }
+    var lyricsSettings: LyricsSpec { lyrics ?? LyricsSpec() }
+    /// The app should look lyrics up.
+    var needsLyrics: Bool { displayMode == .fullScreen && layout == .lyrics }
 
     /// Full Screen's foreground options (the Now Playing scene's, minus the per-style knobs).
     var fullOptions: MusicSceneOptions {

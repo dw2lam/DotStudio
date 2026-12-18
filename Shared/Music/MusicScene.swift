@@ -71,6 +71,7 @@ extension Preset {
 struct MusicSnapshot {
     var state: MusicState?
     var artwork: CGImage?
+    var lyrics: LyricsTrack?
     /// The feed's revision when taken (changes ⇒ state or artwork changed).
     var revision: Int = 0
 
@@ -92,7 +93,7 @@ struct MusicSnapshot {
 }
 
 extension MusicFeed {
-    var snapshot: MusicSnapshot { MusicSnapshot(state: state, artwork: artwork, revision: revision) }
+    var snapshot: MusicSnapshot { MusicSnapshot(state: state, artwork: artwork, lyrics: lyrics, revision: revision) }
 }
 
 // MARK: - Palette fallback

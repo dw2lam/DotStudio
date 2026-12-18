@@ -45,6 +45,8 @@ final class MusicOverlayLayer: CALayer {
         case full(MusicSceneOptions)
         /// Corner music over any style.
         case card(MusicSpec.Corner)
+        /// The words as they're sung (LyricsLayer, in `MusicSpec.lyrics`' style).
+        case lyrics
     }
 
     /// Screen areas to keep the type clear of, in points (menu bar and Dock on the wallpaper).
@@ -124,9 +126,16 @@ final class MusicOverlayLayer: CALayer {
     private var settings = MusicSpec()
     private var group: MusicOverlayGroup?
     private var groupKey: GroupKey?
+    private var lyrics: LyricsLayer?
 
     /// True while something is on screen (hosts may stop ticking when false).
-    var isShowing: Bool { group != nil }
+    var isShowing: Bool { group != nil || lyrics?.isShowing == true }
+    /// Lyrics are moving: the host view calls `lyricsFrame` every refresh (MusicOverlayView).
+    var wantsFrames: Bool { lyrics?.wantsFrames == true }
+    /// Called when `wantsFrames` may have changed.
+    var framesChanged: (() -> Void)?
+
+    func lyricsFrame(now: Date = Date()) { lyrics?.frame(now: now) }
     /// Tools: the artwork the arrangement on screen was built with (nil: none / placeholder).
     var shownArt: ObjectIdentifier? { groupKey?.art }
 
@@ -159,12 +168,13 @@ final class MusicOverlayLayer: CALayer {
 
     /// Something shows only while music is visible, in every mode.
     private func resolve(now: Date) -> MusicDisplay? {
-        guard mode != .hidden, music.isVisible(settings: settings, at: now) else { return nil }
+        guard mode != .hidden, mode != .lyrics, music.isVisible(settings: settings, at: now) else { return nil }
         return MusicDisplay(mode: mode, music: music)
     }
 
     private func refresh(now: Date, animated: Bool) {
         guard bounds.width > 1, bounds.height > 1 else { return }
+        refreshLyrics(now: now, animated: animated)
         let display = resolve(now: now)
         let cardSize = settings.cardSizePreference
         let contrast = increaseContrast ?? Self.systemIncreaseContrast
@@ -172,7 +182,7 @@ final class MusicOverlayLayer: CALayer {
                                          cardSize: cardSize, contrast: contrast) }
         // Nothing showing and nothing to show (a host's 1 Hz tick while music is off): no
         // transaction at all. (An unanimated update still sweeps leftovers below.)
-        if display == nil, group == nil, groupKey == nil, animated || (sublayers?.isEmpty ?? true) { return }
+        if display == nil, group == nil, groupKey == nil, animated || (sublayers ?? []).allSatisfy({ $0 === lyrics }) { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
@@ -186,7 +196,7 @@ final class MusicOverlayLayer: CALayer {
         groupKey = key
         // An unanimated update also drops groups still fading out from earlier changes.
         if !animated {
-            for l in sublayers ?? [] where l !== old { l.removeFromSuperlayer() }
+            for l in sublayers ?? [] where l !== old && l !== lyrics { l.removeFromSuperlayer() }
         }
         if let d = display, let key {
             let g = MusicOverlayGroup(d, bounds: bounds, insets: safeInsets, scale: contentsScale,
@@ -207,6 +217,33 @@ final class MusicOverlayLayer: CALayer {
         } else {
             old.removeFromSuperlayer()
         }
+    }
+
+    private func refreshLyrics(now: Date, animated: Bool) {
+        defer { framesChanged?() }
+        guard mode == .lyrics, let state = music.state, music.isVisible(settings: settings, at: now) else {
+            lyrics?.hide(animated: animated)
+            return
+        }
+        let host = lyrics ?? LyricsLayer()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        if host.superlayer == nil { addSublayer(host); lyrics = host }
+        if host.frame != bounds { host.frame = bounds }
+        let spec = settings.lyricsSettings
+        let u = MusicGeometry.unit(bounds.size), margin = 0.05 * u
+        let i = safeInsets
+        let safe = CGRect(x: i.left + margin, y: i.bottom + margin, width: bounds.width - i.left - i.right - 2 * margin,
+                          height: bounds.height - i.bottom - max(i.top, notch) - 2 * margin)
+        let song = state.trackID ?? "\(state.title ?? "")\u{1F}\(state.artist ?? "")"
+        let context = LyricSceneContext(
+            size: bounds.size, safe: safe, scale: contentsScale,
+            colors: spec.colors(palette: spec.matchesCover ? music.palette : []),
+            font: spec.fontPreference, typeScale: CGFloat(spec.scale), icons: spec.showsIcons,
+            reduceMotion: reduceMotion, seed: LyricsSeed.of(song), title: state.title ?? "", artist: state.artist ?? "")
+        host.show(.init(song: song, style: spec.stylePreference, context: context, track: music.lyrics),
+                  state: state, now: now, animated: animated)
     }
 
     private func animateIn(_ g: MusicOverlayGroup, from old: GroupKey, to new: GroupKey) {
@@ -349,7 +386,7 @@ private final class MusicOverlayGroup: CALayer {
             }
         case .card(let corner):
             buildCorner(d, corner, insets, size: cardSize, trueScale: trueScale)
-        case .hidden:
+        case .hidden, .lyrics:
             break
         }
     }
