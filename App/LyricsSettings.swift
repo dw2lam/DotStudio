@@ -199,8 +199,8 @@ private extension [LyricsStyle] {
 
 // MARK: - Style gallery
 
-/// A tile per style with its pin, and under them the one picked between the arrows that step
-/// through them all, playing the song that's on with the owner's settings.
+/// The style picked, playing the song that's on with the owner's settings, between the arrows that
+/// step through them all; and under it a tile per style with its pin.
 private struct LyricsStyleGallery: View {
     @Binding var selection: LyricsStyle
     @Binding var pinned: [LyricsStyle]
@@ -225,18 +225,7 @@ private struct LyricsStyleGallery: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            ForEach(LyricsStyle.Family.allCases, id: \.self) { family in
-                VStack(alignment: .leading, spacing: Space.xs) {
-                    Text(family.rawValue)
-                        .settingsText(console ? .eyebrow : .callout)
-                        .foregroundStyle(.secondary)
-                        .accessibilityAddTraits(.isHeader)
-                    LazyVGrid(columns: columns, alignment: .leading, spacing: Space.s) {
-                        ForEach(LyricsStyle.allCases.filter { $0.family == family }) { tile($0) }
-                    }
-                }
-            }
-            // Last, so it's beside the options under it that change it.
+            // First, so a style picked below plays in sight.
             VStack(alignment: .leading, spacing: Space.xs) {
                 HStack(spacing: layout.controlGap) {
                     step(-1)
@@ -248,7 +237,18 @@ private struct LyricsStyleGallery: View {
                     .foregroundStyle(.secondary)
                     .wrapping()
             }
-            .padding(.top, Space.xxs)
+            .padding(.vertical, Space.xxs)
+            ForEach(LyricsStyle.Family.allCases, id: \.self) { family in
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    Text(family.rawValue)
+                        .settingsText(console ? .eyebrow : .callout)
+                        .foregroundStyle(.secondary)
+                        .accessibilityAddTraits(.isHeader)
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: Space.s) {
+                        ForEach(LyricsStyle.allCases.filter { $0.family == family }) { tile($0) }
+                    }
+                }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, Space.xxs)
