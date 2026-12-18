@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased — Lyrics
+
+### New
+- **Lyrics.** Full Screen music has a new layout that lights each word as it's sung, with whatever
+  Spotify or Apple Music is playing. Seventeen styles: words landing on a wall in space, bulging
+  through a lens or stacking up; a message thread, payments, notifications or a night walk across a
+  city; code, a vine, a spider's web or a constellation; and the album cover filling the screen,
+  rushing outward, repeating, cut into strips or turning under the words.
+- **Lyrics on the lock screen, and over your desktop.** Turn on either in Settings › Music. Clicks
+  pass through, you choose the displays, and the screen can stay awake while a song plays.
+- Pick the font, size and colours, or match the album cover. Nudge the timing for a song, and keep
+  your favourite styles in the menu bar.
+
+Lyrics come from LRCLIB, a free community library. Only the song's title, artist, album and length
+are sent, and only while lyrics are on. Some songs are timed line by line, so their words are
+estimated; a song with no lyrics shows as Album.
+
 ## 1.7.4 — Lighter on the GPU
 
 ### Improved

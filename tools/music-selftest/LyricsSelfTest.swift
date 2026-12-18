@@ -389,6 +389,31 @@ extension MusicSelfTest {
         check(m.lyricsTrack?.lines.first?.words.first?.text == "alpha" && feed.lyrics == m.lyricsTrack, "lyricsTrack is what MusicFeed reads")
         check(m.holdsOffAppNap, "App Nap is held off while they follow the song (a locked screen would bring it on)")
 
+        // …and all the way to the screen, from the files: every style, on a screensaver's overlay.
+        let files = feed.snapshot
+        if files.state != nil {
+            for style in LyricsStyle.allCases {
+                var spec = lyricsLayout; spec.lyrics = LyricsSpec(style: style)
+                let p = MusicPresentation.resolve(settings: spec, music: files, preset: nil)
+                let overlay = MusicOverlayLayer()
+                overlay.frame = CGRect(x: 0, y: 0, width: 640, height: 400)
+                overlay.contentsScale = 1
+                overlay.update(mode: p.overlay, music: files, settings: spec, animated: false)
+                func picture(_ t: Double) -> Data? {
+                    let s = files.state!
+                    overlay.lyricsFrame(now: Date(timeIntervalSince1970: (s.positionAt ?? 0) + t - (s.position ?? 0) - (s.lyricsOffset ?? 0)))
+                    guard let c = CGContext(data: nil, width: 640, height: 400, bitsPerComponent: 8, bytesPerRow: 2560,
+                                            space: MusicArtImage.srgb, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+                    overlay.render(in: c)
+                    return c.data.map { Data(bytes: $0, count: 2560 * 400) }
+                }
+                let line = files.lyrics?.lines.first, start = line?.start ?? 0, end = line?.end ?? 1
+                // Both while the line is sung: the title's fade must not pass for the words.
+                let before = picture(start + 0.1 * (end - start)), sung = picture(start + 0.9 * (end - start))
+                check(p.overlay == .lyrics && overlay.wantsFrames && sung != nil && before != sung, "\(style.label): from the files to a moving picture")
+            }
+        } else { check(false, "the feed has a snapshot") }
+
         m.setLyricsOffset(0.35)
         check(until(2) { current?.lyricsOffset == 0.35 } && current?.lyrics != nil, "setLyricsOffset reaches music.json")
         m.setLyricsOffset(7); check(m.state.lyricsOffset == 1, "clamped to 1 s")

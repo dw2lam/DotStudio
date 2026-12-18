@@ -34,8 +34,9 @@ struct WallpaperDemo: View {
         case lockScreen(on: Bool)
         /// The screensaver changing style (day → sunset) with this crossfade (0 = a cut).
         case crossfade(seconds: Double)
-        /// The screensaver with music: nothing, a compact card (at its position), or full screen.
-        case music(MusicSpec.Display, position: MusicSpec.Corner = .bottomLeft)
+        /// The screensaver with music: nothing, a compact card (at its position), or full screen
+        /// (the song, or its words lighting one by one).
+        case music(MusicSpec.Display, position: MusicSpec.Corner = .bottomLeft, lyrics: Bool = false)
         /// The window closes: DotStudio stays in the menu bar, or quits.
         case menuBarMode(keepsRunning: Bool)
         /// The menu bar, up close, with this icon.
@@ -165,7 +166,9 @@ struct WallpaperDemo: View {
             let k = seconds < 0.05 ? 1 : min(into / seconds, 1)
             let k2 = k * k * (3 - 2 * k)
             beach(&g, r, t: now, sunset: phase < half ? 1 - k2 : k2)
-        case .music(let mode, let position):
+        case .music(.fullScreen, _, lyrics: true):
+            lyricsOverlay(&g, r, phase: phase / Self.loop)
+        case .music(let mode, let position, _):
             beach(&g, r, t: now, sunset: 0.35)
             musicOverlay(&g, r, mode, position: position)
         case .menuBarMode(let keeps):
@@ -492,6 +495,26 @@ struct WallpaperDemo: View {
         symbol(&g, "person.fill", in: a.insetBy(dx: 3, dy: 3), color: .gray)
         g.fill(Path(roundedRect: CGRect(x: r.midX - 16, y: r.height * 0.85, width: 32, height: 5), cornerRadius: 2.5),
                with: .color(.white.opacity(0.4)))
+    }
+
+    /// Three lines of words on black, lighting one after another over the loop.
+    private func lyricsOverlay(_ g: inout GraphicsContext, _ r: CGRect, phase: Double) {
+        g.fill(Path(r), with: .color(.black))
+        let rows: [[CGFloat]] = [[0.16, 0.10, 0.22], [0.12, 0.26, 0.14], [0.20, 0.09, 0.18]]
+        let gap = 0.035 * r.width, h = 0.085 * r.height, count = rows.joined().count
+        let sung = Int(phase * Double(count + 2))
+        var i = 0, y = r.midY - 1.5 * h - 0.09 * r.height
+        for row in rows {
+            let widths = row.map { $0 * r.width }
+            var x = r.midX - (widths.reduce(0, +) + gap * CGFloat(row.count - 1)) / 2
+            for w in widths {
+                let color: Color = i == sung ? Color(red: 1, green: 0.55, blue: 0.38) : .white.opacity(i < sung ? 0.92 : 0.22)
+                g.fill(Path(roundedRect: CGRect(x: x, y: y, width: w, height: h), cornerRadius: h / 2), with: .color(color))
+                x += w + gap
+                i += 1
+            }
+            y += h + 0.09 * r.height
+        }
     }
 
     private func musicOverlay(_ g: inout GraphicsContext, _ r: CGRect, _ mode: MusicSpec.Display,

@@ -142,7 +142,7 @@ struct MusicSettingsSection: View {
                 MusicSettingsNowPlaying(now: now)
             }
             // "Show music", then only the options of the mode picked.
-            VisualSettingRow(title: "Show music", detail: showMusicDetail(spec), demo: .music(spec.displayMode, position: spec.corner)) {
+            VisualSettingRow(title: "Show music", detail: showMusicDetail(spec), demo: .music(spec.displayMode, position: spec.corner, lyrics: spec.layout == .lyrics)) {
                 ScaledSegmentedPicker(title: "Show music", selection: binding(\.displayMode) { $0.setDisplay($1) },
                                       options: MusicSpec.Display.allCases.map { ($0.label, $0) })
                     .fixedSize()
