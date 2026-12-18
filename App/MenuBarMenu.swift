@@ -1,5 +1,5 @@
 //  MenuBarMenu.swift — the DotStudio menu-bar item: shown whenever menu-bar mode is on
-//  (AppPresence) or a live wallpaper plays. One menu, top to bottom:
+//  (AppPresence), a live wallpaper plays or lyrics windows are on. One menu, top to bottom:
 //
 //      [music — MenuBarMusicSlot, MusicSlots.swift]
 //      Screensaver: <what plays now>          Play as Screensaver ▸ (Scenes / Looks)
