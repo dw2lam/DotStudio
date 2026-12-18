@@ -9,6 +9,7 @@ guard let first = args.first, !first.hasPrefix("--") else { print("usage: run.sh
 let out = URL(fileURLWithPath: args.removeFirst(), isDirectory: true)
 var styles = LyricsStyle.allCases, times: [Double] = [1.6, 4.6, 8.2, 11.2, 14.4, 17.6, 20.8, 23.6, 27.2]
 var size = CGSize(width: 1600, height: 1000), scale: CGFloat = 1, type: CGFloat = 1, font = LyricsFont.system
+var stress = false, bounds = false
 var icons = true, still = false, sheet = false, bench = false, check = false, lineTimed = false
 var overDesktop = false, artwork = LyricsDemo.artwork
 while !args.isEmpty {
@@ -28,6 +29,8 @@ while !args.isEmpty {
     case "--bench": bench = true
     case "--check": check = true
     case "--line-timed": lineTimed = true
+    case "--track": stress = args.removeFirst() == "stress"
+    case "--bounds": bounds = true
     case "--over-desktop": overDesktop = true
     case "--artwork":
         let v = args.removeFirst()
@@ -37,7 +40,8 @@ while !args.isEmpty {
 }
 try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
 
-var track = LyricsDemo.track
+var track = stress ? LyricsStress.track : LyricsDemo.track
+let duration = stress ? LyricsStress.duration : LyricsDemo.duration
 if lineTimed {
     let l = track.lines
     track = LyricsTrack(lines: l.indices.map { LyricsTrack.estimatingWords(l[$0].text, start: l[$0].start, next: $0 + 1 < l.count ? l[$0 + 1].start : l[$0].end + 2) },
@@ -59,6 +63,10 @@ func bitmap(_ s: LyricScene) -> CGContext {
     let c = CGContext(data: nil, width: Int(size.width * scale), height: Int(size.height * scale), bitsPerComponent: 8, bytesPerRow: 0,
                       space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
     c.setFillColor(CGColor(gray: 0, alpha: 1)); c.fill(CGRect(x: 0, y: 0, width: c.width, height: c.height))
+    if overDesktop, !bounds {       // a desktop light on one side and dark on the other
+        let g = CGGradient(colorsSpace: nil, colors: [CGColor(gray: 0.97, alpha: 1), CGColor(srgbRed: 0.55, green: 0.66, blue: 0.74, alpha: 1), CGColor(gray: 0.1, alpha: 1)] as CFArray, locations: [0.3, 0.55, 0.8])!
+        c.drawLinearGradient(g, start: .zero, end: CGPoint(x: c.width, y: 0), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+    }
     c.scaleBy(x: scale, y: scale)
     s.root.render(in: c)
     return c
@@ -72,20 +80,42 @@ func save(_ i: CGImage, _ name: String) {
 
 var failed = false
 for style in styles {
+    let begun = CACurrentMediaTime()
     let scene = LyricScene.make(style, track: track, context: context)
+    let made = (CACurrentMediaTime() - begun) * 1000
     if bench {
         var worst = 0.0, total = 0.0, n = 0
-        for f in 0..<Int(LyricsDemo.duration * 60) {
+        for f in 0..<Int(duration * 60) {
             let a = CACurrentMediaTime()
             pose(scene, Double(f) / 60)
             let d = (CACurrentMediaTime() - a) * 1000
             worst = max(worst, d); total += d; n += 1
         }
-        print(String(format: "%@  mean %.3f ms  worst %.2f ms", style.rawValue, total / Double(n), worst))
+        print(String(format: "%@  mean %.3f ms  worst %.2f ms  init %.1f ms", style.rawValue, total / Double(n), worst, made))
+        continue
+    }
+    if bounds {
+        // Nothing may be drawn outside `context.safe`, at any moment.
+        var bad = 0, farthest = 0.0, when = 0.0
+        for f in 0..<Int(duration * 12) {
+            let t = Double(f) / 12
+            pose(scene, t)
+            let b = bitmap(scene), p = b.data!.assumingMemoryBound(to: UInt8.self)
+            let l = Int(context.safe.minX * scale), r = Int(context.safe.maxX * scale), lo = Int(context.safe.minY * scale), hi = Int(context.safe.maxY * scale)
+            var off = 0
+            for y in 0..<b.height { for x in 0..<b.width where x < l - 1 || x > r || y < b.height - hi - 1 || y > b.height - lo {
+                let i = y * b.bytesPerRow + x * 4
+                if Int(p[i]) + Int(p[i + 1]) + Int(p[i + 2]) > 24 { off = max(off, l - x, x - r, b.height - hi - y, y - b.height + lo) }
+            } }
+            if off > 0 { bad += 1; if Double(off) > farthest { farthest = Double(off); when = t } }
+        }
+        if bad > 0 { failed = true }
+        print("\(bad == 0 ? "PASS" : "FAIL") \(style.rawValue) bounds \(bad) frames outside, worst \(farthest) px at \(when)")
         continue
     }
     if check {
         // Forward, then back, then far ahead: the picture is only ever a function of the time.
+        failed = false
         for t in times + times.reversed() + [0, 29, 0.5, 13.3, 100] {
             pose(scene, t)
             let fresh = LyricScene.make(style, track: track, context: context)
