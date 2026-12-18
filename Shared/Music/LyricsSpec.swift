@@ -114,6 +114,19 @@ struct LyricsSpec: Codable, Equatable {
     var highlight: RGBA?
     var secondary: RGBA?
 
+    // Lyrics outside the screensaver and the wallpaper: windows the app draws itself
+    // (App/LyricsWindows.swift), whatever "Show music" and its layout say.
+    /// Over the lock screen while a song plays.
+    var onLockScreen: Bool?
+    /// Floating over everything while the Mac is unlocked; clicks pass through.
+    var whileUnlocked: Bool?
+    /// Keep the displays awake while a song plays and those lyrics show.
+    var keepAwake: Bool?
+    /// Display keys (DisplayIdentity) those windows stay off.
+    var hiddenDisplays: [String]?
+    /// Styles kept in the menu-bar menu.
+    var pinned: [LyricsStyle]?
+
     static let sizes: ClosedRange<Double> = 0.6...1.6
     var stylePreference: LyricsStyle { style ?? .drift }
     var backdropPreference: Backdrop { backdrop ?? .black }
@@ -121,6 +134,13 @@ struct LyricsSpec: Codable, Equatable {
     var scale: Double { min(max(size ?? 1, Self.sizes.lowerBound), Self.sizes.upperBound) }
     var showsIcons: Bool { icons ?? true }
     var matchesCover: Bool { matchCover ?? true }
+    var showsOnLockScreen: Bool { onLockScreen ?? false }
+    var showsWhileUnlocked: Bool { whileUnlocked ?? false }
+    /// The app draws lyrics windows of its own.
+    var usesWindows: Bool { showsOnLockScreen || showsWhileUnlocked }
+    var keepsAwake: Bool { keepAwake ?? true }
+    var pinnedStyles: [LyricsStyle] { pinned ?? [] }
+    func shows(onDisplay key: String) -> Bool { !(hiddenDisplays ?? []).contains(key) }
 
     func colors(palette: [RGBA]) -> LyricsColors {
         if matchesCover, let c = LyricsColors.matching(palette) { return c }
