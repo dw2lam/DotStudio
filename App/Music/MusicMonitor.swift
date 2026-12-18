@@ -276,6 +276,10 @@ final class MusicMonitor: ObservableObject {
     private var settleItems: [DispatchWorkItem] = []
     private var lyricsClock: Timer?
     private(set) var lyricsClockTicks = 0
+    /// Held while lyrics follow a song: behind a locked screen macOS would otherwise nap the app,
+    /// and its timers and lookups would run seconds late. The Mac still sleeps when it wants to.
+    private var awake: NSObjectProtocol?
+    var holdsOffAppNap: Bool { awake != nil }
     private var positionClients = 0
     private var pollTimer: Timer?
     private var pollInFlight = false
@@ -704,6 +708,7 @@ final class MusicMonitor: ObservableObject {
         let previouslyReported = r.reported
 
         // Position.
+        var jumped = false
         if !trackChanged {
             let extrapolated = r.elapsed(at: now)
             if let pos = report.position {
@@ -715,6 +720,7 @@ final class MusicMonitor: ObservableObject {
                     // A snapshot from before the last change: not about this.
                 } else if wasPlaying != playing || r.approximate || abs(pos - expected) > slack {
                     r.position = pos; r.positionAt = measured; r.approximate = false
+                    jumped = true                                         // a seek, say
                 }
             } else if wasPlaying != playing {
                 r.position = extrapolated; r.positionAt = now          // freeze / resume
@@ -723,7 +729,7 @@ final class MusicMonitor: ObservableObject {
             }
         }
 
-        if trackChanged || (report.origin == .notification && wasPlaying != playing) { r.jumpedAt = now }
+        if trackChanged || (report.origin == .notification && (jumped || wasPlaying != playing)) { r.jumpedAt = now }
 
         // Play / pause transitions.
         if playing {
@@ -768,7 +774,7 @@ final class MusicMonitor: ObservableObject {
                 artRetryItems.removeValue(forKey: source)?.cancel()
                 startArt(source)
             }
-            if playing, !wasPlaying, source == activeSource, lyricsRetryItem != nil, lyricsTask == nil { startLyrics() }
+            if playing, !wasPlaying, source == activeSource, lyrics?.status == .offline, lyricsTask == nil { startLyrics() }
         }
         afterChange()
     }
@@ -1107,6 +1113,12 @@ final class MusicMonitor: ObservableObject {
     }
 
     private func updateLyricsClock() {
+        let follows = isMonitoring && lyrics != nil && activeSource.flatMap { records[$0]?.isPlaying } == true
+        if follows, awake == nil {
+            awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Lyrics follow the song")
+        } else if !follows, let a = awake {
+            ProcessInfo.processInfo.endActivity(a); awake = nil
+        }
         let want = wantsExactPosition && pollTimer == nil
         if want, lyricsClock == nil {
             let t = Timer(timeInterval: options.lyricsClockInterval, repeats: true) { [weak self] _ in
@@ -1125,6 +1137,7 @@ final class MusicMonitor: ObservableObject {
     }
 
     private func stopLyricsClock() {
+        if let a = awake { ProcessInfo.processInfo.endActivity(a); awake = nil }
         lyricsClock?.invalidate(); lyricsClock = nil
         settleItems.forEach { $0.cancel() }
         settleItems.removeAll()
