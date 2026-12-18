@@ -53,13 +53,15 @@ final class MusicLifecycle {
         guard let model else { return }
         let spec = model.library.musicSettings
         let styles = Self.stylesNeedMusic(model)
-        let needed = spec.needsMonitoring || styles
+        let displays = model.library.musicDisplaySpecs(connected: DisplayIdentity.connectedKeys())
+        let needed = spec.needsMonitoring || styles || displays.contains(where: \.needsMonitoring)
         MainActor.assumeIsolated {
             MusicNow.shared.lingerMinutes = spec.linger
             // A demo (DOTSTUDIO_DEMO_MUSIC) stands in for the players: never watch the real ones.
             guard started, DemoHooks.musicDemo == nil else { return }
             let monitor = MusicMonitor.shared
             monitor.neededByStyles = styles
+            monitor.displaySpecs = displays
             if needed && !monitor.isMonitoring {
                 monitor.start(store: model.store, settings: spec)
             } else {
