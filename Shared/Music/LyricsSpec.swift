@@ -8,6 +8,8 @@ import CoreGraphics
 enum LyricsStyle: String, Codable, CaseIterable, Identifiable {
     // Moving type
     case drift, lens, stack
+    // The song's cover, filling the screen
+    case zoom, expand, tiles, roam, slices, orbit
     // The words draw a picture
     case terminal, branch, web, constellation
     // The song as screens on a phone
@@ -18,11 +20,12 @@ enum LyricsStyle: String, Codable, CaseIterable, Identifiable {
         self = LyricsStyle(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .drift
     }
 
-    enum Family: String, CaseIterable { case type = "Moving Type", picture = "Drawn by the Words", phone = "On a Phone" }
+    enum Family: String, CaseIterable { case type = "Moving Type", cover = "Album Art", picture = "Drawn by the Words", phone = "On a Phone" }
 
     var family: Family {
         switch self {
         case .drift, .lens, .stack: return .type
+        case .zoom, .expand, .tiles, .roam, .slices, .orbit: return .cover
         case .terminal, .branch, .web, .constellation: return .picture
         case .thread, .payments, .walk, .notices: return .phone
         }
@@ -33,6 +36,12 @@ enum LyricsStyle: String, Codable, CaseIterable, Identifiable {
         case .drift: return "Drift"
         case .lens: return "Lens"
         case .stack: return "Stack"
+        case .zoom: return "Zoom Blur"
+        case .expand: return "Expand"
+        case .tiles: return "Repeat"
+        case .roam: return "Close-Up"
+        case .slices: return "Slices"
+        case .orbit: return "Orbit"
         case .terminal: return "Terminal"
         case .branch: return "Branch"
         case .web: return "Web"
@@ -49,6 +58,12 @@ enum LyricsStyle: String, Codable, CaseIterable, Identifiable {
         case .drift: return "Words land one by one on a wall that drifts in space."
         case .lens: return "Three words at a time, bulging through a lens."
         case .stack: return "A centred stack that builds line by line."
+        case .zoom: return "The cover fills the screen, sharp in the middle and rushing outward in a blur."
+        case .expand: return "The cover grows until it fills the screen, melting into a blur under the words."
+        case .tiles: return "The cover repeated into the distance, with the words in front."
+        case .roam: return "A camera wanders over the cover, stopping somewhere new for every line."
+        case .slices: return "The cover cut into strips that slide as the words land."
+        case .orbit: return "The words circle the cover."
         case .terminal: return "The lyric typed out as code, under a blinking cursor."
         case .branch: return "A line draws itself, and each word lights a node on it."
         case .web: return "Each line spun into a spider’s web, a strand for every word."
@@ -64,6 +79,8 @@ enum LyricsStyle: String, Codable, CaseIterable, Identifiable {
     var takesIcons: Bool { self == .lens || self == .stack || self == .terminal }
     /// Follows the lyric colours and typeface; the phone screens keep their own.
     var takesAppearance: Bool { family != .phone }
+    /// Draws the song's cover over the whole screen itself: "Behind the lyrics" has no effect.
+    var usesArtwork: Bool { family == .cover }
 }
 
 enum LyricsFont: String, Codable, CaseIterable, Identifiable {

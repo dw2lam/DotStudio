@@ -178,6 +178,56 @@ enum UIShots {
 
     // MARK: Screens
 
+    /// Settings › Music with Lyrics on, and the song's lyrics in one state.
+    private enum LyricsShot: String, CaseIterable {
+        case words, colours, phone, cover, searching, windows, checks, off
+
+        func apply(_ model: AppModel) {
+            MusicDemo.apply(self == .off ? .off : self == .checks ? .denied : .playing)
+            let (style, status): (LyricsStyle, LyricsStatus?) = switch self {
+            case .words: (.drift, .word)
+            case .colours: (.stack, .line)
+            case .phone: (.thread, .missing)
+            case .cover: (.roam, .word)
+            case .searching: (.web, .searching)
+            case .windows: (.lens, .word)
+            case .checks: (.terminal, .offline)
+            case .off: (.drift, nil)
+            }
+            model.updateMusic { m in
+                switch self {
+                case .windows, .off: m.setDisplay(.off)
+                default: m.setDisplay(.fullScreen); m.fullLayout = .lyrics
+                }
+            }
+            model.updateLyrics { l in
+                l.style = style
+                switch self {
+                case .words, .cover, .searching, .checks, .off: break
+                case .colours:
+                    l.backdrop = .albumArt; l.matchCover = false; l.size = 1.2
+                    l.highlight = RGBA(0.45, 0.85, 1)
+                case .phone: l.backdrop = .screensaver
+                case .windows:
+                    l.onLockScreen = true; l.whileUnlocked = true
+                    l.pinned = [.lens, .constellation, .thread]
+                    l.hiddenDisplays = [DisplayRoster.demoDisplay.key]
+                }
+            }
+            if self == .windows { DisplayRoster.shared.setDemo(true) }
+            MainActor.assumeIsolated {
+                guard var d = MusicNow.shared.demo else { return }
+                d.state.lyricsStatus = status
+                if self == .colours { d.state.lyricsOffset = 0.25 }
+                if self == .cover { d.artwork = LyricsDemo.artwork; d.state.palette = LyricsDemo.palette }
+                // The song's own words (the verse's, later in the song and called by its name).
+                let has = status == .word || status == .line
+                MusicNow.demoLyrics = has ? LyricsTrack(lines: LyricsDemo.track.lines, timing: status == .line ? .line : .word, source: "LRCLIB") : nil
+                MusicNow.shared.setDemo(d)
+            }
+        }
+    }
+
     private struct Screen {
         enum Frame {
             /// A main-window screen: renders at every window size.
@@ -760,6 +810,8 @@ enum UIShots {
                 AnyView(OnboardingView(initialStep: .music, livePreview: false))
             }))
         }
+        s.append(Screen(name: "onboarding-4-music-lyrics", frame: .fixed(sheet), prepare: { LyricsShot.words.apply($0.model) },
+                        view: { _ in AnyView(OnboardingView(initialStep: .music, livePreview: false)) }))
         s.append(Screen(name: "onboarding-5-done", frame: .fixed(sheet), view: { _ in
             AnyView(OnboardingView(initialStep: .done, livePreview: false, statusOverride: .ready))
         }))
@@ -904,6 +956,17 @@ enum UIShots {
                 if scenario == .off || tag == "-full" { st.model.library.music = m }
             }, view: { _ in AnyView(SettingsSectionPreview { MusicSettingsSlot() }) }))
         }
+        // …and Full Screen's Lyrics: a word-timed song over black, the owner's own colours over the
+        // album art with the timing moved, a phone style (no font or colours) whose song has none
+        for look in LyricsShot.allCases {
+            s.append(Screen(name: "settings-lyrics-\(look.rawValue)", frame: .fit(width: 640, minHeight: 300),
+                            prepare: { look.apply($0.model) },
+                            view: { _ in AnyView(SettingsSectionPreview { MusicSettingsSlot() }) }))
+        }
+        s.append(Screen(name: "settings-lyrics-small", frame: .fit(width: 760, minHeight: 1700), prepare: { st in
+            LyricsShot.colours.apply(st.model)
+            st.model.settingsPane = .music
+        }, view: { _ in AnyView(SettingsView().frame(width: 760, height: 1700)) }))
         // Settings › Music as the website's music band shows each picture: Corner at Large, and
         // Full Screen in each layout (Album Art behind) — capture only
         let siteMusic: [(String, (inout MusicSpec) -> Void)] = [
@@ -1093,6 +1156,8 @@ enum UIShots {
                 st.model.library.music = m
             }, minWidth: deckKey, highlight: mode == .corner ? "Compact" : "Full") { st in MusicDisplayMenu.entries(st.model) }
         }
+        shot("music-lyrics", width: 620, prepare: { LyricsShot.words.apply($0.model) }, minWidth: deckKey,
+             submenu: "Lyrics Style", submenuHighlight: "Terminal") { st in MusicDisplayMenu.entries(st.model) }
         shot("displays", width: 760, prepare: { st in
             DisplayRoster.shared.setDemo(true)
             st.model.setScreensaverStyle(st.night, on: lg)
@@ -1272,6 +1337,7 @@ enum UIShots {
             WallpaperSlot.shared.stop()
             WallpaperController.shared.update { $0.enabled = false; $0.followsScreensaver = false; $0.displayStyles = [:] }
             MusicDemo.apply(.idle)   // watching, nothing playing (music screens set their own)
+            MainActor.assumeIsolated { MusicNow.demoLyrics = nil }
             if WallpaperController.shared.userPaused { WallpaperController.shared.togglePause() }
             AppPresence.shared.menuBarMode = true   // the default (prefs are in-memory here)
             if !WeatherService.shared.enabled { WeatherService.shared.enabled = true }
