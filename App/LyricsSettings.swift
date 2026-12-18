@@ -76,9 +76,10 @@ struct LyricsSettingsSection: View {
     private func timing(_ music: MusicSpec) -> some View {
         // (nothing to time without words on screen)
         if now.isVisible(music), now.lyricsStatus == .word || now.lyricsStatus == .line {
+            let reach = now.lyricsTrack?.reach ?? 1
             LyricsSliderRow(title: "Timing", note: "Words behind the music? Drag right to bring them sooner. For this song only.",
                             value: Binding(get: { now.lyricsOffset }, set: { now.setLyricsOffset($0) }),
-                            range: -1...1, step: 0.05, standard: 0,
+                            range: -reach...reach, step: reach > 1 ? 0.25 : 0.05, standard: 0,
                             readout: { abs($0) < 0.001 ? "0 s" : String(format: "%@%.2f s", $0 < 0 ? "\u{2212}" : "+", abs($0)) },
                             spoken: { abs($0) < 0.001 ? "On time" : String(format: "%.2f seconds %@", abs($0), $0 < 0 ? "later" : "sooner") })
         }
@@ -474,8 +475,12 @@ private struct LyricsChecklist: View {
         switch now.lyricsStatus {
         case nil: out.append(Step(id: 3, mark: .waiting, text: "Lyrics not looked up yet"))
         case .searching: out.append(Step(id: 3, mark: .waiting, text: "Looking for lyrics\u{2026}"))
-        case .word: out.append(Step(id: 3, mark: .yes, text: "Timed word by word"))
-        case .line: out.append(Step(id: 3, mark: .yes, text: "Timed line by line, words estimated"))
+        case .word, .line:
+            if now.lyricsTrack?.otherLength == true {
+                out.append(Step(id: 3, mark: .warning, text: "Playing at another length than its lyrics were timed for. If they're off, move Timing below."))
+            } else {
+                out.append(Step(id: 3, mark: .yes, text: now.lyricsStatus == .word ? "Timed word by word" : "Timed line by line, words estimated"))
+            }
         case .instrumental: out.append(Step(id: 3, mark: .no, text: "Instrumental" + album))
         case .missing: out.append(Step(id: 3, mark: .no, text: "No lyrics found for this song" + album, fix: again))
         case .offline: out.append(Step(id: 3, mark: .no, text: "Offline" + album, fix: again))

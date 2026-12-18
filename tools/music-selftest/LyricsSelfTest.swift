@@ -279,8 +279,16 @@ extension MusicSelfTest {
         check(ask(make(inst).0, request()) == .instrumental && inst.asked.count == 1, "an instrumental")
         let text = FakeLyricsService { e, _ in e == "get" ? .init(body: record(1, "Paper Song", timed: false)) : .init(body: [record(1, "Paper Song", timed: false)]) }
         check(ask(make(text).0, request()) == .missing, "words without any times ⇒ .missing")
-        let live = FakeLyricsService { e, _ in e == "get" ? notFound() : .init(body: [record(1, "Paper Song (Live)"), record(2, "Paper Song", duration: 230)]) }
-        check(ask(make(live).0, request()) == .missing, "only a live and a longer version ⇒ .missing, never theirs")
+        func only(_ r: [[String: Any]]) -> LyricsTrack? { found(ask(make(FakeLyricsService { e, _ in e == "get" ? notFound() : .init(body: r) }).0, request())) }
+        check(only([record(1, "Paper Song (Live)", duration: 230), record(2, "Paper Song - Guest Remix", duration: 230), record(3, "Paper Songs", duration: 230), record(4, "Paper Song", by: "Nobody", duration: 230)]) == nil,
+              "only a live one, a remix, another title or artist ⇒ .missing, whatever their length")
+        // Spotify's DJ plays a song cut short, and says the cut one's length.
+        let cut = only([record(1, "Paper Song (Live)", duration: 230, first: 3), record(2, "Paper Song", album: "A", duration: 240, first: 18), record(3, "Paper Song", album: "B", duration: 230),
+                        record(4, "Paper Song", album: "C", duration: 230, first: 10.2), record(5, "Paper Song", album: "D", duration: 230, first: 9.9, words: false)])
+        check(cut?.otherLength == true && cut?.timing == .word && (9.8...10.3).contains(cut?.lines.first?.start ?? 0) && cut?.reach == 30, "only other lengths ⇒ the timing most agree on, marked")
+        let near3 = only([record(1, "Paper Song", album: "A", duration: 230, first: 18), record(2, "Paper Song", album: "B", duration: 230, first: 18), record(3, "Paper Song", album: "C", duration: 201)])
+        check(near3?.otherLength == nil && near3?.lines.first?.start == 10 && near3?.reach == 1, "one of the right length ⇒ that one, however many others there are")
+        check(only([record(1, "Paper Song", duration: 291)]) == nil && only([record(1, "Paper Song", duration: 189)]) == nil && only([record(1, "Paper Song", duration: 285)]) != nil, "…but not any length")
 
         let busy = FakeLyricsService { _, _ in .init(status: 429, headers: ["Retry-After": "1"]) }
         let (d, _) = make(busy)

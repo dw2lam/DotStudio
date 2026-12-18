@@ -30,6 +30,11 @@ struct LyricsTrack: Codable, Equatable {
     var timing: Timing
     /// Where the words came from, for the app ("LRCLIB").
     var source: String?
+    /// Timed for a longer or shorter cut of the song than the one playing: the words may be early
+    /// or late by what was cut before them.
+    var otherLength: Bool?
+    /// How far the owner may move the words, in seconds either way.
+    var reach: Double { otherLength == true ? 30 : 1 }
 
     /// Lines in order with words inside them, no empty words or lines, every word at least a
     /// moment long and ending by the next one's start, every line (its words too) ending by the

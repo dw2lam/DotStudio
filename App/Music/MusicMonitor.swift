@@ -1069,10 +1069,12 @@ final class MusicMonitor: ObservableObject {
         updateLyricsClock()
     }
 
-    /// Moves this song's lyrics earlier (+) or later (−), up to a second. Back to 0 with the next song.
+    /// Moves this song's lyrics earlier (+) or later (−), up to a second (more when they're timed
+    /// for another length of it: LyricsTrack.reach). Back to 0 with the next song.
     func setLyricsOffset(_ seconds: Double) {
         guard seconds.isFinite, lyrics != nil, lyrics?.key == publishedKey else { return }
-        lyrics?.offset = (min(max(seconds, -1), 1) * 1000).rounded() / 1000
+        let reach = lyrics?.result?.track.reach ?? 1
+        lyrics?.offset = (min(max(seconds, -reach), reach) * 1000).rounded() / 1000
         commit(force: false)
     }
 

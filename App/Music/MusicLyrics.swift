@@ -92,6 +92,10 @@ actor MusicLyricsResolver {
     static let provisionalLifetime: TimeInterval = 3600
     /// The furthest a record's length may be from the player's.
     static let tolerance = 2.05
+    /// …unless none is that close. Spotify's DJ and Automix play songs cut short (a 220 s one as
+    /// 190 s) and report the cut one's length, which no record has. Then the song's other
+    /// lengths will do: up to this share of the record missing, or a few seconds either way.
+    static let cut = 0.3, slack = 10.0
 
     let cacheDir: URL
     private let config: Config
@@ -167,8 +171,16 @@ actor MusicLyricsResolver {
             return failed(after)
         case .notFound: break
         case .json(let j):
-            for r in (j as? [Any] ?? []).prefix(50).compactMap({ LyricsRecord($0) })
-            where Self.matches(r, req) && !records.contains(where: { $0.id == r.id }) { records.append(r) }
+            let all = (j as? [Any] ?? []).prefix(50).compactMap { LyricsRecord($0) }
+            for r in all where Self.matches(r, req) && !records.contains(where: { $0.id == r.id }) { records.append(r) }
+            // None of this length: the timing most of the song's records agree on.
+            if records.isEmpty, var t = Self.best(all.filter { Self.matches($0, req, anyLength: true) }, album: req.album) {
+                t.otherLength = true
+                if let r = MusicLyricsResult(t) {
+                    log("lyrics: none \(Int(req.duration.rounded())) s long — using another length's")
+                    return keep(.found(r), key, lifetime: Self.lineLifetime)
+                }
+            }
         }
         return keep(Self.outcome(records, album: req.album, duration: req.duration), key)
     }
@@ -177,8 +189,10 @@ actor MusicLyricsResolver {
 
     /// The same recording: title and artist (folded as covers are), length, and nothing that
     /// says it's another version (live, remix…).
-    static func matches(_ r: LyricsRecord, _ req: MusicLyricsRequest) -> Bool {
-        guard let d = r.duration, abs(d - req.duration) <= tolerance else { return false }
+    static func matches(_ r: LyricsRecord, _ req: MusicLyricsRequest, anyLength: Bool = false) -> Bool {
+        guard let d = r.duration else { return false }
+        let missing = d - req.duration
+        guard anyLength ? missing >= -slack && missing <= max(slack, d * cut) : abs(missing) <= tolerance else { return false }
         let a = foldTitle(r.title), b = foldTitle(req.title)
         guard a == b, !a.isEmpty || r.title.lowercased() == req.title.lowercased() else { return false }
         guard sameArtist(r.artist, req.artist) else { return false }
@@ -334,7 +348,7 @@ actor MusicLyricsResolver {
     }
 
     /// Bumped when what's kept can't be trusted any more (another way of choosing or parsing).
-    private static let generation = "1"
+    private static let generation = "2"
 
     /// By song, not by player: Spotify's and Music's copies share it.
     static func key(_ req: MusicLyricsRequest) -> String {

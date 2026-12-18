@@ -11,6 +11,8 @@
 - **Lyrics on the lock screen and the desktop.** Turn on either in Settings › Music. On the desktop
   they sit behind your windows, or float above them if you like. You choose the displays, and the
   screen can stay awake while a song plays.
+- **Shortened songs get their words too.** Spotify's DJ often plays a song cut short; DotStudio uses
+  the lyrics of the full one, and Timing moves further if they're off.
 - **Black or the album cover behind the words**, on the screensaver, the lock screen and the desktop.
 - Pick the font, size and colours, or match the album cover. Nudge the timing for a song, and keep
   your favourite styles in the menu bar.
