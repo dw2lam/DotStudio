@@ -11,9 +11,7 @@ extension MusicNow {
     /// The shown song's timed lyrics (nil: none, or not found yet).
     var lyricsTrack: LyricsTrack? {
         if demo != nil { return Self.demoLyrics }
-        // STAND-IN until the fetcher is merged. Replace with:
-        //     return MusicMonitor.shared.lyricsTrack
-        return nil
+        return MusicMonitor.shared.lyricsTrack
     }
 
     /// What's known about them (nil: not looked for).
@@ -27,13 +25,11 @@ extension MusicNow {
             setDemo(d)
             return
         }
-        // STAND-IN (no-op) until the fetcher is merged. Replace with:
-        //     MusicMonitor.shared.setLyricsOffset(seconds)
+        MusicMonitor.shared.setLyricsOffset(seconds)
     }
 
     func retryLyrics() {
         guard demo == nil else { return }
-        // STAND-IN (no-op) until the fetcher is merged. Replace with:
-        //     MusicMonitor.shared.retryLyrics()
+        MusicMonitor.shared.retryLyrics()
     }
 }
