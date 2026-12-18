@@ -37,6 +37,14 @@ struct LyricSceneContext: Equatable {
     var seed: UInt64
     var title: String
     var artist: String
+    /// The song's cover, for the styles that use it (`LyricsStyle.usesArtwork`); nil for the
+    /// others, and until it's known: draw a stand-in from `palette`.
+    var artwork: CGImage? = nil
+    /// The cover's colours (may be empty).
+    var palette: [RGBA] = []
+    /// Floating over the owner's desktop: never fill the screen — leave out full-screen pictures
+    /// and grounds (a cover stays a modest card), and keep the words legible over anything.
+    var overDesktop = false
 
     /// Type and spacing are multiples of this (MusicGeometry.unit: the height of a 16:10 box).
     var unit: CGFloat { MusicGeometry.unit(size) }
@@ -65,6 +73,12 @@ class LyricScene {
         case .drift: return DriftLyricScene(track: track, context: context)
         case .lens: return LensLyricScene(track: track, context: context)
         case .stack: return StackLyricScene(track: track, context: context)
+        case .zoom: return ZoomLyricScene(track: track, context: context)
+        case .expand: return ExpandLyricScene(track: track, context: context)
+        case .tiles: return TilesLyricScene(track: track, context: context)
+        case .roam: return RoamLyricScene(track: track, context: context)
+        case .slices: return SlicesLyricScene(track: track, context: context)
+        case .orbit: return OrbitLyricScene(track: track, context: context)
         case .terminal: return TerminalLyricScene(track: track, context: context)
         case .branch: return BranchLyricScene(track: track, context: context)
         case .web: return WebLyricScene(track: track, context: context)

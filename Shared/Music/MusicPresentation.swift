@@ -90,6 +90,7 @@ struct MusicPresentation: Equatable {
             if settings.layout == .lyrics, music.lyrics?.lines.isEmpty == false || music.state?.lyricsStatus == .searching {
                 let b: MusicBackdrop
                 switch settings.lyricsSettings.backdropPreference {
+                case _ where settings.lyricsSettings.stylePreference.usesArtwork: b = .black   // it covers everything
                 case .black: b = .black
                 case .albumArt: b = .artwork
                 case .screensaver: b = .veil
