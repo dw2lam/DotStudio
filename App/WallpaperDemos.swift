@@ -578,10 +578,14 @@ struct VisualSettingRow<Control: View>: View {
     let demo: WallpaperDemo.Scene
     @ViewBuilder var control: () -> Control
     @ScaledLength(relativeTo: .body) private var demoWidth: CGFloat = 280
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        // At large text sizes the control goes under its text, at the row's width.
+        let row = typeSize >= .xxxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: Space.m))
         VStack(alignment: .leading, spacing: Space.s) {
-            HStack(alignment: .center, spacing: Space.m) {
+            row {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                     Text(detail).settingsText(.callout).foregroundStyle(.secondary)
@@ -591,7 +595,7 @@ struct VisualSettingRow<Control: View>: View {
                 control()
             }
             WallpaperDemo(scene: demo)
-                .frame(width: demoWidth)
+                .frame(maxWidth: demoWidth)
         }
         .padding(.vertical, Space.xxs)
         .accessibilityElement(children: .contain)

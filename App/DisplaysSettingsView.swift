@@ -362,7 +362,7 @@ struct DisplayMoreRows: View {
 
     private var defaultMusic: String {
         let ms = model.library.musicSettings
-        return ms.drawsOnWallpaper ? ms.displayMode.label : "Off"
+        return ms.drawsOnWallpaper ? ms.show.label : "Off"
     }
 
     /// Same as others, the display's own rate, then every exact divisor under it.

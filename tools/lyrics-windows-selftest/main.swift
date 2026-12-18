@@ -25,7 +25,7 @@ typealias Policy = LyricsWindowsPolicy
 print("policy")
 func input(_ change: (inout Policy.Input) -> Void = { _ in }) -> Policy.Input {
     var i = Policy.Input()
-    i.settings.whileUnlocked = true; i.settings.onLockScreen = true
+    i.settings.whileUnlocked = true; i.settings.overWindows = true; i.settings.onLockScreen = true
     i.playing = true; i.words = .ready; i.displays = ["A", "B"]
     change(&i)
     return i
@@ -37,6 +37,23 @@ do {
     check(plan { $0.locked = true }.mode == .lockScreen, "locked, playing: over the lock screen")
     check(plan { $0.settings = LyricsSpec() } == Policy.Plan(), "both settings off: nothing, the music not followed")
     check(!LyricsSpec().usesWindows, "both are off by default")
+    let desk = plan { $0.settings.overWindows = nil }
+    check(desk.mode == .desktop && desk.displays == ["A", "B"] && desk.moving && desk.awake, "by default they go on the desktop, not over the windows")
+    check(plan { $0.settings.overWindows = nil; $0.onWallpaper = ["A"] }.displays == ["B"], "…not where the live wallpaper shows them already")
+    let all = plan { $0.settings.overWindows = nil; $0.onWallpaper = ["A", "B"] }
+    check(all.mode == nil && all.follows, "…on every display: no window, still listening for when it stops")
+    check(plan { $0.onWallpaper = ["A", "B"] }.displays == ["A", "B"], "floating ones don't mind the wallpaper's")
+    let hid = plan { $0.settings.overWindows = nil; $0.covered = true; $0.showing = .desktop }
+    check(hid.mode == .desktop && !hid.awake, "every desktop window covered: the screen may sleep")
+    check(plan { $0.covered = true }.awake, "…floating ones are never covered")
+    for style in LyricsStyle.allCases { for behind in LyricsSpec.WindowBackdrop.allCases {
+        let l = LyricsSpec(style: style, windowBackdrop: behind)
+        let g = { (m: Policy.Mode) in Policy.ground(m, l) }
+        let want: LyricsGround.Kind = behind == .none ? .none : behind == .cover && !style.usesArtwork ? .cover : .black
+        if g(.floating) != .none || g(.desktop) != want || g(.lockScreen) != want || Policy.fillsScreen(.lockScreen, l) || Policy.fillsScreen(.floating, l)
+            || Policy.fillsScreen(.desktop, l) != (behind != .none) { check(false, "backdrop of \(style) with \(behind)") }
+    } }
+    check(true, "backdrops: never over the owner's windows; only the desktop gives a scene the whole screen")
     check(plan { $0.settings.whileUnlocked = nil } == Policy.Plan(), "lock screen only, unlocked: nothing, not followed")
     check(plan { $0.settings.onLockScreen = nil; $0.locked = true } == Policy.Plan(), "while unlocked only, locked: nothing, not followed")
     check(plan { $0.locked = true; $0.lockScreenSupported = false } == Policy.Plan(), "no lock-screen route on this macOS: nothing when locked")
@@ -100,11 +117,13 @@ do {
     check(i.top == 280 && i.bottom == 250, "lock screen: clear of the clock and the password")
     let px = LyricsWindow.scrimImage?.dataProvider?.data as Data?
     check(px.map { $0[3] == 0 && Set($0).max()! <= 26 } == true, "the scrim: nothing at the edges, a tenth at most in the middle")
+    check(LyricsGround.vignette.allSatisfy { ($0.at > 1 - Double(Policy.lockClock) + 0.02 || $0.at < Double(Policy.lockPassword) - 0.015) ? $0.strength <= 0.30 : true }
+          && LyricsGround.vignette.contains { $0.strength == 1 }, "a backdrop on the lock screen: solid behind the words, faint over the clock and the password")
     let stage = Policy.lockStage(CGSize(width: 1600, height: 1000))
     check(stage == CGRect(x: 0, y: 250, width: 1600, height: 470), "lock screen: only the band between them may be drawn on")
 
     var m = MusicSpec(); m.lingerMinutes = 0
-    let d = Policy.drawn(m, palette: [])
+    let d = Policy.drawn(m, mode: .floating, palette: [])
     let c = d.lyricsSettings.colors(palette: []), std = LyricsColors.standard
     check(c.text == std.text && c.highlight == std.highlight && c.secondary.r > std.secondary.r + 0.2 && d.linger >= 1,
           "drawn settings: same words, the waiting ones lifted, the pause held")
@@ -176,6 +195,26 @@ if screens == 0 {
     w.start()
     check(!w.isRunning && !w.followsMusic && w.windows.isEmpty && !w.holdsAwake, "both off: no observers, feed, windows or assertion")
     set { $0.whileUnlocked = true }
+    check(w.mode == .desktop && w.windows.count == screens && w.followsMusic && w.holdsAwake, "on the desktop by default")
+    for (_, win) in w.windows {
+        let p = win.panel, icons = Int(CGWindowLevelForKey(.desktopIconWindow))
+        check(p.level.rawValue > Int(CGWindowLevelForKey(.desktopWindow)) && p.level.rawValue < icons && icons < NSWindow.Level.normal.rawValue,
+              "over the wallpaper, under the icons and every window")
+        check(NSScreen.screens.contains { $0.frame == p.frame } && p.ignoresMouseEvents && !p.canBecomeKey && !p.collectionBehavior.contains(.fullScreenAuxiliary), "the whole display, click-through, not over full-screen apps")
+        check(win.view.overlay.overDesktop && win.ground.kind == .none && win.view.overlay.shadowOpacity > 0, "nothing behind the words but their shadow")
+        check(!win.view.overlay.drawsGround, "the window has the backdrop, not the overlay")
+    }
+    let kept = w.windows.values.map { ObjectIdentifier($0) }
+    set { $0.windowBackdrop = .cover }
+    check(w.windows.values.allSatisfy { $0.ground.kind == .cover && !$0.view.overlay.overDesktop && $0.view.overlay.shadowOpacity == 0 }
+          && Set(w.windows.values.map { ObjectIdentifier($0) }) == Set(kept), "Album Cover: behind them in the same windows, the scene has the screen, no shadow")
+    set { $0.windowBackdrop = .black }
+    check(w.windows.values.allSatisfy { $0.ground.kind == .black }, "Black")
+    w.wallpaperShowsLyrics = { Set(DisplayIdentity.keys().values) }
+    set { $0.windowBackdrop = nil }
+    check(w.mode == nil && w.windows.isEmpty && w.followsMusic && !w.holdsAwake, "the live wallpaper shows them: these stand down")
+    w.wallpaperShowsLyrics = { [] }
+    set { $0.overWindows = true }
     check(w.mode == .floating && w.windows.count == screens && w.followsMusic, "turned on while a song plays: a window per display (\(screens))")
     check(w.holdsAwake && systemAssertions() == 1, "one display assertion held")
     for (_, win) in w.windows {
@@ -184,7 +223,7 @@ if screens == 0 {
         check(p.level == .floating && p.level.rawValue < Int(CGWindowLevelForKey(.dockWindow)), "above normal windows, under the Dock and the menu bar")
         check(p.collectionBehavior.isSuperset(of: [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .transient]), "every Space, full screen, no cycling, hidden in Mission Control")
         check(!p.isOpaque && !p.hasShadow && !p.canHide && !p.hidesOnDeactivate, "transparent, no shadow, stays through Hide")
-        check(win.view.overlay.overDesktop && win.view.overlay.shadowOpacity > 0.5 && win.view.superview?.layer.map { $0.shadowOpacity > 0.5 && $0.shadowRadius > win.view.overlay.shadowRadius } == true && win.view.frame.size == p.frame.size, "scenes know they're over the desktop; a shadow hugs what they draw")
+        check(win.view.overlay.overDesktop && win.view.overlay.shadowOpacity > 0.5 && win.shaded.layer.map { $0.shadowOpacity > 0.5 && $0.shadowRadius > win.view.overlay.shadowRadius } == true && win.view.frame.size == p.frame.size, "scenes know they're over the desktop; a shadow hugs what they draw")
         check(!p.isVisible && p.alphaValue == 0, "never ordered in here")
         check(p.screen == nil || p.screen!.visibleFrame.insetBy(dx: -1, dy: -1).contains(p.frame), "inside the visible frame")
         check(win.view.overlay.mode == .lyrics && win.view.overlay.wantsFrames && win.view.maxFrameRate == 60, "the lyrics layer runs, at most 60 fps")
@@ -213,8 +252,12 @@ if screens == 0 {
         check(NSScreen.screens.contains { $0.frame == win.panel.frame } && win.panel.ignoresMouseEvents && win.view.timerBacksLink, "they cover the display, click-through")
         check(win.view.overlay.safeInsets == Policy.lockInsets(height: win.panel.frame.height), "words kept off the clock and the password")
     }
+    check(w.windows.values.allSatisfy { $0.ground.kind == .none && $0.view.overlay.shadowOpacity > 0 && $0.view.overlay.shadowOpacity < 0.6 }, "no band behind them, a light shadow")
+    set { $0.windowBackdrop = .cover }
+    check(w.windows.values.allSatisfy { $0.ground.kind == .cover && $0.ground.mask != nil && $0.view.overlay.overDesktop }, "the cover behind them lets the clock and the password through")
+    set { $0.windowBackdrop = nil }
     for (_, win) in w.windows {
-        let h = win.panel.frame.height, v = win.view, clip = v.superview!
+        let h = win.panel.frame.height, v = win.view, clip = win.stage
         check(v.overlay.overDesktop && clip.layer?.masksToBounds == true && clip.frame == Policy.lockStage(win.panel.frame.size)
               && v.frame.size == win.panel.frame.size && abs(clip.frame.minY + v.frame.minY) < 0.01,
               "no full-screen cover, and nothing a scene draws can reach the clock or the password (\(Int(h)) pt)")
@@ -255,12 +298,12 @@ if screens == 0 {
         var m = MusicSpec(); m.lyrics = LyricsSpec(); m.lyrics!.style = style
         let snap = MusicSnapshot(state: state, artwork: nil, lyrics: LyricsDemo.track, revision: 1)
         let win = LyricsWindow(mode: .floating, screen: NSScreen.screens[0], space: nil)
-        win.update(snap, settings: Policy.drawn(m, palette: LyricsDemo.palette), fps: 60, animated: false)
+        win.update(snap, settings: Policy.drawn(m, mode: .floating, palette: LyricsDemo.palette), fps: 60, animated: false)
         let n = Int(LyricsDemo.duration * 60), a = cpu()
         for i in 0..<n { autoreleasepool { win.view.overlay.lyricsFrame(now: t0.addingTimeInterval(Double(i) / 60)); CATransaction.flush() } }
         let per = (cpu() - a) / Double(n)
         let b = cpu()
-        for _ in 0..<60 { autoreleasepool { win.update(snap, settings: Policy.drawn(m, palette: LyricsDemo.palette), fps: 60, animated: true) } }
+        for _ in 0..<60 { autoreleasepool { win.update(snap, settings: Policy.drawn(m, mode: .floating, palette: LyricsDemo.palette), fps: 60, animated: true) } }
         print(String(format: "       %@: %.3f ms a frame (%.1f%% of a core at 60 fps), %.3f ms a second for the 1 Hz update",
                      style.rawValue, per, per * 6, (cpu() - b) / 60))
         win.close(fading: false)
@@ -292,7 +335,7 @@ if let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQu
         var s = MusicState(); s.title = LyricsDemo.title; s.artist = LyricsDemo.artist; s.trackID = "white"; s.isPlaying = false
         s.position = 1; s.pausedAt = Date().timeIntervalSince1970; s.updatedAt = s.pausedAt
         var m = MusicSpec(); m.lyrics = LyricsSpec()
-        o.update(mode: .lyrics, music: MusicSnapshot(state: s, artwork: nil, lyrics: track, revision: 1), settings: Policy.drawn(m, palette: []), animated: false)
+        o.update(mode: .lyrics, music: MusicSnapshot(state: s, artwork: nil, lyrics: track, revision: 1), settings: Policy.drawn(m, mode: .floating, palette: []), animated: false)
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
         d.usage = [.renderTarget, .shaderRead]; d.storageMode = .shared
         let tex = device.makeTexture(descriptor: d)!

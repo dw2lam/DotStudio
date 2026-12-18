@@ -236,15 +236,15 @@ private enum Cut {
         }
         return picture(c.makeImage(), box)
     }
-    /// The middle pool, round.
-    static let roundPool: CGImage = {
-        let n = 160, c = context(n, n), p = c.data!.assumingMemoryBound(to: UInt8.self), h = Double(n) / 2
-        for y in 0..<n { for x in 0..<n {
-            let i = y * c.bytesPerRow + x * 4, d = hypot(Double(x) + 0.5 - h, Double(y) + 0.5 - h) / h
-            p[i] = 0; p[i + 1] = 0; p[i + 2] = 0; p[i + 3] = UInt8(255 * LyricsEase.smooth((1 - d) / 0.30))
-        } }
-        return c.makeImage()!
-    }()
+    /// Over a desktop there's no pool behind a line, which would show as a black box: each word
+    /// casts its own shade, its outline's. `k`: how much smaller than its path the word is drawn.
+    static func cast(_ l: CAShapeLayer, unit u: CGFloat, drawn k: CGFloat) {
+        l.shadowPath = l.path
+        l.shadowColor = CGColor(gray: 0, alpha: 1)
+        l.shadowOpacity = 0.9
+        l.shadowRadius = 0.016 * u / max(k, 0.01)
+        l.shadowOffset = .zero
+    }
     /// A cut's edge: a hairline of light, then a shadow that's gone by the other end.
     static func cutShade(vertical: Bool) -> CGImage {
         draw(vertical ? 64 : 1, vertical ? 1 : 64) { g in
@@ -485,10 +485,10 @@ final class TilesLyricScene: LyricScene {
         colors = Cut.colors(context.colors)
         cText = colors.text.cg; cNow = colors.highlight.cg
         let u = context.unit, desk = context.overDesktop
-        side = desk ? 0.72 * u : max(context.size.width, context.size.height) * 1.30
+        side = desk ? min(0.72 * u, context.safe.height * 0.80) : max(context.size.width, context.size.height) * 1.30
         title = desk ? nil : cutTitle(context, colors)
         let cover = CutCover.of(context)
-        pool = desk ? 0.66 : 0.40 + 0.42 * cover.mean
+        pool = desk ? 0 : 0.40 + 0.42 * cover.mean
         super.init(track: lines.track, context: context)
 
         var all: [(Double, Double)] = []
@@ -589,6 +589,7 @@ final class TilesLyricScene: LyricScene {
             let l = LyricsText.layer(o, color: colors.highlight, scale: context.scale), k = b.size / CutBlock.ref
             l.opacity = 0
             l.isHidden = true
+            if desk { Cut.cast(l, unit: u, drawn: k) }
             r.layer.addSublayer(l)
             r.words.append((l, CGPoint(x: at.x + o.width * k / 2, y: at.y + (o.ascent - o.descent) * k / 2)))
         }
@@ -697,7 +698,7 @@ final class SlicesLyricScene: LyricScene {
             let s = min(0.66 * u, context.safe.width * 0.8, context.safe.height * 0.8)
             area = CGRect(x: (context.safe.midX - s / 2).rounded(), y: (context.safe.midY - s / 2).rounded(), width: s.rounded(), height: s.rounded())
             side = area.width
-            reach = 0.12 * u
+            reach = min(0.12 * u, max((context.safe.height - s) / 2, 0))
         } else {
             area = CGRect(origin: .zero, size: size)
             side = max(size.width, size.height) * 1.17
@@ -705,7 +706,7 @@ final class SlicesLyricScene: LyricScene {
         }
         title = desk ? nil : cutTitle(context, colors)
         let cover = CutCover.of(context)
-        pool = desk ? 0.66 : 0.20 + 0.45 * cover.mean
+        pool = desk ? 0 : 0.20 + 0.45 * cover.mean
         super.init(track: lines.track, context: context)
         let centre = desk ? nil : cover.centre(CGSize(width: size.width / side, height: size.height / side))
         whole.frame = CGRect(origin: .zero, size: size); front.frame = whole.frame
@@ -831,6 +832,12 @@ final class SlicesLyricScene: LyricScene {
         let r = Row(b, pool: Cut.shade(b.bounds, pad: (desk ? 0.19 : 0.34) * u, color: CutCover.of(context).deep.mixed(.black, 0.5)))
         r.layer.frame = CGRect(origin: .zero, size: context.size)
         r.layer.addSublayer(r.pool)
+        if desk {                       // the words are in pieces: one shade for them together
+            r.layer.shadowColor = CGColor(gray: 0, alpha: 1)
+            r.layer.shadowOpacity = 0.9
+            r.layer.shadowRadius = 0.016 * u
+            r.layer.shadowOffset = .zero
+        }
         rows[i] = r
         return r
     }
@@ -921,7 +928,7 @@ final class OrbitLyricScene: LyricScene {
     private let lines: CutLines, clock: CutClock
     private let colors: LyricsColors
     private let mid: CGPoint, half: CGFloat, disc: CGFloat, base: CGFloat
-    private let plate = CALayer(), glow: CALayer, back: CALayer?, stage = CALayer(), ringsHost = CALayer()
+    private let plate = CALayer(), glow: CALayer, stage = CALayer(), ringsHost = CALayer()
     private let title: CALayer?
     private var rings: [Int: Ring] = [:]
     /// When line i's ring fades for good: the first long gap after it.
@@ -940,8 +947,6 @@ final class OrbitLyricScene: LyricScene {
         disc = half - 1.12 * base - 0.034 * v
         let cover = CutCover.of(context)
         glow = Cut.picture(cover.glow, CGRect(x: mid.x - disc * 2.1, y: mid.y - disc * 2.1, width: disc * 4.2, height: disc * 4.2))
-        let b = half * 1.42
-        back = desk ? Cut.picture(Cut.roundPool, CGRect(x: mid.x - b, y: mid.y - b, width: 2 * b, height: 2 * b)) : nil
         title = desk ? nil : CALayer()
         super.init(track: lines.track, context: context)
 
@@ -949,8 +954,7 @@ final class OrbitLyricScene: LyricScene {
         stage.frame = box; ringsHost.frame = box
         if !desk { root.addSublayer(Cut.picture(cover.ground, box)) }
         root.addSublayer(stage)
-        if let back { back.opacity = 0.66; stage.addSublayer(back) }
-        stage.addSublayer(glow)
+        if !desk { stage.addSublayer(glow) }       // (its haze would be a smudge on a desktop)
         stage.addSublayer(ringsHost)
         plate.contents = cover.disc
         plate.bounds = CGRect(x: 0, y: 0, width: 2 * disc, height: 2 * disc)

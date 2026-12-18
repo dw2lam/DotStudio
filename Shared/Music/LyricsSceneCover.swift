@@ -636,7 +636,6 @@ class CoverLyricScene: LyricScene {
 
     private var grains: [CALayer] = []
     private var grainTile: CGFloat = 1
-    private var cardShadow: CALayer?
 
     /// How long before its first word a line may appear, and how long it stays after its last.
     fileprivate class var lead: Double { 0.45 }
@@ -672,11 +671,8 @@ class CoverLyricScene: LyricScene {
         super.init(track: track, context: c)
         view.frame = frame
         type.frame = view.bounds
+        // (the window it's in gives the card its shadow)
         if c.overDesktop, clipped {
-            let shadow = shadowLayer()
-            shadow.frame = Self.shadowFrame(frame)
-            root.addSublayer(shadow)
-            cardShadow = shadow
             view.cornerRadius = 0.05 * size.height
             view.masksToBounds = true
         }
@@ -836,7 +832,6 @@ class CoverLyricScene: LyricScene {
             let first = spans.first?.start ?? 0
             let o = first < 2 ? 1 : LyricsEase.smooth(LyricsEase.ramp(t, from: first - 0.75, 0.5))
             fade(view, o)
-            if let cardShadow { fade(cardShadow, o * 0.55) }
         }
     }
 }
@@ -1111,7 +1106,7 @@ final class ExpandLyricScene: CoverLyricScene {
         fall.frame = CGRect(x: box.minX, y: box.minY, width: w, height: top * 1.68 * h)
         fade(fall, depth * LyricsEase.smooth((e - 0.3) / 0.6))
         shadow.frame = Self.shadowFrame(box)
-        fade(shadow, context.overDesktop ? 0.55 : 0.6 * (1 - e) * Double(cover.opacity))
+        fade(shadow, context.overDesktop ? 0 : 0.6 * (1 - e) * Double(cover.opacity))
         if let title {
             fade(title, 1 - LyricsEase.smooth(o / 0.24))
             if !still { title.position = CGPoint(x: size.width / 2, y: size.height / 2 - CGFloat(o) * 0.5 * u) }

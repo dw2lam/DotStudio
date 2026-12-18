@@ -1,15 +1,20 @@
 //  LyricsWindows.swift — lyrics outside the screensaver and the wallpaper: windows DotStudio draws
 //  itself, one per display the owner allows (LyricsSpec.hiddenDisplays), whatever "Show music" says.
 //
-//    • floating   (LyricsSpec.whileUnlocked) — transparent, above normal windows on every Space and
+//    • desktop    (LyricsSpec.whileUnlocked) — on the desktop, over the wallpaper and under its icons
+//                 and every window. Black or the song's cover can fill the screen behind the words
+//                 (LyricsSpec.windowBackdrop). A display whose live wallpaper already shows the
+//                 lyrics gets none of these.
+//    • floating   (…and overWindows) — transparent, above normal windows on every Space and
 //                 over full-screen apps, below the menu bar and the Dock (its frame stays inside
 //                 them too), hidden in Mission Control. It must stay out of the way of work: scenes
 //                 know they're over the desktop (overDesktop: no full-screen pictures), a soft
 //                 shadow hugs what they draw, and the rest is dimmed by a tenth at most.
 //    • lockScreen (LyricsSpec.onLockScreen)  — over the lock screen, in a SkyLight space of its own
-//                 (LockScreenSpace), on a dark band that leaves the clock and the password clear.
+//                 (LockScreenSpace). Nothing behind the words but their own soft shadow, or the
+//                 backdrop picked, which fades away over the clock and the password.
 //                 Everything here is above loginwindow's own drawing, so a full-screen cover would
-//                 hide the password: scenes draw as over the desktop, and are clipped to the band.
+//                 hide the password: scenes draw as over the desktop, clipped to the space between.
 //
 //  Neither ever takes a click, a key or focus. They're up only while a song with lyrics plays;
 //  paused, they hold a few seconds and fade. Locked, asleep, another user's session, the
@@ -27,7 +32,7 @@ import QuartzCore
 // MARK: - Policy
 
 enum LyricsWindowsPolicy {
-    enum Mode: Equatable { case floating, lockScreen }
+    enum Mode: Equatable { case desktop, floating, lockScreen }
     enum Words: Equatable { case none, searching, ready }
 
     struct Input {
@@ -45,6 +50,10 @@ enum LyricsWindowsPolicy {
         var showing: Mode?
         /// The connected displays' keys.
         var displays: [String] = []
+        /// Those whose live wallpaper shows the lyrics already.
+        var onWallpaper: Set<String> = []
+        /// Every desktop window is behind others: nobody can see the words.
+        var covered = false
     }
 
     struct Plan: Equatable {
@@ -67,10 +76,12 @@ enum LyricsWindowsPolicy {
         let s = i.settings
         guard !i.away, !i.screensaver else { return p }
         let possible: Mode? = i.locked ? (s.showsOnLockScreen && i.lockScreenSupported ? .lockScreen : nil)
-            : (s.showsWhileUnlocked ? .floating : nil)
-        let displays = i.displays.filter(s.shows(onDisplay:))
-        guard let possible, !displays.isEmpty else { return p }
+            : (s.showsWhileUnlocked ? (s.floatsOverWindows ? .floating : .desktop) : nil)
+        let allowed = i.displays.filter(s.shows(onDisplay:))
+        guard let possible, !allowed.isEmpty else { return p }
         p.follows = true
+        let displays = possible == .desktop ? allowed.filter { !i.onWallpaper.contains($0) } : allowed
+        guard !displays.isEmpty else { return p }
         p.fades = i.showing == possible
         let up = i.showing == possible
         let shows: Bool
@@ -84,7 +95,7 @@ enum LyricsWindowsPolicy {
         p.mode = possible
         p.displays = displays
         p.moving = i.playing && i.words == .ready
-        p.awake = p.moving && s.keepsAwake
+        p.awake = p.moving && s.keepsAwake && !(possible == .desktop && i.covered)
         return p
     }
 
@@ -111,7 +122,7 @@ enum LyricsWindowsPolicy {
 
     // MARK: Geometry
 
-    /// The floating window: the screen less the menu bar, the Dock and a notch.
+    /// Where the words may go (and the floating window is): the screen less the menu bar, the Dock and a notch.
     static func floatingFrame(screen f: CGRect, visible v: CGRect, notch: CGFloat) -> CGRect {
         let r = f.intersection(v)
         guard !r.isNull, r.width > 1, r.height > 1 else { return f }
@@ -123,8 +134,6 @@ enum LyricsWindowsPolicy {
     /// top, the picture, name and password at the bottom. Words stay between them, and the
     /// backdrop is clear over both.
     static let lockClock: CGFloat = 0.28, lockPassword: CGFloat = 0.25
-    /// How far the dark band takes to fade in below the clock and above the password.
-    static let lockFeather: CGFloat = 0.07
 
     /// Where anything but the backdrop may draw on the lock screen, in a window of `size`.
     static func lockStage(_ size: CGSize) -> CGRect {
@@ -135,12 +144,26 @@ enum LyricsWindowsPolicy {
         .init(top: lockClock * height, bottom: lockPassword * height)
     }
 
+    /// What's behind the words in `mode`. An Album Art style has the cover itself: black then.
+    static func ground(_ mode: Mode, _ s: LyricsSpec) -> LyricsGround.Kind {
+        guard mode != .floating else { return .none }
+        switch s.windowBackdropPreference {
+        case .none: return .none
+        case .black: return .black
+        case .cover: return s.stylePreference.usesArtwork ? .black : .cover
+        }
+    }
+
+    /// The scene has the whole screen: on the desktop, with something behind it. (Over the lock
+    /// screen it never does: the clock and the password are under the window.)
+    static func fillsScreen(_ mode: Mode, _ s: LyricsSpec) -> Bool { mode == .desktop && ground(mode, s) != .none }
+
     /// The settings a window draws with: the waiting words lifted (not over black, the
     /// grey of words to come is too dim), and a pause that lasts as long as the hold.
-    static func drawn(_ m: MusicSpec, palette: [RGBA]) -> MusicSpec {
+    static func drawn(_ m: MusicSpec, mode: Mode, palette: [RGBA]) -> MusicSpec {
         var m = m, l = m.lyricsSettings
         var c = l.colors(palette: palette)
-        c.secondary = c.secondary.mixed(RGBA(1, 1, 1), 0.45)
+        if ground(mode, l) != .black { c.secondary = c.secondary.mixed(RGBA(1, 1, 1), 0.45) }
         l.matchCover = false
         l.text = c.text; l.highlight = c.highlight; l.secondary = c.secondary
         m.lyrics = l
@@ -275,7 +298,10 @@ final class LyricsWindow {
     let panel: LyricsPanel
     let view: MusicOverlayView
     /// Lock screen: holds the words' view, clipped to `lockStage`.
-    private let stage: NSView
+    let stage: NSView
+    /// Around it: casts the wide shadow, which a clipping view can't.
+    let shaded: NSView
+    let ground = LyricsGround()
     private var space: LockScreenSpace?
 
     init(mode: LyricsWindowsPolicy.Mode, screen: NSScreen, space: LockScreenSpace?) {
@@ -283,14 +309,17 @@ final class LyricsWindow {
         self.space = space
         let frame = Self.frame(mode, screen)
         let w = LyricsPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        // On every Space and over full-screen apps; Mission Control hides a transient window.
-        w.collectionBehavior = [.canJoinAllSpaces, .ignoresCycle, .fullScreenAuxiliary, mode == .floating ? .transient : .stationary]
+        // On every Space; floating, over full-screen apps too (Mission Control hides a transient window).
+        w.collectionBehavior = mode == .desktop ? [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
+            : [.canJoinAllSpaces, .ignoresCycle, .fullScreenAuxiliary, mode == .floating ? .transient : .stationary]
         w.ignoresMouseEvents = true
         w.isOpaque = false
         w.backgroundColor = .clear
         w.hasShadow = false
-        w.isFloatingPanel = true
-        w.level = .floating                 // above normal windows, below the Dock and the menu bar
+        w.isFloatingPanel = mode != .desktop
+        // Desktop: just over the live wallpaper, below the desktop's icons. Else above normal
+        // windows, below the Dock and the menu bar.
+        w.level = mode == .desktop ? Self.desktopLevel : .floating
         w.becomesKeyOnlyIfNeeded = true
         w.hidesOnDeactivate = false
         w.canHide = false
@@ -306,39 +335,61 @@ final class LyricsWindow {
         box.wantsLayer = true
         let host = NSView(frame: box.bounds)
         host.autoresizingMask = [.width, .height]
-        let back = mode == .floating ? Self.scrim() : Self.band()
-        host.layer = back                   // layer-hosting: the backdrop fills it
+        host.layer = mode == .floating ? Self.scrim() : ground      // layer-hosting: it fills the view
         host.wantsLayer = true
+        if mode == .lockScreen { ground.letThrough() }
         box.addSubview(host)
         let v = MusicOverlayView(frame: box.bounds)
         v.overlay.ambientMotion = false
         v.overlay.overDesktop = true
+        v.overlay.drawsGround = false
         // The lock screen hides the display link's window from AppKit at times.
         v.timerBacksLink = mode == .lockScreen
         let clip = NSView(frame: box.bounds)
         clip.wantsLayer = true
         clip.layer?.masksToBounds = mode == .lockScreen
         clip.addSubview(v)
-        box.addSubview(clip)
-        if mode == .floating {
-            Self.shade(v.overlay, Self.edge, height: frame.height)
-            let wide = NSShadow()           // the same, round the whole of it, by AppKit's own route
-            wide.shadowColor = NSColor(white: 0, alpha: CGFloat(Self.shadeOpacity))
-            wide.shadowBlurRadius = Self.halo * frame.height
-            wide.shadowOffset = .zero
-            clip.shadow = wide
-        }
+        let around = NSView(frame: box.bounds)
+        around.autoresizingMask = [.width, .height]
+        around.wantsLayer = true
+        around.addSubview(clip)
+        box.addSubview(around)
         w.contentView = box
         w.setFrame(frame, display: false)
         panel = w
         view = v
         stage = clip
+        shaded = around
+        shade(true)
         place(screen)
     }
 
+    static let desktopLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) + 1)
+
+    /// The words' own soft shadow: what they're read by over a desktop or the lock screen's
+    /// picture. Off with a backdrop behind them.
+    private var isShaded = false
+    private func shade(_ on: Bool) {
+        guard on != isShaded else { return }
+        isShaded = on
+        let h = panel.frame.height
+        // Floating, whatever is under the words has to give way to them; a wallpaper asks for less.
+        let k: CGFloat = mode == .floating ? 1 : Self.quiet
+        Self.shade(view.overlay, Self.edge, height: h)
+        view.overlay.shadowOpacity = on ? Float(k) * Self.shadeOpacity : 0
+        let wide = NSShadow()               // the same, round the whole of it, by AppKit's own route
+        wide.shadowColor = NSColor(white: 0, alpha: k * CGFloat(Self.shadeOpacity))
+        wide.shadowBlurRadius = Self.halo * h
+        wide.shadowOffset = .zero
+        shaded.shadow = on ? wide : nil
+    }
+
     static func frame(_ mode: LyricsWindowsPolicy.Mode, _ s: NSScreen) -> CGRect {
-        mode == .lockScreen ? s.frame
-            : LyricsWindowsPolicy.floatingFrame(screen: s.frame, visible: s.visibleFrame, notch: max(s.safeAreaInsets.top, 0))
+        mode == .floating ? clearFrame(s) : s.frame
+    }
+
+    private static func clearFrame(_ s: NSScreen) -> CGRect {
+        LyricsWindowsPolicy.floatingFrame(screen: s.frame, visible: s.visibleFrame, notch: max(s.safeAreaInsets.top, 0))
     }
 
     /// Follow the display: moved, resized, the Dock elsewhere.
@@ -351,11 +402,21 @@ final class LyricsWindow {
         // The whole window's size whatever the stage shows of it: type and layout go by it.
         let v = all.offsetBy(dx: -s.minX, dy: -s.minY)
         if view.frame != v { view.frame = v }
-        if mode == .lockScreen { view.overlay.safeInsets = LyricsWindowsPolicy.lockInsets(height: f.height) }
+        switch mode {
+        case .lockScreen: view.overlay.safeInsets = LyricsWindowsPolicy.lockInsets(height: f.height)
+        case .desktop:
+            let c = Self.clearFrame(screen)
+            view.overlay.safeInsets = .init(top: f.maxY - c.maxY, left: c.minX - f.minX, bottom: c.minY - f.minY, right: f.maxX - c.maxX)
+        case .floating: break
+        }
     }
 
     func update(_ music: MusicSnapshot, settings: MusicSpec, fps: Float, animated: Bool) {
         if view.maxFrameRate != fps { view.maxFrameRate = fps }
+        let l = settings.lyricsSettings, behind = LyricsWindowsPolicy.ground(mode, l)
+        ground.set(behind, art: music.artwork, animated: animated)
+        shade(behind == .none)
+        view.overlay.overDesktop = !LyricsWindowsPolicy.fillsScreen(mode, l)
         view.overlay.update(mode: .lyrics, music: music, settings: settings, animated: animated)
     }
 
@@ -389,6 +450,8 @@ final class LyricsWindow {
     /// a close one that outlines the letters and a wide one that beds the line. Radii are shares of
     /// the window's height. (White type on a white page reads at over 4.5:1 — the selftest.)
     static let edge: CGFloat = 0.003, halo: CGFloat = 0.012, shadeOpacity: Float = 1
+    /// Its strength on the desktop and the lock screen.
+    static let quiet: CGFloat = 0.42
 
     static func shade(_ l: CALayer, _ radius: CGFloat, height: CGFloat) {
         l.shadowColor = CGColor(gray: 0, alpha: 1)
@@ -399,7 +462,7 @@ final class LyricsWindow {
 
     // MARK: Backdrops — still pictures: nothing to redraw as the words move.
 
-    static let scrimOpacity = 0.10, bandOpacity = 0.78
+    static let scrimOpacity = 0.10
 
     /// Black, even across the middle and feathered to nothing at the window's edges.
     private static func scrim() -> CALayer {
@@ -424,17 +487,6 @@ final class LyricsWindow {
                     provider: $0, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
         }
     }()
-
-    /// Dark between the clock and the password, clear over both.
-    private static func band() -> CALayer {
-        let l = CAGradientLayer()
-        let on = CGColor(srgbRed: 0, green: 0, blue: 0, alpha: bandOpacity), off = CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0)
-        let top = 1 - LyricsWindowsPolicy.lockClock, bottom = LyricsWindowsPolicy.lockPassword, f = LyricsWindowsPolicy.lockFeather
-        l.startPoint = CGPoint(x: 0.5, y: 0); l.endPoint = CGPoint(x: 0.5, y: 1)
-        l.colors = [off, off, on, on, off, off]
-        l.locations = [0, bottom, bottom + f, top - f, top, 1].map { NSNumber(value: Double($0)) }
-        return l
-    }
 }
 
 // MARK: - Controller
@@ -448,6 +500,8 @@ final class LyricsWindows: ObservableObject {
     /// A setting that can show something is on: DotStudio stays running for it (AppPresence).
     @Published private(set) var isRunning = false
     private(set) var windows: [String: LyricsWindow] = [:]
+    /// The displays whose live wallpaper is showing lyrics (WallpaperController; set by the app).
+    var wallpaperShowsLyrics: () -> Set<String> = { [] }
     private(set) var mode: LyricsWindowsPolicy.Mode?
     /// Fading out (a closing window keeps its space until it's gone).
     private var closing: [ObjectIdentifier: LyricsWindow] = [:]
@@ -515,6 +569,12 @@ final class LyricsWindows: ObservableObject {
         }
         on(.default, NSApplication.didChangeScreenParametersNotification) { [weak self] in self?.evaluate() }
         guard !dryRun else { return }
+        // Desktop lyrics under other windows don't keep the screen awake.
+        tokens.append((.default, NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main) { [weak self] n in
+                guard let self, self.mode == .desktop, n.object is LyricsPanel else { return }
+                self.evaluate()
+            }))
         let ws = NSWorkspace.shared.notificationCenter
         on(ws, NSWorkspace.sessionDidResignActiveNotification) { [weak self] in self?.sessionAway = true; self?.evaluate() }
         on(ws, NSWorkspace.sessionDidBecomeActiveNotification) { [weak self] in self?.sessionAway = false; self?.evaluate() }
@@ -570,7 +630,7 @@ final class LyricsWindows: ObservableObject {
                 windows[k] = nil
                 retire(w, fading: screens[k] != nil)
             }
-            let drawn = LyricsWindowsPolicy.drawn(settings, palette: music.palette)
+            let drawn = LyricsWindowsPolicy.drawn(settings, mode: mode, palette: music.palette)
             let fps = LyricsWindowsPolicy.frameRate(onBattery: s.onBattery, lowPower: s.lowPowerMode, hot: s.thermalHot)
             for k in plan.displays {
                 guard let screen = screens[k] else { continue }
@@ -605,6 +665,9 @@ final class LyricsWindows: ObservableObject {
         i.words = LyricsWindowsPolicy.words(music)
         i.showing = windows.isEmpty ? nil : mode
         i.displays = displays
+        i.onWallpaper = wallpaperShowsLyrics()
+        i.covered = !dryRun && mode == .desktop && !windows.isEmpty
+            && !windows.values.contains { $0.panel.occlusionState.contains(.visible) }
         return LyricsWindowsPolicy.plan(i)
     }
 

@@ -869,7 +869,7 @@ private struct MusicPage: View {
         PageScroll {
             VStack(spacing: layout.pageGap) {
                 PageHeader(title: "Show What's Playing",
-                           subtitle: "Your screensaver shows the song that's playing.")
+                           subtitle: "Your screensaver shows the song that's playing, or its lyrics.")
                 TwoColumns {
                     // The choice, and (while watching) each player's status beside it.
                     VStack(alignment: .leading, spacing: layout.itemGap) {
@@ -895,7 +895,7 @@ private struct MusicPage: View {
                     }
                     .tipsBesidePanel(layout)
                 }
-                .animation(Motion.pick(Motion.smooth, reduceMotion: reduceMotion), value: spec.displayMode)
+                .animation(Motion.pick(Motion.smooth, reduceMotion: reduceMotion), value: spec.show)
                 .animation(Motion.pick(Motion.smooth, reduceMotion: reduceMotion), value: now.isMonitoring)
             }
         }
@@ -913,14 +913,14 @@ private struct MusicPage: View {
                         .textRole(.headline)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     ScaledSegmentedPicker(title: "Show music",
-                                          selection: Binding(get: { model.library.musicSettings.displayMode },
-                                                             set: { model.setMusicDisplay($0) }),
-                                          options: MusicSpec.Display.allCases.map { ($0.label, $0) })
+                                          selection: Binding(get: { model.library.musicSettings.show },
+                                                             set: { model.setMusicShow($0) }),
+                                          options: MusicSpec.Show.allCases.map { ($0.label, $0) })
                 }
-                if spec.displayMode == .fullScreen {
+                if spec.show == .fullScreen {
                     MusicLayoutChoice(selection: Binding(get: { model.library.musicSettings.layout },
                                                          set: { l in model.updateMusic { $0.fullLayout = l } }),
-                                      backdrop: spec.backdrop, lyricsBackdrop: spec.lyricsSettings.backdropPreference)
+                                      backdrop: spec.backdrop)
                         .transition(.opacity)
                 }
                 Text(modeLine(spec))
@@ -933,15 +933,14 @@ private struct MusicPage: View {
 
     private func modeLine(_ spec: MusicSpec) -> String {
         let paused = "A paused song stays \(MusicSettingsSection.lingerLabel(spec.linger))."
-        switch spec.displayMode {
+        switch spec.show {
         case .off:
             return "Nothing shows. Turn it on later with the Music key on the Screensaver card."
         case .corner:
             return "The song sits in a compact card. \(paused)"
+        case .lyrics:
+            return "The words, lit as they're sung, in the style picked in Settings › Music. They come from LRCLIB, a free community library: only the song's title, artist, album and length are sent. \(paused)"
         case .fullScreen:
-            if spec.layout == .lyrics {
-                return "The words, lit as they're sung, in the style picked in Settings › Music. They come from LRCLIB, a free community library: only the song's title, artist, album and length are sent. \(paused)"
-            }
             let over = !spec.layout.usesBackdrop ? "The cover fills the screen."
                 : spec.backdrop == .albumArt ? "The song fills the screen, over the album's living art."
                 : "The song fills the screen, over your blurred screensaver."

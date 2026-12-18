@@ -79,6 +79,7 @@ extension MusicSelfTest {
         lyricsPublishing(store: store)
         lyricsOffline(store: store)
         lyricsPosition(store: store)
+        lyricsAsMusic()
     }
 
     // MARK: Parsers
@@ -525,6 +526,43 @@ extension MusicSelfTest {
     }
 
     // MARK: Position
+
+    private static func lyricsAsMusic() {
+        say("\n[L9] Lyrics as a choice of its own, and what's behind the words")
+        var m = MusicSpec()
+        check(m.show == .corner && MusicSpec.Show.allCases.map(\.label) == ["Off", "Compact", "Full Screen", "Lyrics"], "Off, Compact, Full Screen, Lyrics; Compact to begin with")
+        m.setShow(.lyrics)
+        check(m.show == .lyrics && m.displayMode == .fullScreen && m.layout == .lyrics && m.needsLyrics, "Lyrics: stored as Full Screen's layout")
+        m.setShow(.fullScreen)
+        check(m.show == .fullScreen && m.layout == .album && !m.needsLyrics, "Full Screen from Lyrics: Album, and no lookups")
+        m.fullLayout = .stage; m.setShow(.corner); m.setShow(.fullScreen)
+        check(m.layout == .stage, "…its own layout kept through Compact")
+
+        func drawing(_ color: CGFloat) -> CGImage {
+            let c = CGContext(data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            c.setFillColor(CGColor(srgbRed: color, green: color, blue: color, alpha: 1)); c.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+            return c.makeImage()!
+        }
+        check(LyricsGround.darkening(drawing(1)) > LyricsGround.darkening(drawing(0)) + 0.2, "a bright cover is darkened more")
+        var st = MusicState(); st.title = "Alpha"; st.trackID = "ground"; st.isPlaying = true; st.duration = 200; st.position = 0
+        st.positionAt = Date().timeIntervalSince1970; st.updatedAt = st.positionAt; st.lyricsStatus = .word
+        let line = LyricsTrack(lines: [.init(start: 100, end: 102, words: [.init(text: "paper", start: 100, end: 102)])], timing: .word, source: nil)
+        let snap = MusicSnapshot(state: st, artwork: drawing(1), lyrics: line, revision: 1)
+        func corner(_ b: LyricsSpec.Backdrop, _ style: LyricsStyle = .stack) -> Int {
+            var m = MusicSpec(); m.setShow(.lyrics); m.lyrics = LyricsSpec(style: style, backdrop: b)
+            let p = MusicPresentation.resolve(settings: m, music: snap, preset: nil)
+            check(p.overlay == .lyrics && (b == .cover ? p.backdrop == .black : true), "\(b.label): \(p.backdrop)")
+            let o = MusicOverlayLayer(); o.frame = CGRect(x: 0, y: 0, width: 160, height: 100); o.contentsScale = 1
+            o.update(mode: p.overlay, music: snap, settings: m, animated: false)
+            let c = CGContext(data: nil, width: 160, height: 100, bitsPerComponent: 8, bytesPerRow: 640, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            c.setFillColor(CGColor(gray: 0, alpha: 1)); c.fill(CGRect(x: 0, y: 0, width: 160, height: 100))
+            o.render(in: c)
+            return Int(c.data!.load(fromByteOffset: 4 * 640 + 4 * 4, as: UInt8.self))
+        }
+        let cover = corner(.cover), black = corner(.black)
+        check((60...130).contains(cover) && black == 0, "Album Cover fills the screen behind the words, darkened (\(cover)/255); Black is black (\(black))")
+        check(corner(.cover, .terminal) > 0, "…behind every style that isn't the cover itself")
+    }
 
     private static func lyricsPosition(store: SharedStore) {
         say("\n[L8] Spotify's position within 0.1 s")

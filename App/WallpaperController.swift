@@ -1145,6 +1145,12 @@ final class WallpaperController: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: w)
     }
 
+    /// The displays whose wallpaper is showing a song's lyrics now (LyricsWindows leaves those be).
+    var lyricsDisplays: Set<String> {
+        guard settings.enabled, running else { return [] }
+        return Set(hosts.values.filter(\.showsLyrics).compactMap(\.key))
+    }
+
     /// The displays the live wallpaper's windows cover now.
     private func coveredKeys() -> Set<String> {
         guard settings.enabled, running, currentPreset != nil else { return [] }
@@ -1411,6 +1417,7 @@ final class WallpaperHost {
     /// The window's content: the Metal view, plus the music overlay above it while shown.
     private let container: NSView
     private var overlay: MusicOverlayView?
+    var showsLyrics: Bool { overlay?.overlay.mode == .lyrics }
     private var overlayRemovalPending = false
 
     init(screen: NSScreen, displayID: CGDirectDisplayID, device: MTLDevice, token: UInt64) {

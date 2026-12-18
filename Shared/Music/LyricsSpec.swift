@@ -105,12 +105,14 @@ enum LyricsFont: String, Codable, CaseIterable, Identifiable {
 struct LyricsSpec: Codable, Equatable {
     /// What's behind the words (the phone screens too).
     enum Backdrop: String, Codable, CaseIterable, Identifiable {
-        case black, albumArt, screensaver
+        /// `cover` is the cover itself, darkened; `albumArt` is it blurred away to its colours.
+        case black, cover, albumArt, screensaver
         var id: String { rawValue }
         var label: String {
             switch self {
             case .black: return "Black"
-            case .albumArt: return "Album Art"
+            case .cover: return "Album Cover"
+            case .albumArt: return "Album Cover, Blurred"
             case .screensaver: return "Your Screensaver"
             }
         }
@@ -119,8 +121,25 @@ struct LyricsSpec: Codable, Equatable {
         }
     }
 
+    /// What's behind them on the lock screen and the desktop (never over the owner's windows).
+    enum WindowBackdrop: String, Codable, CaseIterable, Identifiable {
+        case none, black, cover
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .none: return "Nothing"
+            case .black: return "Black"
+            case .cover: return "Album Cover"
+            }
+        }
+        init(from decoder: Decoder) throws {
+            self = WindowBackdrop(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .none
+        }
+    }
+
     var style: LyricsStyle?
     var backdrop: Backdrop?
+    var windowBackdrop: WindowBackdrop?
     var font: LyricsFont?
     /// 0.6…1.6 × the style's own size.
     var size: Double?
@@ -135,8 +154,10 @@ struct LyricsSpec: Codable, Equatable {
     // (App/LyricsWindows.swift), whatever "Show music" and its layout say.
     /// Over the lock screen while a song plays.
     var onLockScreen: Bool?
-    /// Floating over everything while the Mac is unlocked; clicks pass through.
+    /// On the desktop while the Mac is unlocked: behind its icons and every window.
     var whileUnlocked: Bool?
+    /// With `whileUnlocked`: floating over every window instead; clicks pass through.
+    var overWindows: Bool?
     /// Keep the displays awake while a song plays and those lyrics show.
     var keepAwake: Bool?
     /// Display keys (DisplayIdentity) those windows stay off.
@@ -153,6 +174,10 @@ struct LyricsSpec: Codable, Equatable {
     var matchesCover: Bool { matchCover ?? true }
     var showsOnLockScreen: Bool { onLockScreen ?? false }
     var showsWhileUnlocked: Bool { whileUnlocked ?? false }
+    var floatsOverWindows: Bool { overWindows ?? false }
+    var windowBackdropPreference: WindowBackdrop { windowBackdrop ?? .none }
+    /// Some window of theirs can have something behind it (over the owner's windows, never).
+    var usesWindowBackdrop: Bool { showsOnLockScreen || (showsWhileUnlocked && !floatsOverWindows) }
     /// The app draws lyrics windows of its own.
     var usesWindows: Bool { showsOnLockScreen || showsWhileUnlocked }
     var keepsAwake: Bool { keepAwake ?? true }

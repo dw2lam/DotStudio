@@ -119,6 +119,7 @@ struct MusicSettingsSection: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject private var now = MusicNow.shared
     @ObservedObject private var presence = AppPresence.shared
+    @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledLength(relativeTo: .body) private var segmentWidth: CGFloat = SettingsMetrics.segmentWidth
 
     private var spec: MusicSpec { model.library.musicSettings }
@@ -133,7 +134,7 @@ struct MusicSettingsSection: View {
                 MusicPlayerRow(status: now.spotify, now: now, showsTrack: !showsTrack)
                 MusicPlayerRow(status: now.music, now: now, showsTrack: !showsTrack)
             } else {
-                Text("DotStudio isn't watching Spotify or Apple Music right now — choose Compact or Full Screen, or turn on lyrics, below.")
+                Text("DotStudio isn't watching Spotify or Apple Music right now — choose Compact, Full Screen or Lyrics below.")
                     .settingsText(.caption)
                     .foregroundStyle(.secondary)
                     .wrapping()
@@ -142,10 +143,12 @@ struct MusicSettingsSection: View {
                 MusicSettingsNowPlaying(now: now)
             }
             // "Show music", then only the options of the mode picked.
-            VisualSettingRow(title: "Show music", detail: showMusicDetail(spec), demo: .music(spec.displayMode, position: spec.corner, lyrics: spec.layout == .lyrics)) {
-                ScaledSegmentedPicker(title: "Show music", selection: binding(\.displayMode) { $0.setDisplay($1) },
-                                      options: MusicSpec.Display.allCases.map { ($0.label, $0) })
-                    .fixedSize()
+            VisualSettingRow(title: "Show music", detail: showMusicDetail(spec), demo: .music(spec.displayMode, position: spec.corner, lyrics: spec.show == .lyrics)) {
+                ScaledSegmentedPicker(title: "Show music", selection: Binding(get: { model.library.musicSettings.show },
+                                                                              set: { model.setMusicShow($0) }),
+                                      options: MusicSpec.Show.allCases.map { ($0.label, $0) },
+                                      fills: typeSize >= .xxxLarge, alignment: .leading)
+                    .fixedSize(horizontal: typeSize < .xxxLarge, vertical: true)
             }
             if spec.displayMode == .corner {
                 LabeledContent("Position") {
@@ -157,12 +160,11 @@ struct MusicSettingsSection: View {
                                           options: MusicSpec.CardSize.allCases.map { ($0.label, $0) }, fills: true)
                 }
             }
-            if spec.displayMode == .fullScreen {
+            if spec.show == .fullScreen {
                 // The layout as small pictures of the screen (they show the backdrop picked
                 // below); Cover is the artwork itself, so "Behind the music" leaves with it.
                 SettingsValueRow("Layout", valueWidth: segmentWidth) {
-                    MusicLayoutChoice(selection: binding(\.layout) { $0.fullLayout = $1 }, backdrop: spec.backdrop,
-                                      lyricsBackdrop: spec.lyricsSettings.backdropPreference)
+                    MusicLayoutChoice(selection: binding(\.layout) { $0.fullLayout = $1 }, backdrop: spec.backdrop)
                 }
                 if spec.layout.usesBackdrop {
                     SettingsValueRow("Behind the music", valueWidth: segmentWidth) {
@@ -195,7 +197,7 @@ struct MusicSettingsSection: View {
             SettingsHeader("Music")
         } footer: {
             VStack(alignment: .leading, spacing: Space.xs) {
-                SettingsNote("While a song plays in Spotify or Apple Music, the screensaver shows it over whatever style is playing — as a compact card (in a corner, an edge’s middle or the centre), or full screen: over the album's living art or your screensaver, softly blurred, on the cover itself, or as its lyrics. When the music stops, the screensaver is all that's left.")
+                SettingsNote("While a song plays in Spotify or Apple Music, the screensaver shows it over whatever style is playing — as a compact card (in a corner, an edge’s middle or the centre), or full screen: over the album's living art or your screensaver, softly blurred, or on the cover itself — or the song's lyrics. When the music stops, the screensaver is all that's left.")
                 // What closing the window does (AppPresence.windowClosed), as General says.
                 SettingsNote(presence.menuBarMode
                     ? "DotStudio has to be running to know what's playing — closing its window keeps it in the menu bar."
@@ -207,12 +209,11 @@ struct MusicSettingsSection: View {
     }
 
     private func showMusicDetail(_ spec: MusicSpec) -> String {
-        switch spec.displayMode {
+        switch spec.show {
         case .off: return "The screensaver never shows what's playing."
         case .corner: return "A compact card with the song — in a corner, the middle of an edge, or the centre."
-        case .fullScreen:
-            return spec.layout == .lyrics ? "The song's words fill the screen, lit as they're sung."
-                : "The song and its cover fill the screen while it plays."
+        case .fullScreen: return "The song and its cover fill the screen while it plays."
+        case .lyrics: return "The song's words fill the screen, lit as they're sung. Pick a style under Lyrics."
         }
     }
 
@@ -242,21 +243,18 @@ struct MusicSettingsSection: View {
 }
 
 /// Full Screen's layouts as labelled miniatures of the screen — Album (art left, type right),
-/// Stage (art centred, type below), Cover (the art fills it, type bottom-left), Lyrics (three
-/// lines of words, one lit) — drawn over the backdrop picked for them, so the pair reads as the screen you'll get. Equal columns
+/// Stage (art centred, type below), Cover (the art fills it, type bottom-left) — drawn over the backdrop picked for them, so the pair reads as the screen you'll get. Equal columns
 /// across the value column; the selected one gets an accent ring and a semibold label.
 /// Also on the onboarding's music step.
 struct MusicLayoutChoice: View {
     @Binding var selection: MusicSpec.FullLayout
     let backdrop: MusicSpec.Backdrop
-    /// Lyrics has its own (LyricsSpec.backdrop).
-    var lyricsBackdrop: LyricsSpec.Backdrop = .black
     @Environment(\.layout) private var layout
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(alignment: .top, spacing: layout.controlGap) {
-            ForEach(MusicSpec.FullLayout.allCases) { option in
+            ForEach(MusicSpec.FullLayout.arrangements) { option in
                 cell(option)
             }
         }
@@ -270,7 +268,7 @@ struct MusicLayoutChoice: View {
         MusicChoiceTile(title: option.label, help: Self.help(option), isOn: option == selection) {
             selection = option
         } picture: {
-            MusicLayoutMiniature(layout: option, backdrop: option == .lyrics ? .init(lyricsBackdrop) : option == .cover ? .cover : .init(backdrop))
+            MusicLayoutMiniature(layout: option, backdrop: option == .cover ? .cover : .init(backdrop))
         }
     }
 
@@ -333,6 +331,7 @@ struct MusicMiniatureBackdrop: View {
         init(_ b: LyricsSpec.Backdrop) {
             switch b {
             case .black: self = .black
+            case .cover: self = .cover
             case .albumArt: self = .livingArt
             case .screensaver: self = .veil
             }
@@ -386,8 +385,9 @@ struct MusicMiniatureBackdrop: View {
 }
 
 /// A schematic of one Full Screen layout: the backdrop, the artwork and three lines of type
-/// (title, artist, progress), in the proportions MusicOverlayLayer uses.
-private struct MusicLayoutMiniature: View {
+/// (title, artist, progress), in the proportions MusicOverlayLayer uses — or Lyrics' three lines
+/// of words, one lit (LyricsNudge).
+struct MusicLayoutMiniature: View {
     let layout: MusicSpec.FullLayout
     let backdrop: MusicMiniatureBackdrop.Kind
 

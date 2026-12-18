@@ -1,13 +1,13 @@
-//  LyricsSettings.swift — Settings › Music's Lyrics section, under Music: where the words show
-//  besides Full Screen's Lyrics layout (the lock screen, over the desktop), and — while any of
+//  LyricsSettings.swift — Settings › Music's Lyrics section, under Music: where the words show (the
+//  screensaver, the same switch as Show music's Lyrics; the lock screen; the desktop), and — while any of
 //  those is on — why they are or aren't showing (a checklist per player), the song's timing, the
 //  style gallery with its preview, and only the options the style picked uses.
 
 import SwiftUI
 
 extension MusicSpec {
-    /// Full Screen shows the Lyrics layout.
-    var showsLyricsLayout: Bool { displayMode == .fullScreen && layout == .lyrics }
+    /// The screensaver shows lyrics.
+    var showsLyricsLayout: Bool { show == .lyrics }
 }
 
 struct LyricsSettingsSection: View {
@@ -23,12 +23,18 @@ struct LyricsSettingsSection: View {
     var body: some View {
         let music = self.music, spec = music.lyricsSettings
         Section {
+            SwitchRow("Lyrics on the screensaver", note: "The words fill the screen while a song plays. The same as Lyrics under Show music.",
+                      isOn: Binding(get: { model.library.musicSettings.show == .lyrics }, set: { model.setLyricsOnScreensaver($0) }))
             if LyricsWindows.lockScreenSupported {
                 SwitchRow("Lyrics on the lock screen", note: "The words over the lock screen while a song plays.",
                           isOn: binding(\.showsOnLockScreen) { $0.onLockScreen = $1 })
             }
-            SwitchRow("Show lyrics while unlocked", note: "Floats over your desktop and windows. Clicks pass through.",
+            SwitchRow("Lyrics on the desktop", note: "Behind your windows and icons, while the Mac is unlocked.",
                       isOn: binding(\.showsWhileUnlocked) { $0.whileUnlocked = $1 })
+            if spec.showsWhileUnlocked {
+                SwitchRow("Float above windows", note: "Over everything you have open instead. Clicks pass through.",
+                          isOn: binding(\.floatsOverWindows) { $0.overWindows = $1 ? true : nil })
+            }
             if spec.usesWindows {
                 Toggle("Keep the screen awake while music plays", isOn: binding(\.keepsAwake) { $0.keepAwake = $1 })
                     .formSwitchSize()
@@ -48,8 +54,7 @@ struct LyricsSettingsSection: View {
             SettingsHeader("Lyrics")
         } footer: {
             VStack(alignment: .leading, spacing: Space.xs) {
-                SettingsNote("To have the words fill the screensaver, choose Full Screen and the Lyrics layout under Show music.")
-                SettingsNote("Lyrics come from LRCLIB, a free community library, so some songs have none and some are a little off. Only the song's title, artist, album and length are sent, and only while lyrics are on here or as the layout.")
+                SettingsNote("Lyrics come from LRCLIB, a free community library, so some songs have none and some are a little off. Only the song's title, artist, album and length are sent, and only while lyrics are on.")
             }
         }
     }
@@ -86,18 +91,30 @@ struct LyricsSettingsSection: View {
         let spec = music.lyricsSettings, style = spec.stylePreference
         LyricsStyleGallery(selection: binding(\.stylePreference) { $0.style = $1 },
                            pinned: binding(\.pinnedStyles) { $0.pinned = $1.isEmpty ? nil : $1 },
-                           spec: spec, fillsScreen: music.showsLyricsLayout, song: song(music))
+                           spec: spec, behind: behind(music), fillsScreen: fillsScreen(music), song: song(music))
         Toggle("Keep \(style.label) in the menu bar", isOn: binding({ $0.pinnedStyles.contains(style) }) { spec, on in
             var pins = spec.pinnedStyles
             pins[style] = on
             spec.pinned = pins.isEmpty ? nil : pins
         })
         .formSwitchSize()
-        // (an Album Art style is its own background; the windows have none)
+        // (an Album Art style is its own background)
         if music.showsLyricsLayout, !style.usesArtwork {
             LabeledContent("Behind the lyrics") {
                 SettingsPopUp(title: "Behind the lyrics", selection: binding(\.backdropPreference) { $0.backdrop = $1 },
                               options: LyricsSpec.Backdrop.allCases.map { ($0.label, $0) })
+            }
+        }
+        if spec.usesWindowBackdrop {
+            let title = Self.windowBackdropTitle(spec)
+            // (with one, black and the cover come to the same: LyricsWindowsPolicy.ground)
+            let kinds = LyricsSpec.WindowBackdrop.allCases.filter { $0 != .cover || !style.usesArtwork }
+            LabeledContent(title) {
+                SettingsPopUp(title: title,
+                              selection: binding({ style.usesArtwork && $0.windowBackdropPreference == .cover ? .black : $0.windowBackdropPreference }) {
+                                  $0.windowBackdrop = $1 == .none ? nil : $1
+                              },
+                              options: kinds.map { ($0.label, $0) })
             }
         }
         if style.takesIcons {
@@ -126,6 +143,23 @@ struct LyricsSettingsSection: View {
         LyricsSliderRow(title: "Size", value: binding(\.scale) { $0.size = $1 == 1 ? nil : $1 },
                         range: LyricsSpec.sizes, step: 0.05, standard: 1,
                         readout: { "\(Int(($0 * 100).rounded()))%" }, spoken: { "\(Int(($0 * 100).rounded())) percent" })
+    }
+
+    private static func windowBackdropTitle(_ s: LyricsSpec) -> String {
+        let desktop = s.showsWhileUnlocked && !s.floatsOverWindows
+        return "Behind them on the " + (s.showsOnLockScreen ? desktop ? "lock screen and desktop" : "lock screen" : "desktop")
+    }
+
+    /// The preview: the screensaver's lyrics when it shows them, else the windows'.
+    private func fillsScreen(_ music: MusicSpec) -> Bool {
+        let s = music.lyricsSettings
+        return music.showsLyricsLayout || (s.showsWhileUnlocked && !s.floatsOverWindows && s.windowBackdropPreference != .none)
+    }
+    private func behind(_ music: MusicSpec) -> LyricsSpec.Backdrop {
+        let s = music.lyricsSettings
+        if s.stylePreference.usesArtwork { return .black }
+        if music.showsLyricsLayout { return s.backdropPreference }
+        return s.usesWindowBackdrop && s.windowBackdropPreference == .cover ? .cover : .black
     }
 
     /// The song that's on, once it has words (or while they're looked up); else the verse.
@@ -205,7 +239,8 @@ private struct LyricsStyleGallery: View {
     @Binding var selection: LyricsStyle
     @Binding var pinned: [LyricsStyle]
     let spec: LyricsSpec
-    /// Shown as Full Screen's Lyrics layout, over its backdrop (else as the windows over the desktop).
+    let behind: LyricsSpec.Backdrop
+    /// Drawn as the whole screen (else as it sits on a desktop).
     let fillsScreen: Bool
     let song: LyricsSong
     @State private var hovered: LyricsStyle?
@@ -286,7 +321,14 @@ private struct LyricsStyleGallery: View {
         let look = LyricsLook(style: selection, colors: spec.colors(palette: song.state.palette ?? []), font: spec.fontPreference,
                               typeScale: spec.scale, icons: spec.showsIcons, overDesktop: !fillsScreen)
         return ZStack {
-            MusicMiniatureBackdrop(kind: .init(fillsScreen && !selection.usesArtwork ? spec.backdropPreference : .black))
+            if behind == .cover, let art = song.artwork {
+                Color.black
+                    .overlay { Image(decorative: art, scale: 1).resizable().interpolation(.high).aspectRatio(contentMode: .fill) }
+                    .overlay(Color.black.opacity(LyricsGround.darkening(art)))
+                    .clipped()
+            } else {
+                MusicMiniatureBackdrop(kind: .init(behind))
+            }
             LyricsPreviewView(look: look, song: song, still: reduceMotion || DemoHooks.livePreviewsPaused)
         }
         .aspectRatio(16.0 / 10.0, contentMode: .fit)

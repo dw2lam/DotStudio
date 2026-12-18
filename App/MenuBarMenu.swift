@@ -9,7 +9,7 @@
 //      Wallpaper: <style> | Off  (+ status)   ✓ Same as Screensaver, Set as Wallpaper ▸, Pause, Stop
 //                                             | Set “X” as Wallpaper, Same as Screensaver, Set as Wallpaper ▸
 //      ───
-//      Lyrics ▸ pinned styles, All Styles ▸, Show Lyrics While Unlocked, Lyrics on the Lock Screen,
+//      Lyrics ▸ pinned styles, All Styles ▸, On the Screensaver / Lock Screen / Desktop, Float Above Windows,
 //               Keep Screen Awake, Text Size ▸, Displays ▸ (several displays)
 //      ───
 //      Open DotStudio · Settings… · Check for Updates…
@@ -96,8 +96,8 @@ struct ScreensaverMenu: View {
     }
 }
 
-/// Lyrics outside the screensaver (LyricsWindows): the style (shared with Full Screen music's
-/// Lyrics layout), where they show, and how big.
+/// Lyrics: the style, where they show (the screensaver; LyricsWindows' lock screen and desktop),
+/// and how big.
 struct LyricsMenu: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject private var roster = DisplayRoster.shared
@@ -125,11 +125,15 @@ struct LyricsMenu: View {
                 }
             }
             Divider()
-            Toggle("Show Lyrics While Unlocked", isOn: Binding(get: { l.showsWhileUnlocked },
-                                                               set: { on in edit { $0.whileUnlocked = on } }))
-            Toggle("Lyrics on the Lock Screen", isOn: Binding(get: { l.showsOnLockScreen && LyricsWindows.lockScreenSupported },
+            Toggle("On the Screensaver", isOn: Binding(get: { model.library.musicSettings.show == .lyrics },
+                                                       set: { model.setLyricsOnScreensaver($0) }))
+            Toggle("On the Lock Screen", isOn: Binding(get: { l.showsOnLockScreen && LyricsWindows.lockScreenSupported },
                                                               set: { on in edit { $0.onLockScreen = on } }))
                 .disabled(!LyricsWindows.lockScreenSupported)
+            Toggle("On the Desktop", isOn: Binding(get: { l.showsWhileUnlocked }, set: { on in edit { $0.whileUnlocked = on } }))
+            Toggle("Float Above Windows", isOn: Binding(get: { l.showsWhileUnlocked && l.floatsOverWindows },
+                                                        set: { on in edit { $0.overWindows = on ? true : nil } }))
+                .disabled(!l.showsWhileUnlocked)
             Toggle("Keep Screen Awake", isOn: Binding(get: { l.keepsAwake }, set: { on in edit { $0.keepAwake = on } }))
                 .disabled(!l.usesWindows)
             Divider()

@@ -309,6 +309,8 @@ private class PictureScene: LyricScene {
         return l
     }
     private(set) lazy var dark = Self.glow(RGBA(0, 0, 0))
+    /// How dark that pool is: hardly there, as the window the scene is in shades the words too.
+    static let pool = 0.14
 
     /// The colour glyphs of a text, which have no outline to fill; in the coordinates of its outline.
     static func emoji(_ s: String, font: CTFont, scale: CGFloat) -> CALayer? {
@@ -774,11 +776,6 @@ private final class TerminalPicture: PictureScene {
             card.strokeColor = RGBA(1, 1, 1, 0.13).cg
             card.lineWidth = max(0.001 * u, 0.5)
             card.contentsScale = context.scale
-            card.shadowPath = round
-            card.shadowColor = CGColor(gray: 0, alpha: 1)
-            card.shadowOpacity = 0.40
-            card.shadowRadius = 0.03 * u
-            card.shadowOffset = CGSize(width: 0, height: -0.012 * u)
             file.addSublayer(card)
         } else {
             frame = CGRect(x: 0, y: safe.minY, width: context.size.width, height: safe.height)
@@ -1337,7 +1334,7 @@ private final class BranchPicture: PictureScene {
             let open = still ? 1 : E.spring(t - at, response: 0.42, damping: 0.62)
             b.flower.layer.size(CGFloat(max(open, 0.01) * (0.72 + 0.36 * h)), turn: still ? 0 : b.turn * CGFloat(1 - E.outCubic((t - at) / 0.8)))
             b.glow.fade(k * h * 0.62)
-            b.shade?.fade(k * 0.38)
+            b.shade?.fade(k * Self.pool)
             for p in b.petals {
                 let f = (t - at - p.late) / 2.2
                 p.layer.fade(f > 0 && f < 1 ? min(f * 8, 1) * (1 - f) * 0.9 : 0)
@@ -1623,7 +1620,7 @@ private final class WebPicture: PictureScene {
             let at = words[k].start, h = heat(t, i, k), since = t - at
             w.label.heat(h)
             w.label.layer.fade(E.ramp(t, from: at, 0.10) * E.clamp(1 - gone * 3.2))
-            w.shade?.fade(Double(w.label.layer.opacity) * 0.38)
+            w.shade?.fade(Double(w.label.layer.opacity) * Self.pool)
             if since >= 0 { beat = exp(-since * 5); warm = h }
             // Caught: the strand gives a little and comes back.
             let bob = still || since < 0 ? 0 : 0.020 * exp(-since * 5.5) * cos(since * 17)
@@ -2025,7 +2022,7 @@ private final class ConstellationPicture: PictureScene {
             s.glint.fade(lit * (0.85 * h + 0.15 * flare))
             s.glint.size(CGFloat(still ? 1 : 0.5 + 0.5 * E.spring(since, response: 0.4, damping: 0.6)), turn: 0)
             s.label.layer.fade(lit)
-            s.shade?.fade(lit * 0.38)
+            s.shade?.fade(lit * Self.pool)
             let near = still ? 0 : 0.018 * u * CGFloat(1 - E.outCubic(since / 0.3))
             s.label.layer.move(CGPoint(x: s.home.x + s.away.x * near, y: s.home.y + s.away.y * near))
         }

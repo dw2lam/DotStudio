@@ -30,6 +30,8 @@ final class AppModel: ObservableObject {
         return t
     }
     private var _thumbnailer: Thumbnailer?
+    /// What music showed as before Lyrics was picked (this run): where turning them off goes back to.
+    var beforeLyrics: MusicSpec?
 
     /// Every window closed (AppPresence): let the stills go; the next window renders them again
     /// (in the background, Thumbnailer.prewarm).

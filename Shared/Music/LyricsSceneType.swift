@@ -204,7 +204,7 @@ private final class Halo {
         let m = CGPoint(x: box.midX, y: box.midY), o = place(m), x = place(CGPoint(x: m.x + 0.5, y: m.y)), y = place(CGPoint(x: m.x, y: m.y + 0.5))
         layer.position = o
         layer.setAffineTransform(CGAffineTransform(a: (x.x - o.x) * 2, b: (x.y - o.y) * 2, c: (y.x - o.x) * 2, d: (y.y - o.y) * 2, tx: 0, ty: 0))
-        layer.opacity = Float(min(alpha * 1.3, 1))
+        layer.opacity = Float(min(alpha * 1.3, 1) * 0.45)      // (the window shades the words too)
     }
 }
 

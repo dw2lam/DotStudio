@@ -108,6 +108,21 @@ struct MusicSpec: Codable, Equatable {
         }
     }
 
+    /// "Show music" as it's offered: Lyrics beside Off, Compact and Full Screen, though it's
+    /// stored as one of Full Screen's layouts.
+    enum Show: String, CaseIterable, Identifiable {
+        case off, corner, fullScreen, lyrics
+        var id: String { rawValue }
+        var label: String { self == .lyrics ? FullLayout.lyrics.label : display.label }
+        var display: Display {
+            switch self {
+            case .off: return .off
+            case .corner: return .corner
+            case .fullScreen, .lyrics: return .fullScreen
+            }
+        }
+    }
+
     /// "Behind the music" in Full Screen.
     enum Backdrop: String, Codable, CaseIterable, Identifiable {
         /// The artwork as slowly moving colour fields (the Now Playing scene's Living Art).
@@ -143,6 +158,8 @@ struct MusicSpec: Codable, Equatable {
             case .lyrics: return "Lyrics"
             }
         }
+        /// Full Screen's own (Lyrics is offered beside it: `Show`).
+        static let arrangements: [FullLayout] = [.album, .stage, .cover]
         var kind: MusicLayoutKind {
             switch self {
             case .album, .lyrics: return .album
@@ -209,6 +226,19 @@ struct MusicSpec: Codable, Equatable {
     /// True when any feature needs the app to watch players (and therefore keep running).
     /// A stored wallpaper flag under "Show music: Off" never does.
     var needsMonitoring: Bool { displayMode != .off || lyricsSettings.usesWindows }
+
+    var show: Show {
+        switch displayMode {
+        case .off: return .off
+        case .corner: return .corner
+        case .fullScreen: return layout == .lyrics ? .lyrics : .fullScreen
+        }
+    }
+
+    mutating func setShow(_ s: Show) {
+        setDisplay(s.display)
+        if s == .lyrics { fullLayout = .lyrics } else if s == .fullScreen, layout == .lyrics { fullLayout = nil }
+    }
 
     /// Set "Show music", keeping the legacy fields an older build reads in step with it.
     mutating func setDisplay(_ d: Display) {

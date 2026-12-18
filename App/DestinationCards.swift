@@ -637,6 +637,7 @@ struct ScreensaverCard: View {
             }
             DisplaysBanner()                 // a new display, a setup restored, "Not set on …" (DisplaysSettingsConnect.swift)
             LoginNudgeBanner(kind: .music)   // once, after turning the music display on (SetupGuide.swift)
+            LyricsNudgeBanner()              // once, while a song plays: music has lyrics (LyricsNudge.swift)
         }
         .motion(Motion.smooth, value: lineup)
         .motion(Motion.smooth, value: model.setupStatus)
@@ -831,9 +832,9 @@ struct ScreensaverCard: View {
         .accessibilityValue(night?.name ?? "Off")
     }
 
-    /// Music · Off / Corner / Full Screen — "Show what's playing", with the mode's options.
+    /// Music · Off / Compact / Full Screen / Lyrics — "Show what's playing", with the mode's options.
     private var musicKey: some View {
-        let mode = model.library.musicSettings.displayMode
+        let mode = model.library.musicSettings.show
         return DropdownMenu(title: "Show what's playing") {
             MusicDisplayMenu.entries(model)
         } label: {
@@ -841,7 +842,7 @@ struct ScreensaverCard: View {
                           indicator: .menuLED(mode != .off))
         }
         .panelKeyMenu()
-        .help("Show what's playing: while Spotify or Apple Music plays, nothing, the song as a compact card on the screensaver (in a corner, an edge's middle or the centre), or the song full screen over it — with that mode's options")
+        .help("Show what's playing: while Spotify or Apple Music plays, nothing, the song as a compact card on the screensaver (in a corner, an edge's middle or the centre), the song full screen over it, or its lyrics — with that mode's options")
         .accessibilityLabel("Show what's playing")
         .accessibilityValue(mode.label)
     }
@@ -1060,26 +1061,28 @@ private struct NowPlayingLine: View {
 
 // MARK: - Show what's playing
 
-/// The menu's items: Off / Corner / Full Screen, then the current mode's options in titled
+/// The menu's items: Off / Compact / Full Screen / Lyrics, then the current one's options in titled
 /// sections. Pickers are written over each option enum's `allCases`, so a new case (a Full
 /// Screen layout, a card size) shows up here by itself.
 enum MusicDisplayMenu {
     @MenuBuilder
     static func entries(_ model: AppModel) -> [MenuEntry] {
         let spec = model.library.musicSettings
-        MusicSpec.Display.allCases.map { d in
-            MenuEntry.button(d.label, checked: d == spec.displayMode) { Motion.run { model.setMusicDisplay(d) } }
+        MusicSpec.Show.allCases.map { s in
+            MenuEntry.button(s.label, checked: s == spec.show) { Motion.run { model.setMusicShow(s) } }
         }
-        switch spec.displayMode {
+        switch spec.show {
+        case .lyrics:
+            MenuEntry.divider
+            lyrics(model)
         case .fullScreen:
             MenuEntry.divider
             MenuEntry.section("Layout") {
-                MusicSpec.FullLayout.allCases.map { l in
+                MusicSpec.FullLayout.arrangements.map { l in
                     MenuEntry.button(l.label, checked: l == spec.layout) { model.updateMusic { $0.fullLayout = l } }
                 }
             }
-            if spec.layout == .lyrics { lyrics(model) }
-            // Cover's artwork is the whole screen: nothing is behind it (as in Settings); Lyrics has its own.
+            // Cover's artwork is the whole screen: nothing is behind it (as in Settings).
             if spec.layout.usesBackdrop {
                 MenuEntry.section("Behind the Music") {
                     MusicSpec.Backdrop.allCases.map { b in
@@ -1104,7 +1107,7 @@ enum MusicDisplayMenu {
         }
     }
 
-    /// While Lyrics is the layout: its styles by family in a submenu, and what's behind the words.
+    /// While it shows lyrics: their styles by family in a submenu, and what's behind the words.
     @MenuBuilder
     static func lyrics(_ model: AppModel) -> [MenuEntry] {
         let spec = model.library.musicSettings.lyricsSettings
@@ -1138,10 +1141,10 @@ enum WallpaperMusicMenu {
         let spec = model.library.musicSettings
         let on = spec.drawsOnWallpaper
         MenuEntry.button("Off", checked: !on) { model.updateMusic { $0.cardOnWallpaper = false } }
-        [MusicSpec.Display.corner, .fullScreen].map { d in
-            MenuEntry.button(d.label, checked: on && spec.displayMode == d) {
+        [MusicSpec.Show.corner, .fullScreen, .lyrics].map { s in
+            MenuEntry.button(s.label, checked: on && spec.show == s) {
                 Motion.run {
-                    if spec.displayMode != d { model.setMusicDisplay(d) }
+                    if spec.show != s { model.setMusicShow(s) }
                     model.updateMusic { $0.cardOnWallpaper = true }
                 }
             }
@@ -1149,14 +1152,15 @@ enum WallpaperMusicMenu {
         if on {
             MenuEntry.divider
             MenuEntry.note("Shown as on the screensaver")
-            switch spec.displayMode {
+            switch spec.show {
+            case .lyrics:
+                MusicDisplayMenu.lyrics(model)
             case .fullScreen:
                 MenuEntry.section("Layout") {
-                    MusicSpec.FullLayout.allCases.map { l in
+                    MusicSpec.FullLayout.arrangements.map { l in
                         MenuEntry.button(l.label, checked: l == spec.layout) { model.updateMusic { $0.fullLayout = l } }
                     }
                 }
-                if spec.layout == .lyrics { MusicDisplayMenu.lyrics(model) }
             case .corner:
                 MenuEntry.section("Position") {
                     MusicSpec.Corner.allCases.map { c in
@@ -1171,14 +1175,27 @@ enum WallpaperMusicMenu {
 }
 
 extension AppModel {
-    /// "Show music": Off / Corner / Full Screen (Library.music.display, legacy fields in step).
-    func setMusicDisplay(_ d: MusicSpec.Display) {
+    /// "Show music": Off / Compact / Full Screen / Lyrics (Library.music.display and its layout,
+    /// legacy fields in step).
+    func setMusicShow(_ s: MusicSpec.Show) {
         var m = library.musicSettings
-        guard m.displayMode != d || m.display == nil else { return }
-        m.setDisplay(d)
+        guard m.show != s || m.display == nil else { return }
+        if s == .lyrics { beforeLyrics = m }
+        m.setShow(s)
         guard m != library.music else { return }
         library.music = m
         save()
+    }
+
+    /// Lyrics on the screensaver, on or off: off goes back to what music showed as before them.
+    func setLyricsOnScreensaver(_ on: Bool) {
+        guard on != (library.musicSettings.show == .lyrics) else { return }
+        if on { setMusicShow(.lyrics); return }
+        let back = beforeLyrics
+        updateMusic { m in
+            m.setShow(back?.show ?? .corner)
+            if back?.show == .fullScreen { m.fullLayout = back?.fullLayout }
+        }
     }
 
     /// One change to the Lyrics layout's settings, saved.
@@ -2205,11 +2222,11 @@ struct WallpaperCard: View {
         return DropdownMenu(title: "Show what's playing on the wallpaper") {
             WallpaperMusicMenu.entries(model)
         } label: {
-            PanelKeyLabel(symbol: "music.note", title: "Music", values: [on ? spec.displayMode.label : "Off"],
+            PanelKeyLabel(symbol: "music.note", title: "Music", values: [on ? spec.show.label : "Off"],
                           indicator: .menuLED(on))
         }
         .panelKeyMenu()
-        .help(on ? "What's playing shows on the wallpaper too — \(spec.displayMode.label.lowercased()), as on the screensaver"
+        .help(on ? "What's playing shows on the wallpaper too — \(spec.show.label.lowercased()), as on the screensaver"
               : "Show what's playing on the wallpaper too, as on the screensaver")
         .accessibilityLabel("Show what's playing on the wallpaper")
         .accessibilityValue(on ? spec.displayMode.label : "Off")

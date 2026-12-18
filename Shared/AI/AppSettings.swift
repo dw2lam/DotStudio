@@ -158,7 +158,7 @@ enum AppSettings {
 
         // Music
         SettingDef(key: "music.show", label: "Show music", place: "Settings ▸ Music (and the Screensaver card's Music menu)",
-                   meaning: "While Spotify or Apple Music plays: off, the song as a compact card on the screensaver (\"corner\" — shown as Compact; see music.corner for where), or full screen over it.",
+                   meaning: "While Spotify or Apple Music plays: off, the song as a compact card on the screensaver (\"corner\" — shown as Compact; see music.corner for where), or full screen over it. The app's Lyrics choice is fullScreen with music.layout = lyrics.",
                    type: .choice(["off", "corner", "fullScreen"]), store: .library, gated: true),
         SettingDef(key: "music.corner", label: "Position", place: "Settings ▸ Music (Compact)",
                    meaning: "Where Compact music sits: a corner, the middle of the top or bottom edge, or the centre of the screen.",
@@ -176,7 +176,7 @@ enum AppSettings {
                    meaning: "How the words arrive: " + LyricsStyle.allCases.map { "\($0.rawValue) (\($0.label): \($0.detail.prefix(1).lowercased() + $0.detail.dropFirst().dropLast()))" }.joined(separator: "; ") + ".",
                    type: .choice(LyricsStyle.allCases.map(\.rawValue)), store: .library),
         SettingDef(key: "music.lyrics.behind", label: "Behind the lyrics", place: lyricsPlace,
-                   meaning: "What's behind the words in the lyrics layout: black, the album art blurred (albumArt), or your screensaver, blurred and dimmed. No effect with the styles that fill the screen with the cover ("
+                   meaning: "What's behind the words in the lyrics layout: black, the album cover filling the screen, darkened (cover), the cover blurred away to its colours (albumArt), or your screensaver, blurred and dimmed. No effect with the styles that fill the screen with the cover ("
                        + LyricsStyle.allCases.filter(\.usesArtwork).map(\.rawValue).joined(separator: ", ") + ").",
                    type: .choice(LyricsSpec.Backdrop.allCases.map(\.rawValue)), store: .library),
         SettingDef(key: "music.lyrics.font", label: "Font", place: lyricsPlace,
@@ -204,14 +204,20 @@ enum AppSettings {
         SettingDef(key: "music.lyrics.onLockScreen", label: "Lyrics on the lock screen", place: lyricsSection,
                    meaning: "Show the words over the lock screen while a song plays, whatever music.show says (DotStudio running). " + lyricsSource,
                    type: .bool, store: .library, gated: true),
-        SettingDef(key: "music.lyrics.whileUnlocked", label: "Show lyrics while unlocked", place: lyricsSection,
-                   meaning: "Float the words over the desktop and every window while a song plays, whatever music.show says; clicks pass through (DotStudio running). " + lyricsSource,
+        SettingDef(key: "music.lyrics.whileUnlocked", label: "Lyrics on the desktop", place: lyricsSection,
+                   meaning: "Show the words on the desktop, behind its icons and every window, while the Mac is unlocked and a song plays, whatever music.show says (DotStudio running). A display whose live wallpaper shows the lyrics already gets none of these. " + lyricsSource,
                    type: .bool, store: .library, gated: true),
+        SettingDef(key: "music.lyrics.overWindows", label: "Float above windows", place: lyricsSection,
+                   meaning: "Float those words over every window instead of behind them; clicks pass through. Only with music.lyrics.whileUnlocked on.",
+                   type: .bool, store: .library, gated: true),
+        SettingDef(key: "music.lyrics.windowBehind", label: "Behind them on the lock screen and desktop", place: lyricsSection,
+                   meaning: "What's behind the lock screen's and the desktop's lyrics: nothing (none), black, or the album cover filling the screen, darkened (cover; black with the styles that draw the cover themselves). The lock screen's clock and password show through. No effect with music.lyrics.overWindows.",
+                   type: .choice(LyricsSpec.WindowBackdrop.allCases.map(\.rawValue)), store: .library),
         SettingDef(key: "music.lyrics.keepAwake", label: "Keep the screen awake while music plays", place: lyricsSection,
-                   meaning: "Keep the displays from sleeping while a song plays and the lock-screen or floating lyrics show. Uses more battery. Only with music.lyrics.onLockScreen or .whileUnlocked on.",
+                   meaning: "Keep the displays from sleeping while a song plays and the lock-screen, desktop (unless windows cover it) or floating lyrics show. Uses more battery. Only with music.lyrics.onLockScreen or .whileUnlocked on.",
                    type: .bool, store: .library),
         SettingDef(key: "music.lyrics.hiddenDisplays", label: "Displays without lyrics", place: lyricsSection,
-                   meaning: "Displays the lock-screen and floating lyrics stay off (the app shows a switch per display); [] = they show on every one. The screensaver's own music per display is displays.music and display.<key>.music.",
+                   meaning: "Displays the lock-screen, desktop and floating lyrics stay off (the app shows a switch per display); [] = they show on every one. The screensaver's own music per display is displays.music and display.<key>.music.",
                    type: .displayKeys, store: .library),
         SettingDef(key: "music.lyrics.pinned", label: "Keep in the menu bar", place: lyricsSection,
                    meaning: "The lyrics styles pinned to DotStudio's menu-bar menu, to switch from there.",
@@ -447,6 +453,8 @@ enum AppSettings {
         o["music.lyrics.matchCover"] = .bool(ly.matchesCover)
         o["music.lyrics.onLockScreen"] = .bool(ly.showsOnLockScreen)
         o["music.lyrics.whileUnlocked"] = .bool(ly.showsWhileUnlocked)
+        o["music.lyrics.overWindows"] = .bool(ly.floatsOverWindows)
+        o["music.lyrics.windowBehind"] = .string(ly.windowBackdropPreference.rawValue)
         o["music.lyrics.keepAwake"] = .bool(ly.keepsAwake)
         o["music.lyrics.hiddenDisplays"] = .array((ly.hiddenDisplays ?? []).map { .string($0) })
         o["music.lyrics.pinned"] = .array(LyricsStyle.allCases.filter(ly.pinnedStyles.contains).map { .string($0.rawValue) })
@@ -820,6 +828,8 @@ enum AppSettings {
         case "music.lyrics.matchCover": lyrics { $0.matchCover = v.boolValue }
         case "music.lyrics.onLockScreen": lyrics { $0.onLockScreen = v.boolValue }
         case "music.lyrics.whileUnlocked": lyrics { $0.whileUnlocked = v.boolValue }
+        case "music.lyrics.overWindows": lyrics { $0.overWindows = v.boolValue }
+        case "music.lyrics.windowBehind": lyrics { $0.windowBackdrop = LyricsSpec.WindowBackdrop(rawValue: v.stringValue ?? "") }
         case "music.lyrics.keepAwake": lyrics { $0.keepAwake = v.boolValue }
         case "music.lyrics.hiddenDisplays":
             let keys = strings(v), known = Set(connected(s).map(\.key) + (lib.knownDisplays ?? []).map(\.key)

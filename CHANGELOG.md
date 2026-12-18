@@ -3,13 +3,15 @@
 ## Unreleased — Lyrics
 
 ### New
-- **Lyrics.** Full Screen music has a new layout that lights each word as it's sung, with whatever
+- **Lyrics.** Music on the screensaver has a new choice, next to Compact and Full Screen, that lights each word as it's sung, with whatever
   Spotify or Apple Music is playing. Seventeen styles: words landing on a wall in space, bulging
   through a lens or stacking up; a message thread, payments, notifications or a night walk across a
   city; code, a vine, a spider's web or a constellation; and the album cover filling the screen,
   rushing outward, repeating, cut into strips or turning under the words.
-- **Lyrics on the lock screen, and over your desktop.** Turn on either in Settings › Music. Clicks
-  pass through, you choose the displays, and the screen can stay awake while a song plays.
+- **Lyrics on the lock screen and the desktop.** Turn on either in Settings › Music. On the desktop
+  they sit behind your windows, or float above them if you like. You choose the displays, and the
+  screen can stay awake while a song plays.
+- **Black or the album cover behind the words**, on the screensaver, the lock screen and the desktop.
 - Pick the font, size and colours, or match the album cover. Nudge the timing for a song, and keep
   your favourite styles in the menu bar.
 

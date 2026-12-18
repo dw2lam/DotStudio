@@ -439,7 +439,7 @@ check(isinstance(st["system.screensaverInstalled"]["value"], bool) and isinstanc
 check(st["system.textSize"]["value"] == "follows macOS" and "Text Size" in st["system.textSize"]["howToChange"], "text size: follows macOS, says where")
 check({a["id"] for a in sc["actions"]} >= {"install_screensaver", "show_setup_guide", "guide_me", "open_screensaver_settings"}, "actions listed")
 res = tc.call("get_settings", {"group": "music"})
-check([g["id"] for g in res["structuredContent"]["groups"]] == ["music"] and len(settings_of(res)) == 22, "get_settings group filter")
+check([g["id"] for g in res["structuredContent"]["groups"]] == ["music"] and len(settings_of(res)) == 24, "get_settings group filter")
 res = tc.call("get_settings", {"keys": ["wallpaper.quality", "music.size"]})
 check(sorted(settings_of(res)) == ["music.size", "wallpaper.quality"], "get_settings keys filter")
 err(tc.call("get_settings", {"keys": ["music.nope"]}), "get_settings unknown key", "unknown setting")
@@ -478,7 +478,7 @@ v = ly()
 check("lyrics" not in library(T)["music"] and [v[k]["value"] for k in LY[:6]] == ["drift", "black", "system", 1, True, True],
       "lyrics: a library without them loads, and reads the defaults")
 check(all(re.fullmatch("#[0-9a-f]{6}", v[k]["value"]) and v[k]["allowed"] == '"#rrggbb"' for k in LY[6:]), "  → colours read as #rrggbb")
-check(len(v["style"]["allowed"]) == 17 and v["behind"]["allowed"] == ["black", "albumArt", "screensaver"] and len(v["font"]["allowed"]) == 7
+check(len(v["style"]["allowed"]) == 17 and v["behind"]["allowed"] == ["black", "cover", "albumArt", "screensaver"] and len(v["font"]["allowed"]) == 7
       and v["size"]["allowed"] == "0.6…1.6", "  → 17 styles, 3 backdrops, 7 fonts, size 0.6…1.6")
 check("LRCLIB" in settings_of(tc.call("get_settings", {"keys": ["music.layout"]}))["music.layout"]["meaning"], "  → the layout says where lyrics come from")
 want = {"style": "terminal", "behind": "screensaver", "font": "newYork", "size": 1.25, "icons": False, "matchCover": False,
@@ -506,13 +506,14 @@ check((v["style"]["value"], v["behind"]["value"], v["font"]["value"], v["size"][
 ok(upd({"music.layout": "stage"}), "lyrics: layout back to stage")
 # the app's own lyrics windows, pinned styles
 st = settings_of(tc.call("get_settings", {"group": "music"})); lw = lambda k: st["music.lyrics." + k]
-check([lw(k)["value"] for k in ["onLockScreen", "whileUnlocked", "keepAwake", "hiddenDisplays", "pinned"]] == [False, False, True, [], []]
-      and lw("onLockScreen")["changesWhatPlays"] and lw("whileUnlocked")["changesWhatPlays"] and not lw("keepAwake")["changesWhatPlays"],
+check([lw(k)["value"] for k in ["onLockScreen", "whileUnlocked", "overWindows", "windowBehind", "keepAwake", "hiddenDisplays", "pinned"]] == [False, False, False, "none", True, [], []]
+      and lw("onLockScreen")["changesWhatPlays"] and lw("whileUnlocked")["changesWhatPlays"] and lw("overWindows")["changesWhatPlays"] and not lw("windowBehind")["changesWhatPlays"] and not lw("keepAwake")["changesWhatPlays"],
       "lyrics windows: off by default, gated")
 ok(upd({"music.lyrics.onLockScreen": True, "music.lyrics.whileUnlocked": True, "music.lyrics.keepAwake": False,
+        "music.lyrics.overWindows": True, "music.lyrics.windowBehind": "cover",
         "music.lyrics.hiddenDisplays": ["DISPLAY-B", "DISPLAY-B"], "music.lyrics.pinned": ["web", "drift", "web"]}), "lyrics windows: every option")
 l = library(T)["music"]["lyrics"]
-check(l["onLockScreen"] and l["whileUnlocked"] and l["keepAwake"] is False and l["hiddenDisplays"] == ["DISPLAY-B"]
+check(l["onLockScreen"] and l["whileUnlocked"] and l["overWindows"] and l["windowBackdrop"] == "cover" and l["keepAwake"] is False and l["hiddenDisplays"] == ["DISPLAY-B"]
       and l["pinned"] == ["drift", "web"] and l["size"] == 1.25, "  → library.json (each once, pins in the gallery's order, the look kept)")
 err(upd({"music.lyrics.hiddenDisplays": ["NOPE"]}), "a display that isn't there refused", "isn't connected")
 err(upd({"music.lyrics.hiddenDisplays": "DISPLAY-B"}), "displays must be an array", "expected array")

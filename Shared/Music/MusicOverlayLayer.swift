@@ -129,6 +129,10 @@ final class MusicOverlayLayer: CALayer {
     private var lyrics: LyricsLayer?
     /// Lyrics floating over the desktop (LyricSceneContext.overDesktop). Set before `update`.
     var overDesktop = false
+    /// The Lyrics layout's Album Cover backdrop is drawn here, under the words (the app's own
+    /// lyrics windows have one of theirs).
+    var drawsGround = true
+    private var ground: LyricsGround?
 
     /// True while something is on screen (hosts may stop ticking when false).
     var isShowing: Bool { group != nil || lyrics?.isShowing == true }
@@ -206,7 +210,7 @@ final class MusicOverlayLayer: CALayer {
         groupKey = key
         // An unanimated update also drops groups still fading out from earlier changes.
         if !animated {
-            for l in sublayers ?? [] where l !== old && l !== lyrics { l.removeFromSuperlayer() }
+            for l in sublayers ?? [] where l !== old && l !== lyrics && l !== ground { l.removeFromSuperlayer() }
         }
         if let d = display, let key {
             let g = MusicOverlayGroup(d, bounds: bounds, insets: safeInsets, scale: contentsScale,
@@ -233,6 +237,7 @@ final class MusicOverlayLayer: CALayer {
         defer { framesChanged?() }
         guard mode == .lyrics, let state = music.state, music.isVisible(settings: settings, at: now) else {
             lyrics?.hide(animated: animated)
+            ground?.set(.none, art: nil, animated: animated)
             return
         }
         let host = lyrics ?? LyricsLayer()
@@ -242,18 +247,25 @@ final class MusicOverlayLayer: CALayer {
         if host.superlayer == nil { addSublayer(host); lyrics = host }
         if host.frame != bounds { host.frame = bounds }
         let spec = settings.lyricsSettings
+        let cover = drawsGround && spec.backdropPreference == .cover && !spec.stylePreference.usesArtwork
+        if cover || ground != nil {
+            let g = ground ?? LyricsGround()
+            if g.superlayer == nil { insertSublayer(g, below: host); ground = g }
+            if g.frame != bounds { g.frame = bounds }
+            g.set(cover ? .cover : .none, art: music.artwork, animated: animated)
+        }
         let u = MusicGeometry.unit(bounds.size), margin = 0.05 * u
         let i = safeInsets
         let safe = CGRect(x: i.left + margin, y: i.bottom + margin, width: bounds.width - i.left - i.right - 2 * margin,
                           height: bounds.height - i.bottom - max(i.top, notch) - 2 * margin)
         let song = state.trackID ?? "\(state.title ?? "")\u{1F}\(state.artist ?? "")"
-        let style = spec.stylePreference, cover = style.usesArtwork
+        let style = spec.stylePreference, usesArt = style.usesArtwork
         let context = LyricSceneContext(
             size: bounds.size, safe: safe, scale: contentsScale,
             colors: spec.colors(palette: spec.matchesCover ? music.palette : []),
             font: spec.fontPreference, typeScale: CGFloat(spec.scale), icons: spec.showsIcons,
             reduceMotion: reduceMotion, seed: LyricsSeed.of(song), title: state.title ?? "", artist: state.artist ?? "",
-            artwork: cover ? music.artwork : nil, palette: cover ? music.palette : [], overDesktop: overDesktop)
+            artwork: usesArt ? music.artwork : nil, palette: usesArt ? music.palette : [], overDesktop: overDesktop)
         host.show(.init(song: song, style: style, context: context, track: music.lyrics),
                   state: state, now: now, animated: animated)
     }

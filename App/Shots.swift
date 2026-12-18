@@ -209,7 +209,7 @@ enum UIShots {
                     l.highlight = RGBA(0.45, 0.85, 1)
                 case .phone: l.backdrop = .screensaver
                 case .windows:
-                    l.onLockScreen = true; l.whileUnlocked = true
+                    l.onLockScreen = true; l.whileUnlocked = true; l.windowBackdrop = .cover
                     l.pinned = [.lens, .constellation, .thread]
                     l.hiddenDisplays = [DisplayRoster.demoDisplay.key]
                 }
@@ -890,6 +890,10 @@ enum UIShots {
         }, view: main))
         s.append(Screen(name: "setup-nudge-music", frame: .window,
                         prepare: { _ in LoginNudge.shared.setDemo(.music) }, view: main))
+        s.append(Screen(name: "lyrics-nudge", frame: .window, prepare: { _ in
+            MusicDemo.apply(.playing)
+            LyricsNudge.shared.setDemo(true)
+        }, view: main))
         s.append(Screen(name: "setup-nudge-settings", frame: .fit(width: 640, minHeight: 160),
                         prepare: { _ in LoginNudge.shared.setDemo(.wallpaper) },
                         view: { _ in AnyView(SettingsSectionPreview { GeneralSettingsSection() }) }))
@@ -1344,6 +1348,7 @@ enum UIShots {
             AIConnect.shared.pinned = nil            // (the MCP popover screens pin their own)
             LoginItem.demoStatus = .off             // never SMAppService here (SetupGuide.swift)
             LoginNudge.shared.setDemo(nil)
+            LyricsNudge.shared.setDemo(false)
             SignalService.shared.setDemo(values: [:], rule: nil, statuses: [:])   // no When rule playing
             lineup([hero])
         }

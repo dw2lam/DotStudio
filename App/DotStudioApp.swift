@@ -68,11 +68,13 @@ struct DotStudioApp: App {
         DisplaySetupCenter.shared.attach(model: model)    // display setups (DisplaysSettingsModel.swift)
         MusicLifecycle.shared.attach(model: model)        // started in applicationDidFinishLaunching
         LyricsWindows.shared.attach(store: model.store, library: model.$library)   // started there too
+        LyricsWindows.shared.wallpaperShowsLyrics = { WallpaperController.shared.lyricsDisplays }
         WeatherService.shared.attach(model: model)        // started in applicationDidFinishLaunching
         SignalService.shared.attach(model: model)         // Signals + When rules (App/Signals); started there too
         AppPresence.shared.attach(model: model)
         SetupGuidePanel.shared.attach(model: model)        // Help ▸ Set Up Screensaver… (SetupGuide.swift)
         LoginNudge.shared.attach(model: model)             // started in applicationDidFinishLaunching
+        LyricsNudge.shared.attach(model: model)            // (as is this)
         AIBridgeHost.shared.start(model: model)            // AI assistants' changes (AIBridgeHost.swift)
         storeLock?.release()
         // After an app update, silently refresh the installed .saver so the
@@ -193,6 +195,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // "Start at login?" once, when the wallpaper or music display is turned on (after the
         // restore above, so restoring never counts as turning on).
         LoginNudge.shared.start()
+        LyricsNudge.shared.start()
         // The installed saver's pipelines, precompiled for this saver build / macOS / GPU (a few
         // seconds of background work after an update; otherwise a quick check). Delayed so it
         // never competes with the launch itself.

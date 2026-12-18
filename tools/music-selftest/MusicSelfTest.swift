@@ -823,8 +823,8 @@ enum MusicSelfTest {
         spotify(["Name": "Never Gonna Give You Up", "Artist": "Rick Astley", "Album": "Whenever You Need Somebody", "Duration": 213_573,
                  "Track ID": "spotify:track:4cOdK2wGLETKBW3PvgPWqT", "Playback Position": 1.0, "Player State": "Playing"])
         check(wait(15) { d.artwork != nil && d.state.title == "Never Gonna Give You Up" }, "first track settles with its cover")
-        spotify(["Name": "Mr. Brightside", "Artist": "The Killers", "Album": "Hot Fuss", "Duration": 222_973,
-                 "Track ID": "spotify:track:3n3Ppam7vgaVa1iaRUc9Lp", "Playback Position": 0.0, "Player State": "Playing"])
+        spotify(["Name": "Shape of You", "Artist": "Ed Sheeran", "Album": "÷ (Deluxe)", "Duration": 233_713,
+                 "Track ID": "spotify:track:7qiZfU4dY1lWllzX7mPBI3", "Playback Position": 0.0, "Player State": "Playing"])
         var samples = 0, mismatched = 0
         let tm0 = Date()
         while Date().timeIntervalSince(tm0) < 2.5 {
@@ -834,7 +834,9 @@ enum MusicSelfTest {
             if !pairOK || (d.state.title == "Never Gonna Give You Up" && d.artwork == nil) { mismatched += 1 }
         }
         check(mismatched == 0, "published (state, artwork) always a matching pair: \(mismatched) of \(samples) samples off")
-        check(d.state.title == "Mr. Brightside" && d.artwork != nil, "settles on Mr. Brightside with its cover")
+        // (a live lookup: its time is the network's, so wait for the cover itself; and a track whose
+        // answer always has one — Spotify leaves it out of some, now and then)
+        check(wait(15) { d.state.title == "Shape of You" && d.artwork != nil }, "settles on the next track with its cover")
 
         // Skip burst: every music.json version a renderer could see.
         var versions: [String] = []
