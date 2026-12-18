@@ -5,6 +5,7 @@
 #        tools/whatsnew-lyrics/run.sh still <outDir> <dark|light> 1.0,4.2,…   frames of the film as PNGs
 #        tools/whatsnew-lyrics/run.sh clips <outDir> [style,…]          <style>.mp4 + .webp for the website
 #        tools/whatsnew-lyrics/run.sh places <outDir>                   screensaver / lock / desktop stills (webp)
+# LYRICS_COVER=<file.jpg> draws over that cover instead of ours, in its colours (the website's clips).
 # Intermediate PNGs stay in the build folder (.dd/whatsnew-lyrics/tmp).
 set -e
 ROOT="${0:A:h:h:h}"
@@ -15,7 +16,7 @@ APP="$BIN/whatsnew-lyrics"
 if [[ ! -x "$APP" || "$ROOT/tools/whatsnew-lyrics/main.swift" -nt "$APP" ]]; then
   xcrun -sdk macosx swiftc -O -suppress-warnings -import-objc-header "$ROOT/Shared/Bridging.h" -I "$ROOT/Shared" \
     "$ROOT"/Shared/*.swift "$ROOT"/Shared/Scenes/*.swift "$ROOT"/Shared/Music/*.swift "$ROOT"/Shared/Weather/*.swift \
-    "$ROOT"/Shared/Signals/*.swift "$ROOT"/tools/whatsnew-lyrics/main.swift -o "$APP"
+    "$ROOT"/Shared/Signals/*.swift "$ROOT"/App/Music/*.swift "$ROOT"/tools/whatsnew-lyrics/main.swift -o "$APP"
 fi
 export DOTSTUDIO_FONTS="$ROOT/App/Fonts"
 MODE=$1 OUT=$2
@@ -39,5 +40,5 @@ clip)     # one of them
     -color_primaries bt709 -color_trc bt709 -colorspace bt709 -movflags +faststart "$OUT/$3.mp4"
   "$APP" clipposter "$3" "$TMP/$3.png"
   cwebp -quiet -q 80 "$TMP/$3.png" -o "$OUT/$3.webp" ;;
-*) sed -n 2,10p "$0"; exit 2 ;;
+*) sed -n 2,11p "$0"; exit 2 ;;
 esac

@@ -34,6 +34,11 @@ func text(_ c: CGContext, _ s: String, _ font: String, _ size: CGFloat, _ color:
     CTLineDraw(l, c)
 }
 
+/// The cover: ours, or LYRICS_COVER's (the website's clips; that file is never kept in the repo).
+let ownCover = ProcessInfo.processInfo.environment["LYRICS_COVER"]
+let cover: CGImage = ownCover.map { NSImage(contentsOfFile: $0)!.cgImage(forProposedRect: nil, context: nil, hints: nil)! } ?? LyricsDemo.artwork!
+let palette = ownCover == nil ? LyricsDemo.palette : MusicPalette.extract(from: cover)
+
 // MARK: Lyrics
 
 enum Place { case saver, lock, desktop }
@@ -50,9 +55,9 @@ func words(_ style: LyricsStyle, _ place: Place, size: CGSize, scale: CGFloat, a
         // the lock screen: between the clock and the password
         if place == .lock { safe = CGRect(x: size.width * 0.1, y: size.height * 0.28, width: size.width * 0.8, height: size.height * 0.42) }
         scene = LyricScene.make(style, track: LyricsDemo.track, context: LyricSceneContext(
-            size: size, safe: safe, scale: scale, colors: LyricsSpec().colors(palette: LyricsDemo.palette), font: .system, typeScale: 1,
+            size: size, safe: safe, scale: scale, colors: LyricsSpec().colors(palette: palette), font: .system, typeScale: 1,
             icons: true, reduceMotion: false, seed: LyricsSeed.of(LyricsDemo.title), title: LyricsDemo.title, artist: LyricsDemo.artist,
-            artwork: LyricsDemo.artwork, palette: LyricsDemo.palette, overDesktop: place != .saver))
+            artwork: cover, palette: palette, overDesktop: place != .saver))
         scenes[k] = scene
     }
     CATransaction.begin(); CATransaction.setDisableActions(true)
@@ -82,10 +87,9 @@ func wallpaper(_ c: CGContext, _ s: CGSize) {
     }
 }
 
-func cover(_ c: CGContext, _ s: CGSize) {
-    let art = LyricsDemo.artwork!
-    c.draw(art, in: CGRect(x: 0, y: (s.height - s.width) / 2, width: s.width, height: s.width))
-    c.setFillColor(gray(0, LyricsGround.darkening(art)))
+func coverGround(_ c: CGContext, _ s: CGSize) {
+    c.draw(cover, in: CGRect(x: 0, y: (s.height - s.width) / 2, width: s.width, height: s.width))
+    c.setFillColor(gray(0, LyricsGround.darkening(cover)))
     c.fill(CGRect(origin: .zero, size: s))
 }
 
@@ -143,7 +147,7 @@ func screen(_ c: CGContext, _ s: CGSize, _ style: LyricsStyle, _ place: Place, _
         switch behind {
         case .wallpaper: wallpaper(c, s)
         case .black: break
-        case .cover: cover(c, s)
+        case .cover: coverGround(c, s)
         }
         over(c, words(style, .desktop, size: s, scale: scale, at: t), s)
         window(c, CGRect(x: s.width * 0.71, y: s.height * 0.08, width: s.width * 0.25, height: s.height * 0.31))
@@ -160,7 +164,7 @@ func card(_ c: CGContext, _ s: CGSize, at t: Double) {
     let a = CGRect(x: r.minX + p, y: r.minY + p, width: h - 2 * p, height: h - 2 * p)
     c.saveGState()
     c.addPath(CGPath(roundedRect: a, cornerWidth: h * 0.07, cornerHeight: h * 0.07, transform: nil)); c.clip()
-    c.draw(LyricsDemo.artwork!, in: a)
+    c.draw(cover, in: a)
     c.restoreGState()
     let x = a.maxX + p * 1.3, w = r.maxX - p * 1.6 - x
     text(c, LyricsDemo.title, "system", h * 0.19, gray(1), at: CGPoint(x: x, y: r.minY + h * 0.62))
