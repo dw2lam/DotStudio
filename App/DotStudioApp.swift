@@ -154,7 +154,7 @@ struct DotStudioApp: App {
 
 
 
-        // Whenever menu-bar mode is on, or a live wallpaper plays (MenuBarMenu.swift).
+        // Whenever menu-bar mode is on, a live wallpaper plays or lyrics windows are on (MenuBarMenu.swift).
         MenuBarExtra(isInserted: Binding(get: { presence.showsMenuBarItem }, set: { _ in })) {
             DotStudioMenu()
                 .environmentObject(model)
@@ -203,7 +203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MoveToApplications.shared.offerIfNeeded()
     }
 
-    /// AppPresence decides (menu-bar mode → menu bar; off → quit, unless a wallpaper plays).
+    /// AppPresence decides (menu-bar mode → menu bar; off → quit, unless a wallpaper plays or lyrics are on).
     /// AppKit's own rule counts the wallpaper's desktop windows and the status item's window
     /// as open windows, so it can't be relied on to fire.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

@@ -1039,7 +1039,7 @@ enum UIShots {
         }))
         // The one-time "still running" popover (menu-bar mode off, wallpaper playing)
         s.append(Screen(name: "menu-notice", frame: .fit(width: 288, minHeight: 80), view: { _ in
-            AnyView(MenuBarStayNotice(quit: {}, keepRunning: {}, turnOnMenuBarMode: {})
+            AnyView(MenuBarStayNotice(line: LyricsWindowsPolicy.stayLine(wallpaper: true, lyrics: false) ?? "", quit: {}, keepRunning: {}, turnOnMenuBarMode: {})
                 .background(.regularMaterial))
         }))
         s += themeLayerScreens()

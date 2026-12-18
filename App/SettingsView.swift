@@ -516,12 +516,12 @@ struct GeneralSettingsSection: View {
             VStack(alignment: .leading, spacing: Space.xs) {
                 SettingsNote(presence.menuBarMode
                     ? "Closing the window takes DotStudio out of the Dock; it keeps running in the menu bar, so your live wallpaper keeps playing. Open or quit it from there."
-                    : "Closing the window quits DotStudio — unless a live wallpaper is playing; then it stays in the menu bar until you stop it.")
+                    : "Closing the window quits DotStudio — unless a live wallpaper is playing or lyrics are set to show outside the screensaver; then it stays in the menu bar until you turn them off.")
                 if opensAtLogin {
                     // What a login launch does (AppPresence.decideLaunch).
                     SettingsNote(presence.menuBarMode
                         ? "At login it starts quietly in the menu bar, without opening its window."
-                        : "At login it opens its window — or, if your live wallpaper was on, starts quietly in the menu bar and keeps it playing.")
+                        : "At login it opens its window — or, if your live wallpaper or lyrics were on, starts quietly in the menu bar and keeps them going.")
                 }
             }
         }
