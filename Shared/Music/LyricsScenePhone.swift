@@ -427,7 +427,7 @@ private func started(_ starts: [Double], _ t: Double) -> Int {
 
 final class ThreadLyricScene: LyricScene {
     private enum Ink {
-        static let mine = RGBA(0.87, 0.29, 0.20), theirs = RGBA(0.155, 0.165, 0.195)
+        static let mine = RGBA(0.10, 0.44, 0.96), theirs = RGBA(0.155, 0.165, 0.195)
         static let text = RGBA(1, 1, 1), small = RGBA(0.56, 0.57, 0.62), dots = RGBA(0.72, 0.73, 0.78)
     }
 
