@@ -20,6 +20,7 @@ final class TypeShape {
     /// The ink's box, and each glyph's.
     let ink: CGRect
     let boxes: [CGRect]
+    fileprivate var made: (image: CGImage, box: CGRect)?
 
     init(path: CGPath, advance: CGFloat, boxes: [CGRect]) {
         self.path = path; self.advance = advance; self.boxes = boxes
@@ -51,6 +52,27 @@ final class TypeShape {
             }
         }
         return out
+    }
+}
+
+extension TypeShape {
+    /// A soft dark cloud in the word's shape, for type that floats over a desktop, and the box it
+    /// covers (in cap heights). Drawn once and then only moved: far cheaper than a live shadow.
+    func halo() -> (image: CGImage, box: CGRect)? {
+        if let made { return made }
+        let unit = min(40, 900 / max(ink.width, 1)), room: CGFloat = 0.75, box = ink.insetBy(dx: -room, dy: -room)
+        let w = Int(box.width * unit), h = Int(box.height * unit)
+        guard !ink.isEmpty, w > 0, h > 0, let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        var m = CGAffineTransform(a: unit, b: 0, c: 0, d: unit, tx: -box.minX * unit - CGFloat(w) * 2, ty: -box.minY * unit)
+        guard let p = path.copy(using: &m) else { return nil }
+        // Only the shadows fall on the bitmap; what casts them is off to its left.
+        for (blur, dark) in [(0.60, 0.80), (0.22, 0.75)] as [(CGFloat, CGFloat)] {
+            c.setShadow(offset: CGSize(width: w * 2, height: 0), blur: blur * unit, color: CGColor(gray: 0, alpha: dark))
+            c.addPath(p); c.fillPath()
+        }
+        made = c.makeImage().map { ($0, box) }
+        return made
     }
 }
 
@@ -159,6 +181,33 @@ private enum Settle {
     }
 }
 
+private extension LyricScene {
+    /// Sheets over the whole scene, back to front. (`zPosition` would be ignored by `render(in:)`.)
+    func stack(_ sheets: CALayer...) {
+        for l in sheets { l.frame = root.bounds; root.addSublayer(l) }
+    }
+}
+
+/// The dark cloud behind a word over the desktop, following it by the nearest straight transform.
+private final class Halo {
+    let layer = CALayer()
+    private let box: CGRect
+    init?(_ shape: TypeShape, on sheet: CALayer) {
+        guard let h = shape.halo() else { return nil }
+        box = h.box
+        layer.bounds = CGRect(origin: .zero, size: box.size)
+        layer.contents = h.image
+        sheet.addSublayer(layer)
+    }
+    /// `place` takes the word's cap heights to the screen.
+    func pose(_ alpha: Double, _ place: (CGPoint) -> CGPoint) {
+        let m = CGPoint(x: box.midX, y: box.midY), o = place(m), x = place(CGPoint(x: m.x + 0.5, y: m.y)), y = place(CGPoint(x: m.x, y: m.y + 0.5))
+        layer.position = o
+        layer.setAffineTransform(CGAffineTransform(a: (x.x - o.x) * 2, b: (x.y - o.y) * 2, c: (y.x - o.x) * 2, d: (y.y - o.y) * 2, tx: 0, ty: 0))
+        layer.opacity = Float(min(alpha * 1.3, 1))
+    }
+}
+
 /// A shape layer that is only told what changed.
 private final class Ink {
     let layer = CAShapeLayer()
@@ -179,7 +228,8 @@ private final class Ink {
 
 /// Words land on a wall in space, and a camera follows them over it. Each line is a block of rows
 /// set tight, its sizes from how long each word is sung; the blocks run on across the wall, each
-/// turned a little, and the wall always leans away towards what has been sung.
+/// turned a little, and the wall always leans away towards what has been sung. The letters stand off
+/// the wall, dust hangs in the space around it, and a line's biggest word sends its outline back out.
 final class DriftLyricScene: LyricScene {
     private struct Word {
         var shape: TypeShape
@@ -196,29 +246,53 @@ final class DriftLyricScene: LyricScene {
         var start: Double, end: Double
         /// When the camera leaves for the next one, and the point of this block nearest to it.
         var left = Double.infinity
+        /// The word that rings, and how long the camera takes to get here.
+        var hero = -1
         var hinge = CGPoint.zero
         var first: Int
     }
     /// Where the camera heads from time `t`.
     private struct Key {
-        var t: Double, rate: Double
+        var t: Double, rate: Double, travel: Double
         var x: Double, y: Double, roll: Double, leanX: Double, leanY: Double, zoom: Double
     }
 
     private var blocks: [Block] = []
     private var keys: [Key] = []
-    private var inks: [Int: Ink] = [:]
+    /// A word's face, the sides of its letters, its ring if it has one, its cloud over a desktop.
+    private struct Letters { var face: Ink, side: Ink, rings: [Ink], halo: Halo? }
+    private var inks: [Int: Letters] = [:]
     private var spare: [Ink] = []
+    /// Each speck: where it hangs (x and y repeat every `reach`), its size; near, middle and far.
+    private var dust: [(at: SIMD3<Double>, size: Double, depth: Int)] = []
+    private var motes: [Ink] = []
+    private let back = CALayer(), clouds = CALayer(), sides = CALayer(), faces = CALayer(), ringing = CALayer()
+    private let reach: Double
     private let distance: CGFloat
     private let phase: (Double, Double, Double)
 
     override init(track: LyricsTrack, context c: LyricSceneContext) {
-        distance = max(c.unit, min(c.safe.width, 2.4 * c.unit) * 0.72)
+        distance = max(c.unit, min(c.safe.width, 2.4 * c.unit) * 0.72, min(c.safe.height, 2.6 * c.unit) * 0.9)
+        reach = Double(max(c.size.width, c.size.height)) * 2.6
         var seed = LyricsSeed(c.seed, 1)
         phase = (seed.range(0, 6.28), seed.range(0, 6.28), seed.range(0, 6.28))
         super.init(track: track, context: c)
+        stack(back, clouds, ringing, sides, faces)
         compose()
         direct()
+        guard !c.overDesktop, !keys.isEmpty else { return }
+        for _ in 0..<210 {
+            let z = seed.range(-1.5, 0.42)
+            dust.append((SIMD3(seed.next() * reach, seed.next() * reach, z * Double(distance)), seed.range(0.0014, 0.0034) * Double(c.unit), z > 0.05 ? 0 : z > -0.7 ? 1 : 2))
+        }
+        for a in [0.40, 0.75, 0.45] {
+            let i = Ink(scale: c.scale)
+            i.layer.frame = root.bounds
+            i.fill(c.colors.secondary.mixed(c.colors.highlight, 0.35))
+            i.opacity(a)
+            back.addSublayer(i.layer)
+            motes.append(i)
+        }
     }
 
     // MARK: Layout
@@ -236,6 +310,7 @@ final class DriftLyricScene: LyricScene {
             let (words, size) = Self.block(line, box: box, tallest: 0.30 * u * c.typeScale)
             var b = Block(words: words, size: size, start: line.start, end: line.end, first: count)
             count += words.count
+            if let big = words.indices.max(by: { Double(words[$0].size) * (words[$0].end - words[$0].start) < Double(words[$1].size) * (words[$1].end - words[$1].start) }), words[big].end - words[big].start > 0.24 { b.hero = big }
             if let last = blocks.last {
                 blocks[blocks.count - 1].left = max(last.words[last.words.count - 1].start + 0.14, line.start - 0.85)
                 if !c.reduceMotion {
@@ -418,7 +493,7 @@ final class DriftLyricScene: LyricScene {
                     rate = min(max(5 / max(w.start - t + 0.12, 0.1), 4.2), 16)
                 }
                 t = max(t, keys.last?.t ?? -.infinity)
-                keys.append(Key(t: t, rate: rate, x: Double(b.center.x + sx * co - sy * si + dir.x * back), y: Double(b.center.y + sx * si + sy * co + dir.y * back), roll: roll,
+                keys.append(Key(t: t, rate: rate, travel: i == 0 && k > 0 && !still ? (k % 2 == 0 ? 1 : -1) : 0, x: Double(b.center.x + sx * co - sy * si + dir.x * back), y: Double(b.center.y + sx * si + sy * co + dir.y * back), roll: roll,
                                 leanX: cos(turn) * lean, leanY: sin(turn) * lean, zoom: zoom))
             }
         }
@@ -429,14 +504,17 @@ final class DriftLyricScene: LyricScene {
         while lo < hi { let m = (lo + hi) / 2; if keys[m].t < t - 6 { lo = m + 1 } else { hi = m } }
         var i = max(lo - 1, 0), k = keys[i]
         i += 1
-        var last = k
+        var last = k, back = 1.0
         while i < keys.count, keys[i].t < t {
             let n = keys[i], s = Settle.step(t - n.t, n.rate)
             k.x += (n.x - last.x) * s; k.y += (n.y - last.y) * s; k.roll += (n.roll - last.roll) * s
             k.leanX += (n.leanX - last.leanX) * s; k.leanY += (n.leanY - last.leanY) * s; k.zoom += (n.zoom - last.zoom) * s
+            // On the way to a new line the camera draws back and banks.
+            if n.travel != 0 { let way = 4 * s * (1 - s); back *= 1 - 0.15 * way; k.roll += 0.055 * way * n.travel }
             last = n; i += 1
         }
         guard !context.reduceMotion else { return k }
+        k.zoom *= back
         k.leanX += 0.075 * sin(t * 0.31 + phase.0); k.leanY += 0.055 * sin(t * 0.23 + phase.1)
         k.roll += 0.016 * sin(t * 0.19 + phase.2)
         k.x += Double(context.unit) * 0.012 * sin(t * 0.27 + phase.1); k.y += Double(context.unit) * 0.010 * sin(t * 0.35 + phase.2)
@@ -458,6 +536,11 @@ final class DriftLyricScene: LyricScene {
                 out = out.union(CGRect(origin: self(p), size: .zero))
             }
             return out
+        }
+        /// Between this plane and another: seen from here, every one in between.
+        func toward(_ o: View, _ k: Double) -> View {
+            View(a: a + (o.a - a) * k, b: b + (o.b - b) * k, c: c + (o.c - c) * k, d: d + (o.d - d) * k, e: e + (o.e - e) * k, f: f + (o.f - f) * k,
+                 g: g + (o.g - g) * k, h: h + (o.h - h) * k, i: i + (o.i - i) * k)
         }
         /// Moved and scaled on the screen.
         func fitted(_ k: Double, about m: CGPoint, by s: CGPoint) -> View {
@@ -500,23 +583,26 @@ final class DriftLyricScene: LyricScene {
     override func render(at t: Double) {
         var lo = 0, hi = blocks.count
         while lo < hi { let m = (lo + hi) / 2; if blocks[m].start <= t + 0.05 { lo = m + 1 } else { hi = m } }
+        guard !blocks.isEmpty else { return }
+        let cam = camera(t)
+        if !dust.isEmpty { drift(cam, t) }
         guard lo > 0 else { return keep([]) }
         let current = lo - 1, c = context, u = c.unit, still = c.reduceMotion
-        let cam = camera(t)
 
-        struct Shown { var word: Word, id: Int, block: Int, view: View, lift: Double, hold: Double, alpha: Double, color: RGBA }
+        struct Shown { var word: Word, id: Int, block: Int, view: View, root: View, ring: [(view: View, alpha: Double)], landed: Bool, hold: Double, alpha: Double, color: RGBA }
         var shown: [Shown] = []
         var over = (l: 0.0, r: 0.0, b: 0.0, t: 0.0)
         // Each line shrinks into the point where it meets the one after it, and takes all before it along:
         // they recede for good and never run into each other.
         var pull = CGAffineTransform.identity
+        let dim = c.overDesktop ? 0.78 : 0.48          // a quiet line still has to read over a desktop
         for j in (max(0, current - 4)...min(current + 1, blocks.count - 1)).reversed() {
             let b = blocks[j]
             // How far into the past the line is: 1 for each line since.
             var age = 0.0
             for n in (j + 1)..<max(j + 1, current + 2) where n < blocks.count { age += LyricsEase.smooth(LyricsEase.ramp(t, from: still ? blocks[n].start - 0.2 : blocks[n - 1].left, still ? 0.2 : 0.9)) }
             let held = 1 - LyricsEase.smooth(LyricsEase.ramp(t, from: b.left + 0.05, 0.55))
-            var fade = still ? 1 - min(age, 1) : age < 1 ? 1 - 0.52 * age : 0.48 * pow(max(0, 1 - (age - 1) / 2.6), 1.6)
+            var fade = still ? 1 - min(age, 1) : age < 1 ? 1 - (1 - dim) * age : dim * pow(max(0, 1 - (age - 1) / 2.6), 1.6)
             if j < current + 1, !still, b.left < .infinity {
                 // Small enough for what's left of the screen beside the next line.
                 let small = min(0.54, 0.25 * c.safe.height / b.size.height, 0.32 * c.safe.width / b.size.width)
@@ -533,14 +619,27 @@ final class DriftLyricScene: LyricScene {
                 let hold = held * LyricsEase.smooth(LyricsEase.ramp(t, from: w.start - 0.30, 0.26)), since = t - w.start + 0.03
                 guard hold > 0 || since > 0 else { break }
                 if hold > 0, let box = wall.box(w.ink) {
+                    let hold = LyricsEase.smooth(hold / 0.55)       // let go only once the line is fading
                     over.l = max(over.l, Double(c.safe.minX - box.minX) * hold); over.r = max(over.r, Double(box.maxX - c.safe.maxX) * hold)
                     over.b = max(over.b, Double(c.safe.minY - box.minY) * hold); over.t = max(over.t, Double(box.maxY - c.safe.maxY) * hold)
                 }
                 guard since > 0 else { continue }
                 let down = still ? 1 : Settle.land(since, 0.27)
                 let sung = LyricsEase.smooth(LyricsEase.ramp(t, from: max(w.end, w.start + 0.16), 0.32))
-                let v = down < 1 ? view(cam, b, scale: Double(pull.a), center: b.center.applying(pull), lift: Double(distance) * 0.24 * (1 - down)) : wall
-                shown.append(Shown(word: w, id: b.first + i, block: j, view: v, lift: 1 - down, hold: hold, alpha: fade * LyricsEase.clamp(since / (still ? 0.25 : 0.08)),
+                let D = Double(distance), center = b.center.applying(pull), scale = Double(pull.a)
+                // A long note leans out of the wall while it's held.
+                let long = w.end - w.start, swell = !still && long > 0.5 ? pow(sin(.pi * LyricsEase.ramp(t, from: w.start + 0.1, long + 0.5)), 2) * min(long, 2) * 0.024 * held : 0
+                let lift = 0.24 * (1 - down) + swell, thick = still ? 0 : 0.24 * Double(w.size) * scale * (1 - LyricsEase.clamp(age))
+                let v = view(cam, b, scale: scale, center: center, lift: lift * D + thick)
+                var rings: [(view: View, alpha: Double)] = []
+                if i == b.hero, !still {
+                    for n in 0..<2 {
+                        let s = LyricsEase.ramp(since, from: 0.06 + 0.10 * Double(n), 0.85)
+                        let a = s > 0 && s < 1 ? (1 - s) * (1 - s) * (0.95 - 0.35 * Double(n)) * fade : 0
+                        rings.append((a > 0 ? view(cam, b, scale: scale, center: center, lift: thick + D * 0.34 * LyricsEase.outCubic(s)) : v, a))
+                    }
+                }
+                shown.append(Shown(word: w, id: b.first + i, block: j, view: v, root: thick > 0.5 ? view(cam, b, scale: scale, center: center, lift: lift * D) : v, ring: rings, landed: since > 0.27 || still, hold: hold, alpha: fade * LyricsEase.clamp(since / (still ? 0.25 : 0.08)),
                                    color: c.colors.highlight.mixed(c.colors.text, sung)))
             }
         }
@@ -549,50 +648,119 @@ final class DriftLyricScene: LyricScene {
         func past(_ o: Double, _ size: CGFloat) -> Double { max((Double(size) / 2 + o) * k - Double(size) / 2, 0) }
         let shift = CGPoint(x: past(over.l, c.safe.width) - past(over.r, c.safe.width), y: past(over.b, c.safe.height) - past(over.t, c.safe.height))
         let mid = CGPoint(x: c.safe.midX, y: c.safe.midY)
-        if k < 1 || shift != .zero { for n in shown.indices { shown[n].view = shown[n].view.fitted(k, about: mid, by: shift) } }
+        if k < 1 || shift != .zero { for n in shown.indices {
+            shown[n].view = shown[n].view.fitted(k, about: mid, by: shift)
+            shown[n].root = shown[n].root.fitted(k, about: mid, by: shift)
+            for m in shown[n].ring.indices { shown[n].ring[m].view = shown[n].ring[m].view.fitted(k, about: mid, by: shift) }
+        } }
 
         // A line on its way out is gone by the time it reaches the edge, and goes as one.
         var rooms: [Int: CGFloat] = [:]
-        for s in shown where s.hold < 1 && s.lift <= 0 {
-            let box = s.view.box(s.word.ink) ?? .infinite
+        for s in shown where s.hold < 1 && s.landed {
+            let box = (s.view.box(s.word.ink) ?? .infinite).union(s.root.box(s.word.ink) ?? .infinite)
             let room = min(box.minX - c.safe.minX, c.safe.maxX - box.maxX, box.minY - c.safe.minY, c.safe.maxY - box.maxY)
             rooms[s.block] = min(rooms[s.block] ?? .infinity, room)
         }
 
         var ids: Set<Int> = []
         for s in shown {
-            var v = s.view, alpha = s.alpha
-            if s.lift > 0 {
+            var v = s.view, foot = s.root, alpha = s.alpha
+            if s.hold < 1, s.landed, let room = rooms[s.block] {
+                alpha *= max(LyricsEase.smooth(Double(room / (0.025 * u))), LyricsEase.smooth((s.hold - 0.55) / 0.35))
+            }
+            let firm = s.landed ? LyricsEase.smooth(s.hold / 0.55) : 1
+            guard let b = v.box(s.word.ink)?.union(foot.box(s.word.ink) ?? .null) else { continue }     // behind the camera
+            if firm > 0 {
                 // Off the wall it's nearer, and bigger: keep that on the screen too.
-                guard let b = v.box(s.word.ink) else { continue }
-                let x = max(c.safe.minX - b.minX, 0) - max(b.maxX - c.safe.maxX, 0), y = max(c.safe.minY - b.minY, 0) - max(b.maxY - c.safe.maxY, 0)
-                if x != 0 || y != 0 { v = v.fitted(min(1, Double(c.safe.width / b.width), Double(c.safe.height / b.height)), about: CGPoint(x: b.midX, y: b.midY), by: CGPoint(x: x, y: y)) }
-            } else if s.hold < 1, let room = rooms[s.block] {
-                alpha *= max(LyricsEase.smooth(Double(room / (0.05 * u))), LyricsEase.smooth((s.hold - 0.9) / 0.1))
+                let k = min(1, Double(c.safe.width / b.width), Double(c.safe.height / b.height))
+                func inward(_ lo: CGFloat, _ hi: CGFloat, _ from: CGFloat, _ to: CGFloat) -> Double {
+                    let m = (lo + hi) / 2, h = (hi - lo) / 2 * k
+                    return Double(max(from - (m - h), 0) - max(m + h - to, 0)) * firm
+                }
+                let by = CGPoint(x: inward(b.minX, b.maxX, c.safe.minX, c.safe.maxX), y: inward(b.minY, b.maxY, c.safe.minY, c.safe.maxY))
+                if k < 1 || by != .zero {
+                    let k = 1 - (1 - k) * firm, m = CGPoint(x: b.midX, y: b.midY)
+                    v = v.fitted(k, about: m, by: by); foot = foot.fitted(k, about: m, by: by)
+                }
             }
             guard alpha > 0.01 else { continue }
             ids.insert(s.id)
-            let ink = inks[s.id] ?? {
-                let i = spare.popLast() ?? Ink(scale: c.scale)
-                i.layer.frame = root.bounds
-                i.layer.zPosition = CGFloat(s.id)
-                root.addSublayer(i.layer)
-                inks[s.id] = i
-                return i
-            }()
+            let all = inks[s.id] ?? take(s.id, rings: s.ring.count, shape: s.word.shape)
+            inks[s.id] = all
             let place = v.placed(s.word.at, s.word.size)
-            ink.layer.path = s.word.shape.mapped { place($0) }
-            ink.fill(s.color)
-            ink.opacity(alpha)
+            all.face.layer.path = s.word.shape.mapped { place($0) }
+            all.face.fill(s.color)
+            all.face.opacity(alpha)
+            all.halo?.pose(alpha) { place($0) }
+
+            // The letters' sides: the outline again and again from the wall to just behind the face.
+            let a = place(CGPoint(x: s.word.shape.ink.midX, y: 0.4)), low = foot.placed(s.word.at, s.word.size), z = low(CGPoint(x: s.word.shape.ink.midX, y: 0.4))
+            let deep = max(hypot(a.x - z.x, a.y - z.y), abs(v.placed(s.word.at, s.word.size)(CGPoint(x: s.word.shape.ink.maxX, y: 1)).x - low(CGPoint(x: s.word.shape.ink.maxX, y: 1)).x))
+            if deep * c.scale > 0.8 {
+                let n = min(max(Int(deep * c.scale / 1.6), 2), 12), sides = CGMutablePath()
+                for i in 0..<n {
+                    let layer = low.toward(place, Double(i) / Double(n))
+                    sides.addPath(s.word.shape.mapped { layer($0) })
+                }
+                all.side.layer.path = sides
+                all.side.fill(s.color.mixed(c.colors.highlight, 0.6).mixed(RGBA(0.03, 0.02, 0.05), 0.70))
+                all.side.opacity(alpha)
+            } else { all.side.opacity(0) }
+
+            for (ink, ring) in zip(all.rings, s.ring) {
+                guard ring.alpha > 0.01, let b = ring.view.box(s.word.ink) else { ink.opacity(0); continue }
+                let room = min(b.minX - c.safe.minX, c.safe.maxX - b.maxX, b.minY - c.safe.minY, c.safe.maxY - b.maxY)
+                let out = ring.view.placed(s.word.at, s.word.size)
+                ink.opacity(ring.alpha * LyricsEase.smooth(Double(room / (0.04 * u))))
+                ink.layer.path = s.word.shape.mapped { out($0) }
+            }
         }
         keep(ids)
     }
 
+    private func take(_ id: Int, rings: Int, shape: TypeShape) -> Letters {
+        // Later words over earlier ones, whichever way the song was sought.
+        let under = inks.keys.reduce(0) { $0 + ($1 < id ? 1 : 0) }
+        func ink(_ sheet: CALayer) -> Ink {
+            let i = spare.popLast() ?? Ink(scale: context.scale)
+            i.layer.frame = root.bounds
+            sheet.insertSublayer(i.layer, at: UInt32(under))
+            return i
+        }
+        return Letters(face: ink(faces), side: ink(sides), rings: (0..<rings).map { _ in
+            let r = Ink(scale: context.scale)
+            r.layer.frame = root.bounds
+            r.layer.strokeColor = context.colors.highlight.cg
+            r.layer.lineWidth = max(0.0030 * context.unit, 1 / context.scale)
+            ringing.addSublayer(r.layer)
+            return r
+        }, halo: context.overDesktop ? Halo(shape, on: clouds) : nil)
+    }
+
+    /// The dust around the camera: a block of space that repeats as it's crossed.
+    private func drift(_ cam: Key, _ t: Double) {
+        var wall = Block(words: [], size: .zero, start: 0, end: 0, first: 0)
+        wall.center = .zero
+        let D = Double(distance), low = view(cam, wall, scale: 1, center: .zero, lift: 0), high = view(cam, wall, scale: 1, center: .zero, lift: D)
+        let paths = motes.map { _ in CGMutablePath() }, safe = context.safe, edge = 0.06 * Double(context.unit)
+        func wrapped(_ p: Double, _ c: Double) -> Double { let d = (p - c) / reach; return c + (d - d.rounded()) * reach }
+        for m in dust {
+            let p = CGPoint(x: wrapped(m.at.x, cam.x), y: wrapped(m.at.y, cam.y)), v = low.toward(high, m.at.z / D)
+            let w = v.g * Double(p.x) + v.h * Double(p.y) + v.i
+            guard w > 0.3 else { continue }
+            let q = v(p), room = Double(min(q.x - safe.minX, safe.maxX - q.x, q.y - safe.minY, safe.maxY - q.y))
+            let r = m.size / w * LyricsEase.clamp(room / edge)
+            if r > 0.15, room > r { paths[m.depth].addEllipse(in: CGRect(x: Double(q.x) - r, y: Double(q.y) - r, width: 2 * r, height: 2 * r)) }
+        }
+        for (i, p) in zip(motes, paths) { i.layer.path = p }
+    }
+
     private func keep(_ ids: Set<Int>) {
-        for (id, ink) in inks where !ids.contains(id) {
-            ink.layer.removeFromSuperlayer()
+        for (id, l) in inks where !ids.contains(id) {
+            for i in [l.face, l.side] + l.rings { i.layer.removeFromSuperlayer() }
+            l.halo?.layer.removeFromSuperlayer()
             inks[id] = nil
-            spare.append(ink)
+            spare += [l.face, l.side]
         }
     }
 }
@@ -600,7 +768,8 @@ final class DriftLyricScene: LyricScene {
 // MARK: - Lens
 
 /// A reel of words seen through a lens: the one being sung swells in the middle on a solid bar, the
-/// one before and the one to come squeezed over and under it. The reel rolls on with every word.
+/// one before and the one to come squeezed over and under it, their colours coming apart towards
+/// the rim as they would in real glass. The reel rolls on with every word, its dotted ground too.
 final class LensLyricScene: LyricScene {
     /// What goes through the lens together: a word, or a few sung too fast to read one at a time.
     private final class Row {
@@ -670,9 +839,19 @@ final class LensLyricScene: LyricScene {
     /// and nothing in front of it ever lands outside the rim by more than a hair.
     private struct Barrel {
         var x: Double, y: Double, rx: Double, ry: Double, k: Double
+        /// Nothing is ever drawn beyond these: what rolls off the rim is flattened against them.
+        var mx: Double, my: Double
         @inline(__always) func callAsFunction(_ px: CGFloat, _ py: CGFloat) -> CGPoint {
             let u = Double(px) / rx, v = Double(py) / ry, g = ((1 + k) / (1 + k * (u * u + v * v))).squareRoot()
-            return CGPoint(x: x + rx * u * g, y: y + ry * v * g)
+            return CGPoint(x: x + min(max(rx * u * g, -mx), mx), y: y + min(max(ry * v * g, -my), my))
+        }
+        /// Another colour through the same glass: no different in the middle, off towards the rim.
+        func bent(_ by: Double) -> Barrel {
+            var b = self
+            b.k = k * by
+            let same = ((1 + k) / (1 + b.k)).squareRoot()
+            b.rx *= same; b.ry *= same
+            return b
         }
     }
 
@@ -682,6 +861,11 @@ final class LensLyricScene: LyricScene {
     private let onBar: RGBA
     private let bar = Ink(scale: 1)
     private var under: [Int: [Ink]] = [:], over: [Int: [Ink]] = [:]
+    /// The two colours that come apart, under each word off the bar.
+    private var fringe: [Int: [(Ink, Ink)]] = [:]
+    private let ground = Ink(scale: 1)
+    private let back = CALayer(), fringes = CALayer(), words = CALayer(), middle = CALayer(), onto = CALayer()
+    private let cool: RGBA
     private var spare: [Ink] = []
     /// Before the lens, in half heights: from row to row, the bar's half height, the capitals.
     private let pitch: CGFloat, half: CGFloat, caps: CGFloat
@@ -694,13 +878,20 @@ final class LensLyricScene: LyricScene {
         pitch = 0.60 * ry; half = 0.285 * ry; caps = 0.365 * ry
         let h = c.colors.highlight
         onBar = 0.2126 * h.r + 0.7152 * h.g + 0.0722 * h.b > 0.32 ? RGBA(h.r * 0.08, h.g * 0.08, h.b * 0.08) : .white
+        // The highlight's opposite, as bright.
+        let top = max(h.r, h.g, h.b)
+        cool = RGBA(top - h.r * 0.75, top - h.g * 0.35, min(top - h.b * 0.2, 1)).mixed(.white, 0.12)
         super.init(track: track, context: c)
+        ground.layer.contentsScale = c.scale
+        ground.layer.frame = root.bounds
+        stack(back, fringes, words, middle, onto)
+        ground.fill(c.colors.secondary)
+        back.addSublayer(ground.layer)
         bar.layer.contentsScale = c.scale
         bar.layer.frame = root.bounds
-        bar.layer.zPosition = 1
         bar.fill(h)
         bar.opacity(0)
-        root.addSublayer(bar.layer)
+        middle.addSublayer(bar.layer)
         for line in TypeLine.lines(track, setter) {
             let first = rows.count
             for w in line.words {
@@ -756,6 +947,35 @@ final class LensLyricScene: LyricScene {
         return LyricsEase.smooth(LyricsEase.outCubic(LyricsEase.ramp(t, from: rows[i].start - d * 0.35, d)) * 0.55 + LyricsEase.ramp(t, from: rows[i].start - d * 0.35, d) * 0.45)
     }
 
+    /// Where the reel is, in rows: those rolled so far, less what's left of the ones on their way.
+    private func reel(_ t: Double, _ current: Int) -> Double {
+        if context.reduceMotion { return Double(max(current, 0)) }
+        var at = Double(current)
+        for i in max(0, current - 4)...max(current, 0) where i <= current { at -= 1 - rolled(i, t) }
+        let next = current + 1 < rows.count ? rolled(current + 1, t) : 0
+        at += next
+        // It never quite stops: a held word creeps on.
+        if current >= 0 { at += 0.05 * LyricsEase.ramp(t, from: rows[current].start, max(rows[current].end - rows[current].start, 1.2)) * (1 - next) }
+        return current >= 0 && current + 1 < rows.count ? min(at, Double(current + 1)) : at
+    }
+
+    /// The ground the reel is printed on: a lattice of dots, rolling with it through the lens.
+    private func dots(_ at: Double, _ lens: Barrel) -> CGPath {
+        let p = CGMutablePath(), step = Double(ry) * 0.15, r0 = Double(ry) * 0.0078
+        let shift = (at * Double(pitch)).truncatingRemainder(dividingBy: step)
+        let nx = Int(Double(rx) * 1.25 / step), ny = Int(Double(ry) * 1.35 / step)
+        for j in -ny...ny {
+            for i in -nx...nx {
+                let x = Double(i) * step, y = Double(j) * step + shift, u = x / lens.rx, v = y / lens.ry, d = u * u + v * v
+                guard d < 1.7 else { continue }
+                let q = lens(CGFloat(x), CGFloat(y)), r = r0 * ((1 + lens.k) / (1 + lens.k * d)).squareRoot() * (1 - LyricsEase.smooth((d - 0.5) / 1.2))
+                guard abs(Double(q.x) - lens.x) + r < lens.mx, abs(Double(q.y) - lens.y) + r < lens.my else { continue }
+                if r > 0.12 { p.addEllipse(in: CGRect(x: Double(q.x) - r, y: Double(q.y) - r, width: 2 * r, height: 2 * r)) }
+            }
+        }
+        return p
+    }
+
     override func render(at t: Double) {
         guard let first = rows.first else { return }
         let c = context, still = c.reduceMotion
@@ -765,15 +985,7 @@ final class LensLyricScene: LyricScene {
         prepare(from: current)
         guard t > first.start - 0.4 else { return clear() }
 
-        // The reel: whole rows rolled so far, less those still on their way.
-        var at = Double(current)
-        if still { at = Double(max(current, 0)) } else {
-            for i in max(0, current - 4)...max(current, 0) where i <= current { at -= 1 - rolled(i, t) }
-            if current + 1 < rows.count { at += rolled(current + 1, t) }
-            // It never quite stops: a held word creeps on.
-            if current >= 0 { at += 0.05 * LyricsEase.ramp(t, from: rows[current].start, max(rows[current].end - rows[current].start, 1.2)) * (1 - (current + 1 < rows.count ? rolled(current + 1, t) : 0)) }
-            if current + 1 < rows.count, current >= 0 { at = min(at, Double(current + 1)) }
-        }
+        let at = reel(t, current), speed = still ? 0 : min(abs(at - reel(t - 0.02, current >= 0 && rows[current].start > t - 0.02 ? current - 1 : current)) / 0.02 / 6, 1)
 
         // The bar opens on a word and closes when the singing stops for a while.
         var open = 0.0
@@ -787,16 +999,28 @@ final class LensLyricScene: LyricScene {
         // Each word pushes the glass out a little.
         var swell = 0.0
         if !still, current >= 0 { let s = t - rows[current].start + 0.05; swell = 0.22 * exp(-s * 5) * LyricsEase.smooth(s / 0.1) }
-        let lens = Barrel(x: Double(c.safe.midX), y: Double(c.safe.midY), rx: Double(rx), ry: Double(ry), k: 1.55 + swell)
+        let lens = Barrel(x: Double(c.safe.midX), y: Double(c.safe.midY), rx: Double(rx), ry: Double(ry), k: 1.55 + swell,
+                          mx: Double(c.safe.width) / 2, my: Double(c.safe.height) / 2)
+
+        if c.overDesktop { ground.opacity(0) } else {
+            let on = LyricsEase.smooth(LyricsEase.ramp(t, from: first.start - 0.4, 0.5))
+            ground.layer.path = dots(at, lens)
+            ground.opacity(0.70 * on * (1 - 0.5 * rest))
+        }
 
         let band = half * CGFloat(open)
-        var live: Set<Int> = [], barWidth = 0.0, weight = 0.0
-        for i in max(0, Int(at.rounded(.down)) - 2)...max(0, min(rows.count - 1, Int(at.rounded(.up)) + 2)) {
+        let shown = max(0, Int(at.rounded(.down)) - 2)...max(0, min(rows.count - 1, Int(at.rounded(.up)) + 2))
+        var live: Set<Int> = [], wide = 0.0, weight = 0.0
+        for i in shown {
+            lay(rows[i])
+            let near = max(0, 1 - abs(Double(i) - at))
+            wide += Double(rows[i].width * rows[i].size) * near; weight += near
+        }
+        let reach = min(CGFloat(wide / max(weight, 0.001)) / 2 + half * 0.72, rx * 1.02)        // half the bar
+        for i in shown {
             let off = Double(i) - at, y = -CGFloat(off) * pitch
             let near = max(0, 1 - abs(off))
-            lay(rows[i])
             let r = rows[i]
-            barWidth += Double(r.width * r.size) * near; weight += near
             // In from the rim and out over it; a word far ahead waits out of sight.
             let gap = i > 0 ? r.start - rows[i - 1].start : 0
             var alpha = 1 - LyricsEase.smooth((abs(off) - 1.02) / 0.62)
@@ -806,56 +1030,74 @@ final class LensLyricScene: LyricScene {
             if still, current >= 0, i != current { alpha *= LyricsEase.ramp(t, from: rows[current].start, 0.25) }
             guard alpha > 0.01 else { continue }
             live.insert(i)
-            pose(r, i, y: y, lens: lens, band: band, alpha: alpha, t: t)
+            pose(r, i, y: y, lens: lens, band: band, reach: reach, alpha: alpha, split: (0.10 + 0.55 * speed) * (1 - 0.6 * rest), t: t)
         }
         if band > 0.5 {
-            let w = CGFloat(barWidth / max(weight, 0.001)) / 2 + half * 0.72
-            bar.layer.path = slab(min(w, rx * 1.02), band, lens)
+            bar.layer.path = slab(reach, band, lens)
             bar.opacity(min(open * 4, 1))
         } else { bar.opacity(0) }
         for i in under.keys where !live.contains(i) { drop(i) }
     }
 
-    private func pose(_ r: Row, _ i: Int, y: CGFloat, lens: Barrel, band: CGFloat, alpha: Double, t: Double) {
+    private func pose(_ r: Row, _ i: Int, y: CGFloat, lens: Barrel, band: CGFloat, reach: CGFloat, alpha: Double, split: Double, t: Double) {
         let c = context, k = r.size
         if under[i] == nil {
-            func take(_ z: CGFloat) -> Ink {
+            func take(_ sheet: CALayer) -> Ink {
                 let n = spare.popLast() ?? Ink(scale: c.scale)
                 n.layer.frame = root.bounds
-                n.layer.zPosition = z
-                root.addSublayer(n.layer)
+                sheet.addSublayer(n.layer)
                 return n
             }
-            under[i] = r.parts.map { _ in take(0) }
-            over[i] = r.parts.map { _ in take(2) }
+            under[i] = r.parts.map { _ in take(words) }
+            over[i] = r.parts.map { _ in take(onto) }
+            fringe[i] = c.reduceMotion ? [] : r.parts.map { _ in (take(fringes), take(fringes)) }
         }
         let x0 = -r.width * k / 2, y0 = y - r.middle * k
         for (n, p) in r.parts.enumerated() {
             guard let s = p.fine, let low = under[i]?[n], let high = over[i]?[n] else { continue }
             let top = y0 + s.ink.maxY * k, bottom = y0 + s.ink.minY * k
-            let inside = top <= band && bottom >= -band, outside = bottom >= band || top <= -band
+            let inside = top <= band && bottom >= -band && r.width * k / 2 < reach, outside = bottom >= band || top <= -band
             let sung = LyricsEase.smooth(LyricsEase.ramp(t, from: p.start - 0.04, 0.12))
-            if inside { low.opacity(0) } else {
+            let apart = fringe[i].flatMap { $0.isEmpty ? nil : $0[n] }
+            if inside { low.opacity(0); apart?.0.opacity(0); apart?.1.opacity(0) } else {
                 low.layer.path = s.curves.mapped { lens(x0 + $0.x * k, y0 + $0.y * k) }
-                low.fill(c.colors.secondary.mixed(c.colors.text, sung))
+                low.fill(c.colors.secondary.mixed(c.colors.text, c.overDesktop ? 0.45 + 0.55 * sung : sung))
                 low.opacity(alpha)
+                if c.overDesktop { cast(low, k) }
+                if let apart {
+                    for (ink, color, way) in [(apart.0, c.colors.highlight, 1.0), (apart.1, cool, -1.0)] {
+                        let glass = lens.bent(1 + way * split)
+                        ink.layer.path = s.curves.mapped { glass(x0 + $0.x * k, y0 + $0.y * k) }
+                        ink.fill(color)
+                        ink.opacity(alpha * (0.45 + 0.4 * sung))
+                    }
+                }
             }
             if outside || band < 0.5 { high.opacity(0) } else {
-                high.layer.path = inside ? s.curves.mapped { lens(x0 + $0.x * k, y0 + $0.y * k) } : cut(s, x0, y0, k, band, lens)
+                high.layer.path = inside ? s.curves.mapped { lens(x0 + $0.x * k, y0 + $0.y * k) } : cut(s, x0, y0, k, band, reach, lens)
                 high.fill(onBar)
                 high.opacity(alpha * (r.parts.count > 1 ? 0.42 + 0.58 * sung : 1))
             }
         }
     }
 
+    /// Over a desktop: a dark cloud cast by the word's own outline.
+    private func cast(_ ink: Ink, _ size: CGFloat) {
+        ink.layer.shadowPath = ink.layer.path
+        ink.layer.shadowColor = CGColor(gray: 0, alpha: 1)
+        ink.layer.shadowOpacity = 0.85
+        ink.layer.shadowRadius = size * 0.16
+        ink.layer.shadowOffset = .zero
+    }
+
     /// The part of the word on the bar: whatever is beyond its edges is pressed flat onto them.
-    private func cut(_ s: LensShape, _ x0: CGFloat, _ y0: CGFloat, _ k: CGFloat, _ band: CGFloat, _ lens: Barrel) -> CGPath {
+    private func cut(_ s: LensShape, _ x0: CGFloat, _ y0: CGFloat, _ k: CGFloat, _ band: CGFloat, _ reach: CGFloat, _ lens: Barrel) -> CGPath {
         let out = CGMutablePath()
         for loop in s.loops {
             guard var a = loop.last.map({ CGPoint(x: x0 + $0.x * k, y: y0 + $0.y * k) }) else { continue }
             var begun = false
             func add(_ p: CGPoint) {
-                let q = lens(p.x, min(max(p.y, -band), band))
+                let q = lens(min(max(p.x, -reach), reach), min(max(p.y, -band), band))
                 if begun { out.addLine(to: q) } else { out.move(to: q); begun = true }
             }
             for p in loop {
@@ -886,12 +1128,12 @@ final class LensLyricScene: LyricScene {
     }
 
     private func drop(_ i: Int) {
-        for n in (under[i] ?? []) + (over[i] ?? []) { n.layer.removeFromSuperlayer(); spare.append(n) }
-        under[i] = nil; over[i] = nil
+        for n in (under[i] ?? []) + (over[i] ?? []) + (fringe[i] ?? []).flatMap({ [$0.0, $0.1] }) { n.layer.shadowPath = nil; n.layer.shadowOpacity = 0; n.layer.removeFromSuperlayer(); spare.append(n) }
+        under[i] = nil; over[i] = nil; fringe[i] = nil
     }
 
     private func clear() {
-        bar.opacity(0)
+        bar.opacity(0); ground.opacity(0)
         for i in under.keys { drop(i) }
     }
 }
@@ -919,17 +1161,46 @@ final class StackLyricScene: LyricScene {
     }
 
     private var blocks: [Block] = []
-    private var inks: [Int: [(word: Ink, icon: Ink?)]] = [:]
+    private var inks: [Int: [(word: Ink, icon: Ink?, halos: [Halo])]] = [:]
     private let box: CGSize
+    private let clouds = CALayer(), faces = CALayer()
     /// Row to row, and above a line, in cap heights.
     private static let leading: CGFloat = 1.52, iconGap: CGFloat = 0.26
 
     override init(track: LyricsTrack, context c: LyricSceneContext) {
         box = CGSize(width: c.safe.width * 0.94, height: c.safe.height * min(0.55 * c.typeScale, 0.66))
         super.init(track: track, context: c)
+        stack(clouds, faces)
         blocks = TypeLine.lines(track, TypeSetter(c.font, weight: .bold)).map { Block($0) }
         if c.icons { _ = LyricsIcons.glyph("star.fill") }       // the first symbol loads them all
         if let b = blocks.first { lay(b) }
+    }
+
+    /// The words over exactly `rows` rows, as even as they go: no word left over on its own.
+    private static func even(_ widths: [CGFloat], space: CGFloat, rows: Int) -> (place: [(line: Int, x: CGFloat)], lines: [CGFloat])? {
+        let n = widths.count
+        guard rows > 1, n >= rows else { return nil }
+        var sums: [CGFloat] = [0]
+        for w in widths { sums.append(sums[sums.count - 1] + w + space) }
+        // cost[r][i]: the first i words on r rows, the sum of the rows' squares.
+        var cost = [[CGFloat]](repeating: [CGFloat](repeating: .infinity, count: n + 1), count: rows + 1), from = [[Int]](repeating: [Int](repeating: 0, count: n + 1), count: rows + 1)
+        cost[0][0] = 0
+        for r in 1...rows {
+            for i in r...n {
+                for k in (r - 1)..<i where cost[r - 1][k] < .infinity {
+                    let w = sums[i] - sums[k] - space, c = cost[r - 1][k] + w * w
+                    if c < cost[r][i] { cost[r][i] = c; from[r][i] = k }
+                }
+            }
+        }
+        var ends = [n]
+        for r in stride(from: rows, to: 0, by: -1) { ends.insert(from[r][ends[0]], at: 0) }
+        var place: [(line: Int, x: CGFloat)] = [], lines: [CGFloat] = []
+        for r in 0..<rows {
+            for i in ends[r]..<ends[r + 1] { place.append((r, sums[i] - sums[ends[r]])) }
+            lines.append(sums[ends[r + 1]] - sums[ends[r]] - space)
+        }
+        return (place, lines)
     }
 
     private func lay(_ b: Block) {
@@ -944,6 +1215,7 @@ final class StackLyricScene: LyricScene {
             size *= 0.94
             set = LyricsText.wrap(widths, space: b.line.space, width: box.width / size)
         }
+        set = Self.even(widths, space: b.line.space, rows: set.lines.count) ?? set
         size = min(size, box.width / max(set.lines.max() ?? 1, 0.1))
         for (i, w) in b.line.words.enumerated() {
             let p = set.place[i], total = set.lines[p.line]
@@ -956,7 +1228,7 @@ final class StackLyricScene: LyricScene {
     override func render(at t: Double) {
         let c = context, u = c.unit, still = c.reduceMotion
         var lo = 0, hi = blocks.count
-        while lo < hi { let m = (lo + hi) / 2; if blocks[m].line.start <= t + 0.12 { lo = m + 1 } else { hi = m } }
+        while lo < hi { let m = (lo + hi) / 2; if blocks[m].line.start <= t + 0.20 { lo = m + 1 } else { hi = m } }
         // One icon a frame is drawn ahead, so that no line has to draw all of its own.
         if c.icons, let b = blocks[min(lo, blocks.count)..<min(lo + 2, blocks.count)].first(where: { $0.size == 0 }) {
             let names = b.line.words.compactMap { LyricsIcons.symbol(for: $0.text) }
@@ -966,8 +1238,8 @@ final class StackLyricScene: LyricScene {
         let current = lo - 1
         /// How far line `j` has taken the stage.
         func taken(_ j: Int) -> Double {
-            let s = t - blocks[j].line.start + 0.12
-            return still ? LyricsEase.smooth(s / 0.2) : Settle.step(s, 11)
+            let s = t - blocks[j].line.start + 0.20
+            return still ? LyricsEase.smooth(s / 0.2) : Settle.step(s, 12)
         }
 
         // From the newest line up: each line's size, and where its middle is above the newest's foot.
@@ -984,7 +1256,7 @@ final class StackLyricScene: LyricScene {
             let steps = [own, min(0.046 * u * c.typeScale, b.size * 0.62), min(0.033 * u * c.typeScale, b.size * 0.5), min(0.024 * u * c.typeScale, b.size * 0.4)]
             let n = min(Int(age), 2), f = CGFloat(min(age - Double(n), 1))
             let size = still && age < 1 ? own : steps[n] * pow(steps[n + 1] / steps[n], f)
-            let tones = [1 - 0.5 * wait, 0.56, 0.30, 0.13, 0, 0], m = min(Int(age), 4)
+            let tones = [1 - (c.overDesktop ? 0.2 : 0.5) * wait, c.overDesktop ? 0.82 : 0.56, c.overDesktop ? 0.6 : 0.30, 0.13, 0, 0], m = min(Int(age), 4)
             let alpha = (tones[m] + (tones[m + 1] - tones[m]) * (age - Double(m))) * quiet
             let rows = b.rows.reduce(0.0) { $0 + (still ? 1 : $1.start == b.line.start ? 1 : Settle.step(t - $1.start + 0.14, 12)) }
             let high = (CGFloat(rows) * Self.leading - (Self.leading - 1)) * size
@@ -1016,10 +1288,14 @@ final class StackLyricScene: LyricScene {
                 let i = Ink(scale: c.scale)
                 var m = CGAffineTransform(scaleX: b.size, y: b.size)
                 i.layer.path = p.copy(using: &m)
-                root.addSublayer(i.layer)
+                faces.addSublayer(i.layer)
                 return i
             }
-            inks[j] = b.words.map { w in (make(w.shape.path), w.icon.map { make($0.path) }) }
+            inks[j] = b.words.map { w in
+                // Over a desktop, each word's cloud (and its icon's) lies under all the words.
+                let dark = !c.overDesktop ? [] : [w.shape] + (w.icon.map { [TypeShape(path: $0.path, advance: 0, boxes: [CGRect(origin: .zero, size: $0.size)])] } ?? [])
+                return (make(w.shape.path), w.icon.map { make($0.path) }, dark.compactMap { Halo($0, on: clouds) })
+            }
         }
         guard let made = inks[j] else { return }
         let k = size / b.size
@@ -1043,7 +1319,8 @@ final class StackLyricScene: LyricScene {
                 let come = LyricsEase.ramp(since, from: 0, still ? 0.25 : 0.10)
                 let ink = made[i].word
                 ink.opacity(alpha * come)
-                made[i].icon?.opacity(alpha * LyricsEase.ramp(since, from: still ? 0 : 0.04, still ? 0.25 : 0.10))
+                made[i].icon?.opacity(alpha * LyricsEase.ramp(since, from: 0, still ? 0.25 : 0.10))
+                if come <= 0 { made[i].halos.forEach { $0.layer.opacity = 0 } }
                 guard come > 0 else { continue }
                 let sung = LyricsEase.smooth(LyricsEase.ramp(t, from: max(w.end, w.start + 0.16), 0.28))
                 let tint = c.colors.highlight.mixed(c.colors.text, sung)
@@ -1058,18 +1335,22 @@ final class StackLyricScene: LyricScene {
                 var x = x0 + w.x * size
                 if let g = w.icon, let l = made[i].icon {
                     l.fill(tint)
-                    put(l, x + 0, CGPoint(x: g.size.width / 2, y: g.size.height / 2), still ? 1 : CGFloat(max(0, LyricsEase.spring(since - 0.04, response: 0.36, damping: 0.55))))
+                    put(l, x + 0, CGPoint(x: g.size.width / 2, y: g.size.height / 2), still ? 1 : CGFloat(max(0, LyricsEase.spring(since + 0.03, response: 0.30, damping: 0.55))))
                     l.layer.position.y += (1 - g.size.height) / 2 * size
                     x += (g.size.width + Self.iconGap) * size
                 }
                 put(ink, x, CGPoint(x: w.shape.ink.midX, y: 0.4), grow)
+                for (h, l) in zip(made[i].halos, [ink.layer, made[i].icon?.layer].compactMap { $0 }) {
+                    let o = l.position, s = l.affineTransform().a * b.size
+                    h.pose(alpha * come) { CGPoint(x: o.x + $0.x * s, y: o.y + $0.y * s) }
+                }
             }
         }
     }
 
     private func keep(_ ids: Set<Int>) {
         for (j, all) in inks where !ids.contains(j) {
-            for i in all { i.word.layer.removeFromSuperlayer(); i.icon?.layer.removeFromSuperlayer() }
+            for i in all { i.word.layer.removeFromSuperlayer(); i.icon?.layer.removeFromSuperlayer(); i.halos.forEach { $0.layer.removeFromSuperlayer() } }
             inks[j] = nil
         }
     }
