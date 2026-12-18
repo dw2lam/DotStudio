@@ -1,5 +1,5 @@
 //  LyricsSettings.swift — Settings › Music's rows for Full Screen's Lyrics layout, right under
-//  the layout tiles: the style gallery (a preview playing the demo verse, and a tile per style),
+//  the layout tiles: the style gallery (a tile per style, and a preview playing the demo verse),
 //  what's behind the words, then only the options the style picked uses (word icons, font,
 //  colours), the size, and — while a song plays — what's known about its lyrics and its timing.
 
@@ -99,7 +99,7 @@ struct LyricsSettingsRows: View {
 
 // MARK: - Style gallery
 
-/// The style picked, playing the demo verse with the owner's settings, over a tile per style.
+/// A tile per style, and under them the one picked, playing the demo verse with the owner's settings.
 private struct LyricsStyleGallery: View {
     @Binding var selection: LyricsStyle
     let spec: LyricsSpec
@@ -120,7 +120,6 @@ private struct LyricsStyleGallery: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            preview
             ForEach(LyricsStyle.Family.allCases, id: \.self) { family in
                 VStack(alignment: .leading, spacing: Space.xs) {
                     Text(family.rawValue)
@@ -132,6 +131,9 @@ private struct LyricsStyleGallery: View {
                     }
                 }
             }
+            // Last, so it's beside the options under it that change it.
+            preview
+                .padding(.top, Space.xxs)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, Space.xxs)

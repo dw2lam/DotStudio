@@ -1,5 +1,5 @@
 """dotstudio-mcp end-to-end self-test (see run.sh). Exit 0 = PASS."""
-import base64, glob, json, os, shutil, signal, struct, subprocess, sys, tempfile, threading, time, zlib
+import base64, glob, json, os, re, shutil, signal, struct, subprocess, sys, tempfile, threading, time, zlib
 
 BIN, ROOT, OUT = sys.argv[1], sys.argv[2], sys.argv[3]
 FAILS = []
@@ -439,7 +439,7 @@ check(isinstance(st["system.screensaverInstalled"]["value"], bool) and isinstanc
 check(st["system.textSize"]["value"] == "follows macOS" and "Text Size" in st["system.textSize"]["howToChange"], "text size: follows macOS, says where")
 check({a["id"] for a in sc["actions"]} >= {"install_screensaver", "show_setup_guide", "guide_me", "open_screensaver_settings"}, "actions listed")
 res = tc.call("get_settings", {"group": "music"})
-check([g["id"] for g in res["structuredContent"]["groups"]] == ["music"] and len(settings_of(res)) == 8, "get_settings group filter")
+check([g["id"] for g in res["structuredContent"]["groups"]] == ["music"] and len(settings_of(res)) == 17, "get_settings group filter")
 res = tc.call("get_settings", {"keys": ["wallpaper.quality", "music.size"]})
 check(sorted(settings_of(res)) == ["music.size", "wallpaper.quality"], "get_settings keys filter")
 err(tc.call("get_settings", {"keys": ["music.nope"]}), "get_settings unknown key", "unknown setting")
@@ -470,6 +470,40 @@ check(m["display"] == "fullScreen" and m.get("takeOver") is True and m["fullLayo
       and m["source"] == "spotify", "  → library.json music (legacy takeOver kept in step)")
 check(res["structuredContent"]["changed"]["music.show"] == "fullScreen" and res["structuredContent"]["liveInApp"] is False
       and "Music ▸ Show music" in text(res), "  → says what changed, offline")
+
+# the Lyrics layout: an older library (no `lyrics`), every option, bad values, values from a newer build
+LY = ["style", "behind", "font", "size", "icons", "matchCover", "textColor", "highlightColor", "secondaryColor"]
+ly = lambda: {k: settings_of(tc.call("get_settings", {"group": "music"}))["music.lyrics." + k] for k in LY}
+v = ly()
+check("lyrics" not in library(T)["music"] and [v[k]["value"] for k in LY[:6]] == ["drift", "black", "system", 1, True, True],
+      "lyrics: a library without them loads, and reads the defaults")
+check(all(re.fullmatch("#[0-9a-f]{6}", v[k]["value"]) and v[k]["allowed"] == '"#rrggbb"' for k in LY[6:]), "  → colours read as #rrggbb")
+check(len(v["style"]["allowed"]) == 11 and v["behind"]["allowed"] == ["black", "albumArt", "screensaver"] and len(v["font"]["allowed"]) == 7
+      and v["size"]["allowed"] == "0.6…1.6", "  → 11 styles, 3 backdrops, 7 fonts, size 0.6…1.6")
+check("LRCLIB" in settings_of(tc.call("get_settings", {"keys": ["music.layout"]}))["music.layout"]["meaning"], "  → the layout says where lyrics come from")
+want = {"style": "terminal", "behind": "screensaver", "font": "newYork", "size": 1.25, "icons": False, "matchCover": False,
+        "textColor": "#FFFFFF", "highlightColor": "#33ccff", "secondaryColor": "#808080"}
+res = upd({"music.layout": "lyrics", **{"music.lyrics." + k: x for k, x in want.items()}})
+ok(res, "lyrics: layout and every option")
+m = library(T)["music"]; l = m["lyrics"]
+check(m["fullLayout"] == "lyrics" and (l["style"], l["backdrop"], l["font"], l["size"], l["icons"], l["matchCover"])
+      == ("terminal", "screensaver", "newYork", 1.25, False, False) and l["highlight"] == {"r": 0.2, "g": 0.8, "b": 1, "a": 1}
+      and m["fullBackdrop"] == "screensaver", "  → library.json music.lyrics")
+check({k: x["value"] for k, x in ly().items()} == {**want, "textColor": "#ffffff"}, "  → reads back")
+for patch, why in [({"style": "karaoke"}, "isn't one of"), ({"behind": "white"}, "isn't one of"), ({"size": 2}, "above the maximum 1.6"),
+                   ({"highlightColor": "red"}, "doesn't match"), ({"textColor": "#fff"}, "doesn't match"), ({"secondaryColor": {"r": 1, "g": 1, "b": 1}}, "expected string")]:
+    err(upd({"music.lyrics." + k: x for k, x in patch.items()}), f"lyrics: {patch} refused", why)
+err(upd({"music.lyrics.stile": "web"}), "lyrics: typo → suggestion", "music.lyrics.style")
+check(library(T)["music"]["lyrics"] == l, "  → nothing changed")
+newer = library(T)
+newer["music"]["fullLayout"] = "hologram"
+newer["music"]["lyrics"].update(style="hologram", backdrop="aurora", font="comic", glow=0.5)
+with open(os.path.join(T, "library.json"), "w") as f: json.dump(newer, f)
+v = ly()
+check((v["style"]["value"], v["behind"]["value"], v["font"]["value"], v["size"]["value"]) == ("drift", "black", "system", 1.25)
+      and settings_of(tc.call("get_settings", {"keys": ["music.layout"]}))["music.layout"]["value"] == "album"
+      and len(library(T)["presets"]) == len(newer["presets"]), "lyrics: unknown values from a newer build load as the defaults, the rest kept")
+ok(upd({"music.layout": "stage"}), "lyrics: layout back to stage")
 ok(upd({"weather.live": False}), "weather: live off")
 check(prefs(T).get("weatherEnabled") is False and prefs(T).get("menuBarMode") is False, "  → app-prefs.json, other prefs kept")
 # weather.location: the user's own place (no IP lookup), and back to automatic
