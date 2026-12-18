@@ -1,0 +1,576 @@
+//  LyricsSelfTest.swift — the lyrics half of the music self-test: parsers, which record is
+//  chosen, requests / cache / 429, and what reaches music.json. All words are invented, and a
+//  stand-in answers for lrclib.net: nothing is sent.
+
+import AppKit
+
+/// Answers instead of the service, and remembers what it was asked.
+final class FakeLyricsService: @unchecked Sendable {
+    struct Reply { var status = 200; var headers: [String: String] = [:]; var body: Any = [:] as [String: Any]; var delay = 0.0; var offline = false }
+    private let lock = NSLock()
+    private var log: [URL] = []
+    private var answer: (String, [String: String]) -> Reply
+
+    init(_ answer: @escaping (String, [String: String]) -> Reply) { self.answer = answer }
+
+    func set(_ a: @escaping (String, [String: String]) -> Reply) { lock.lock(); answer = a; lock.unlock() }
+    var asked: [URL] { lock.lock(); defer { lock.unlock() }; return log }
+    var endpoints: [String] { asked.map(\.lastPathComponent) }
+    static func query(_ u: URL) -> [String: String] {
+        Dictionary((URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { a, _ in a })
+    }
+    private func take(_ u: URL) -> Reply {
+        lock.lock(); defer { lock.unlock() }
+        log.append(u)
+        return answer(u.lastPathComponent, Self.query(u))
+    }
+
+    var transport: MusicLyricsResolver.Transport {
+        { [self] req in
+            let r = take(req.url!)
+            if r.delay > 0 { try await Task.sleep(nanoseconds: UInt64(r.delay * 1e9)) }
+            if r.offline { throw URLError(.notConnectedToInternet) }
+            let data = try JSONSerialization.data(withJSONObject: r.body, options: .fragmentsAllowed)
+            return (data, HTTPURLResponse(url: req.url!, statusCode: r.status, httpVersion: nil, headerFields: r.headers)!)
+        }
+    }
+}
+
+extension MusicSelfTest {
+    // MARK: Fixtures
+
+    /// `lines` invented lines, 5 s apart from `first`, every word 0.5 s; `words` false = line times only.
+    nonisolated static func record(_ id: Int, _ title: String, by artist: String = "The Fixtures", album: String = "Test Album", duration: Double = 200,
+                                   first: Double = 10, words: Bool = true, lines: Int = 6, instrumental: Bool = false, timed: Bool = true) -> [String: Any] {
+        let stem = title.lowercased().filter(\.isLetter)
+        var yaml = "version: '1.0'\nmetadata:\n  title: \(title)\n  duration_ms: \(Int(duration * 1000))\nlines:\n"
+        var lrc = ""
+        for i in 0..<lines {
+            let t = first + Double(i) * 5, ws = [stem, "paper", "kites", "number\(i)"]
+            yaml += "- text: '\(ws.joined(separator: " "))'\n  start_ms: \(Int((t * 1000).rounded()))\n"
+            lrc += String(format: "[%02d:%05.2f]", Int(t) / 60, t.truncatingRemainder(dividingBy: 60)) + ws.joined(separator: " ") + "\n"
+            if words {
+                yaml += "  words:\n"
+                for (j, w) in ws.enumerated() { yaml += "  - text: '\(w)\(j < ws.count - 1 ? " " : "")'\n    start_ms: \(Int(((t + Double(j) * 0.5) * 1000).rounded()))\n" }
+            }
+        }
+        var r: [String: Any] = ["id": id, "trackName": title, "name": title, "artistName": artist, "albumName": album, "duration": duration,
+                                "instrumental": instrumental, "plainLyrics": "paper kites", "hasWordSync": words && timed && !instrumental]
+        r["lyricsfile"] = timed && !instrumental ? yaml : NSNull()
+        r["syncedLyrics"] = timed && !instrumental ? lrc : NSNull()
+        return r
+    }
+
+    nonisolated static func notFound() -> FakeLyricsService.Reply { .init(status: 404, body: ["statusCode": 404, "name": "TrackNotFound"] as [String: Any]) }
+
+    private static func request(_ title: String = "Paper Song", album: String? = "Test Album", duration: Double = 200.04) -> MusicLyricsRequest {
+        MusicLyricsRequest(title: title, artist: "The Fixtures", album: album, duration: duration)
+    }
+
+    private static func found(_ o: MusicLyricsOutcome?) -> LyricsTrack? { if case .found(let r)? = o { return r.track }; return nil }
+
+    static func runLyrics(store: SharedStore) {
+        let outer = prefix                            // each monitor here listens on its own
+        defer { prefix = outer }
+        lyricsParsers()
+        lyricsOverlap()
+        lyricsChoice()
+        lyricsResolver()
+        lyricsPublishing(store: store)
+        lyricsOffline(store: store)
+        lyricsPosition(store: store)
+    }
+
+    // MARK: Parsers
+
+    private static func lyricsParsers() {
+        say("\n[L1] Lyricsfile (YAML subset)")
+        let yaml = #"""
+        # a comment
+        version: "1.0"
+        metadata:
+            title: 'It''s: a “test”'
+            extra: {a: 1}
+        unknown_list:
+          - 1
+          - two
+        lines:
+        -   text: "Say \"kites\" \u2014 caf\u00e9 \ud83c\udf88 now "
+            start_ms: 1000
+            voice: 2
+            words:
+              - text: "Say "
+                start_ms: 1000
+                end_ms: 1200
+              - start_ms: 1300
+                text: "\"kites\" \u2014 "
+              - text: 'café 🎈 '
+                start_ms: 1800
+              - text: now
+                start_ms: 2400.0
+                end_ms: 2900
+
+        - text: It's plain, isn't it
+          start_ms: 5000
+          end_ms: 7000
+        - start_ms: 8000
+          text: half timed words here
+          words:
+          - text: half
+            start_ms: 8000
+          - text: "here"
+            start_ms: 8600
+        - text: "a long line that was
+            folded by its writer"
+          start_ms: 12000
+          words: []
+        - text: no time at all
+        - text: ''
+          start_ms: 15000
+        plain: |
+          [lines]: not
+          lines:
+          - text: a trap
+            start_ms: 1
+        """#
+        for (name, text) in [("LF", yaml), ("CRLF", yaml.replacingOccurrences(of: "\n", with: "\r\n"))] {
+            let raw = MusicLyricsParser.lyricsfile(text)
+            check(raw.map(\.start) == [1, 5, 8, 12, 15], "\(name): 5 lines with a time, in order; the plain block isn't read as lines (\(raw.map(\.start)))")
+            guard raw.count == 5 else { continue }
+            check(raw[0].text == "Say \"kites\" — café 🎈 now", "\(name): escapes, accents and a surrogate pair")
+            check(raw[0].tokens.map(\.start) == [1, 1.3, 1.8, 2.4] && raw[0].tokens[0].end == 1.2 && raw[0].tokens[1].end == nil, "\(name): word times, with and without ends, keys in any order")
+            check(raw[1].text == "It's plain, isn't it" && raw[3].text == "a long line that was folded by its writer", "\(name): plain and folded text")
+            let t = MusicLyricsParser.track(raw, duration: 20)
+            check(t?.lines.count == 4 && t?.lines[0].words.map(\.text) == ["Say", "\"kites\"", "—", "café", "🎈", "now"], "\(name): the first line's words, spelt as the line has them")
+            check(t?.lines[0].words.first { $0.text == "café" }?.start == 1.8 && t?.lines[0].words.last?.end == 2.9, "\(name): …at their tokens' times")
+            check(t?.lines[2].words.map(\.text) == ["half", "timed", "words", "here"] && t?.lines[2].words.last?.start != 8.6, "\(name): words that don't cover the line → that line is estimated")
+            check(t?.timing == .line, "\(name): mostly estimated ⇒ .line")
+        }
+        for junk in ["", "lines:", "lines: 3", "- - - -", "lines:\n- \n- text", "\"unclosed", "lines:\n- text: \"open\n  start_ms: 4", String(repeating: "- ", count: 4000), "a:\n b:\n  c:\n", "\u{FEFF}lines:\n- {text: x}", "lines:\n- text: |\n- text: 'a\\"] {
+            check(MusicLyricsParser.track(lyricsfile: junk, lrc: junk, duration: 100) == nil, "junk is survived (\(junk.count) characters)")
+        }
+
+        say("\n[L2] LRC")
+        let lrc = "\u{FEFF}[ar:Someone]\r\n[offset: +500]\r\n[00:10.50][01:10.500] paper   kites \r\n[00:12.5]\r\n[00:20:25]round and round\r\nno stamp\r\n[00:30.00]<00:30.00>one <00:30.40>two <00:31.00>three<00:31.60>\r\n[00:40.00][Chorus] a < b\r\n[00:41.00]♪\r\n[99:99.00]bad\r\n"
+        let r = MusicLyricsParser.lrc(lrc)
+        check(r.map(\.start) == [10, 70, 12, 19.75, 29.5, 39.5, 40.5], "stamps: several on a line, 1–3 digits, ':' fractions, [offset:] (+ = sooner), bad ones skipped (\(r.map(\.start)))")
+        let lt = MusicLyricsParser.track(r, duration: 100)
+        check(lt?.lines.map(\.text) == ["paper kites", "round and round", "one two three", "[Chorus] a < b", "paper kites"], "lines in time order; empty ones and ♪ only end the line before")
+        check((lt?.lines[0].end ?? 99) <= 12, "a blank stamp ends the line (\(lt?.lines[0].end ?? -1))")
+        let three = (lt?.lines.count ?? 0) > 2 ? lt!.lines[2].words : []
+        check(three.map(\.start) == [29.5, 29.9, 30.5] && three.last?.end == 31.1, "<word> tags: starts, and the closing tag as the last word's end")
+        check(MusicLyricsParser.track(lyricsfile: nil, lrc: "[00:01.00]<00:01.00>one <00:02.00>two", duration: 9)?.timing == .word, "an enhanced LRC is word-timed")
+        check(MusicLyricsParser.track(lyricsfile: nil, lrc: "just words\nno times", duration: 9) == nil, "text without times is no track")
+
+        say("\n[L3] Words from tokens")
+        func line(_ text: String, _ tokens: [(String, Double)], end: Double? = nil) -> LyricsTrack.Line? {
+            MusicLyricsParser.line(.init(start: tokens[0].1, end: end, text: text, tokens: tokens.map { .init(text: $0.0, start: $0.1) }), next: 60)
+        }
+        let syl = line("paper balloons", [("pa", 1), ("per ", 1.2), ("bal", 2), ("loons", 2.5)], end: 3)
+        check(syl?.words.map(\.text) == ["paper", "balloons"] && syl?.words.map(\.start) == [1, 2] && syl?.words.last?.end == 3, "syllables join into words")
+        let phrase = line("paper kites fly", [("paper kites ", 1), ("fly", 2)], end: 3)
+        check(phrase?.words.map(\.text) == ["paper", "kites", "fly"] && near(phrase?.words[1].start, 1.5, 0.01), "a phrase is shared out over its words")
+        let han = line("纸风筝 飞", [("纸", 1), ("风", 1.3), ("筝", 1.6), ("飞", 2)], end: 3)
+        check(han?.words.map(\.text) == ["纸", "风", "筝", "飞"] && han?.words.map(\.start) == [1, 1.3, 1.6, 2], "scripts without spaces are cut where their times are")
+        check(line("paper kites", [("paper", 1), ("boats", 2)]) == nil && line("paper kites", [("paper", 2), ("kites", 1)]) == nil, "other words, or times running backwards ⇒ not trusted")
+        let tail = line("paper kites", [("paper", 1), ("kites", 2)])
+        check((tail?.words.last?.end ?? 99) < 3.2, "a last word without an end isn't stretched to the next line")
+        let t = MusicLyricsParser.track(lyricsfile: record(1, "Order")["lyricsfile"] as? String, lrc: nil, duration: 200)
+        let flat = t?.flatWords.map(\.word) ?? []
+        check(t?.timing == .word && flat.count == 24 && zip(flat, flat.dropFirst()).allSatisfy { $0.start <= $1.start && $0.end <= $1.start + 1e-9 } && flat.allSatisfy { $0.end > $0.start }, "words in order, none overlapping")
+    }
+
+    private static func lyricsOverlap() {
+        let t = MusicLyricsParser.track([.init(start: 1, text: "paper kites fly", tokens: [.init(text: "paper", start: 1), .init(text: "kites", start: 2), .init(text: "fly", start: 3.5)]),
+                                         .init(start: 3, text: "over", tokens: [.init(text: "over", start: 3)])], duration: 9)
+        let w = t?.flatWords.map(\.word) ?? []
+        check(w.map(\.start) == [1, 2, 3, 3] && w.map(\.end).prefix(3) == [2, 3, 3] && t?.lines[0].end == 3, "a line sung over the next one ends, words and all, where that one starts (\(w.map(\.start)))")
+    }
+
+    // MARK: Choice
+
+    private static func lyricsChoice() {
+        say("\n[L4] Which record")
+        func recs(_ r: [[String: Any]], exact: Int? = nil) -> [LyricsRecord] { r.compactMap { j in LyricsRecord(j, exact: (j["id"] as? Int) == exact) } }
+        func best(_ r: [LyricsRecord]) -> LyricsTrack? { MusicLyricsResolver.best(r, album: "Test Album", duration: 200) }
+        // As seen live: same length, one album's own line-timed record, word-timed ones that mostly
+        // agree with it, and two that are 6 s off.
+        let pack = best(recs([record(1, "S", first: 10, words: false), record(2, "S", album: "Rock Now", first: 16.3), record(3, "S", album: "Hits", first: 10.2),
+                              record(4, "S", album: "Other", first: 16.3), record(5, "S", album: "More", first: 9.9), record(6, "S", album: "Most", first: 10.3)], exact: 1))
+        check(pack?.timing == .word && (9.8...10.35).contains(pack?.lines.first?.start ?? 0), "word times win, from the records that agree on the timing (first line \(pack?.lines.first?.start ?? -1))")
+        let outliers = best(recs([record(1, "S", first: 10, words: false), record(2, "S", first: 16.3), record(4, "S", first: 16.3)], exact: 1))
+        check(outliers?.timing == .line && outliers?.lines.first?.start == 10, "words at the wrong time lose to the release's own lines")
+        check(best(recs([record(7, "S", first: 12)]))?.lines.first?.start == 12, "a single record is used as it is")
+
+        func ok(_ title: String, _ album: String, _ d: Double, _ artist: String = "The Fixtures", for req: MusicLyricsRequest) -> Bool {
+            MusicLyricsResolver.matches(LyricsRecord(record(1, title, by: artist, album: album, duration: d))!, req)
+        }
+        let plain = request("Paper Song")
+        check(ok("Paper Song", "Hits", 202, for: plain) && !ok("Paper Song", "Hits", 203, for: plain) && !ok("Paper Song", "Hits", 197, for: plain), "length within 2 s")
+        // Titles as Spotify writes them, against a record with the plain one, and searched without the rest.
+        for t in ["Paper Song - 2011 Remaster", "Paper Song - Remastered 2011", "Paper Song (feat. Guest)", "Paper Song (with Guest)", "Paper Song - From \"The Film\"",
+                  "Paper Song - From The Film / Soundtrack Version", "Paper Song (From \"The Film\")", "Paper Song - Radio Edit", "Paper Song - Single Version", "Paper Song - Mono / Remastered",
+                  "Paper Song (feat. Guest) - 2011 Remaster", "Paper Song - Bonus Track", "Paper Song (Deluxe)"] {
+            check(ok("Paper Song", "Hits", 200, for: request(t)) && MusicLyricsResolver.searchTitle(t) == "Paper Song", "“\(t)” is Paper Song (searched as “\(MusicLyricsResolver.searchTitle(t))”)")
+        }
+        check(ok("PAPER SONG (2011 Remaster)", "Hits", 200, for: plain) && ok("Paper Song ft. Guest", "Hits", 200, for: plain), "…and the other way round")
+        for t in ["Paper Song (Live)", "Paper Song - Live at the Hall", "Paper Song - Guest Remix", "Paper Song - Acoustic", "Paper Song - Spanish Version", "Paper Song - Sped Up", "Paper Song (Instrumental)", "Paper Song - Demo"] {
+            check(!ok(t, "Hits", 200, for: plain) && !ok("Paper Song", "Hits", 200, for: request(t)) && ok(t, "Hits", 200, for: request(t)), "“\(t)” is another version, either way round")
+        }
+        check(!ok("Paper Song", "Live at the Hall", 200, for: plain) && !ok("Paper Song", "Karaoke Night", 200, for: plain), "live and karaoke albums aren't the song either")
+        check(ok("Paper Song (Live)", "Any", 200, for: request("Paper Song - Live at the Hall")) && ok("Live Forever", "Hits", 200, for: request("Live Forever"))
+              && ok("Paper - Song", "Hits", 200, for: request("Paper - Song")) && !ok("Paper", "Hits", 200, for: request("Paper - Song")), "…unless that's what plays; a word or a dash in a name is only that")
+        check(!ok("Paper Songs", "Hits", 200, for: plain) && !ok("Paper Song", "Hits", 200, "Somebody Else", for: plain), "another title or artist never")
+        var several = plain; several.artist = "The Fixtures, Guest, Third"
+        check(["The Fixtures", "Guest & The Fixtures", "The Fixtures feat. Guest", "Fixtures", "Third; Guest"].allSatisfy { ok("Paper Song", "Hits", 200, $0, for: several) }
+              && !ok("Paper Song", "Hits", 200, "Nobody", for: several), "several artists in one field, in any order or only some")
+        check(MusicLyricsResolver.artists("A, B & C feat. D") == ["A", "B", "C", "D"] && MusicLyricsResolver.artists("Lil Nas X") == ["Lil Nas X"], "a field of artists, taken apart")
+    }
+
+    // MARK: Requests, cache, 429
+
+    private static func lyricsResolver() {
+        say("\n[L5] Requests, cache, 429")
+        var n = 0
+        func make(_ f: FakeLyricsService, debounce: Double = 0, dir: URL? = nil) -> (MusicLyricsResolver, URL) {
+            n += 1
+            let d = dir ?? out.appendingPathComponent("lyrics-cache-\(n)", isDirectory: true)
+            var c = MusicLyricsResolver.Config()
+            c.debounce = debounce; c.transport = f.transport; c.requestsPerMinute = 100
+            return (MusicLyricsResolver(cacheDir: d, config: c), d)
+        }
+        func ask(_ r: MusicLyricsResolver, _ q: MusicLyricsRequest) -> MusicLyricsOutcome? { awaitValue { await r.resolve(q) } }
+        func until(_ dir: URL) -> Double? {
+            let d = try? Data(contentsOf: dir.appendingPathComponent(MusicLyricsResolver.key(request()) + ".json"))
+            return (d.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any])?["until"] as? Double
+        }
+
+        let full = FakeLyricsService { _, _ in .init(body: record(1, "Paper Song")) }
+        let (a, dirA) = make(full)
+        check(found(ask(a, request()))?.timing == .word && full.endpoints == ["get"], "get has word times ⇒ one request, no search")
+        check(FakeLyricsService.query(full.asked[0]) == ["track_name": "Paper Song", "artist_name": "The Fixtures", "album_name": "Test Album", "duration": "200"]
+              && full.asked[0].host == "lrclib.net" && full.asked[0].scheme == "https", "only title, artist, album and length are sent")
+        check(found(ask(a, request())) != nil && full.asked.count == 1, "asked again: from the cache")
+        let (a2, _) = make(full, dir: dirA)
+        check(found(ask(a2, request())) != nil && full.asked.count == 1, "…on disk, after a relaunch too")
+        var forced = request(); forced.force = true
+        check(found(ask(a2, forced)) != nil && full.asked.count == 2, "by hand: looked up again")
+
+        let both = FakeLyricsService { e, _ in e == "get" ? .init(body: record(1, "Paper Song", words: false))
+            : .init(body: [record(1, "Paper Song", words: false), record(2, "Paper Song", album: "Hits", first: 10.1), "junk", ["id": 3]] as [Any]) }
+        let (b, _) = make(both)
+        var rock = request("Paper Song - 2011 Remaster"); rock.artist = "The Fixtures, Guest + Co"
+        check(found(ask(b, rock))?.timing == .word && both.endpoints == ["get", "search"], "get has lines only ⇒ one search, which has the words")
+        check(FakeLyricsService.query(both.asked[0])["track_name"] == "Paper Song - 2011 Remaster" && both.asked[0].query?.contains("%2B") == true
+              && FakeLyricsService.query(both.asked[1]) == ["track_name": "Paper Song", "artist_name": "The Fixtures"], "get asks for the release as Spotify names it, search for the plain title and first artist")
+
+        let none = FakeLyricsService { e, _ in e == "get" ? notFound() : .init(body: [] as [Any]) }
+        let (c, dirC) = make(none)
+        check(ask(c, request()) == .missing && none.asked.count == 2, "nothing anywhere ⇒ .missing, two requests")
+        check(ask(c, request()) == .missing && none.asked.count == 2, "a miss is remembered")
+        check(near(until(dirC), Date().timeIntervalSince1970 + 86_400, 60), "…for a day")
+        let file = dirC.appendingPathComponent(MusicLyricsResolver.key(request()) + ".json")
+        try? JSONSerialization.data(withJSONObject: ["kind": "missing", "until": Date().timeIntervalSince1970 - 1] as [String: Any]).write(to: file)
+        none.set { _, _ in .init(body: record(1, "Paper Song")) }
+        check(found(ask(c, request())) != nil && none.asked.count == 3, "then looked for again")
+
+        let inst = FakeLyricsService { _, _ in .init(body: record(1, "Paper Song", instrumental: true)) }
+        check(ask(make(inst).0, request()) == .instrumental && inst.asked.count == 1, "an instrumental")
+        let text = FakeLyricsService { e, _ in e == "get" ? .init(body: record(1, "Paper Song", timed: false)) : .init(body: [record(1, "Paper Song", timed: false)]) }
+        check(ask(make(text).0, request()) == .missing, "words without any times ⇒ .missing")
+        let live = FakeLyricsService { e, _ in e == "get" ? notFound() : .init(body: [record(1, "Paper Song (Live)"), record(2, "Paper Song", duration: 230)]) }
+        check(ask(make(live).0, request()) == .missing, "only a live and a longer version ⇒ .missing, never theirs")
+
+        let busy = FakeLyricsService { _, _ in .init(status: 429, headers: ["Retry-After": "1"]) }
+        let (d, _) = make(busy)
+        if case .failed(let after?)? = ask(d, request()) { check(near(after, 1, 0.1) && busy.asked.count == 1, "429 ⇒ failed, try after \(after) s, and no second request") } else { check(false, "429 ⇒ failed with a time") }
+        if case .failed(let after?)? = ask(d, request("Other Song")) { check(after <= 1 && busy.asked.count == 1, "meanwhile nothing is sent, for any song") } else { check(false, "blocked while the service says so") }
+        busy.set { _, _ in .init(body: record(1, "Paper Song")) }
+        check(wait(3) { found(ask(d, request())) != nil } && busy.asked.count == 2, "after it, the same song is looked up (a refusal isn't a miss)")
+        let date = Date(timeIntervalSince1970: 1_792_567_680)
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = TimeZone(identifier: "GMT"); f.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+        check(MusicLyricsResolver.retryAfter(f.string(from: date.addingTimeInterval(30)), now: date) == 30 && MusicLyricsResolver.retryAfter("soon") == nil, "Retry-After as a date")
+
+        let down = FakeLyricsService { _, _ in .init(offline: true) }
+        let (e, dirE) = make(down)
+        check(ask(e, request()) == .failed(retryAfter: nil) && until(dirE) == nil, "offline ⇒ failed, nothing remembered")
+        let half = FakeLyricsService { e, _ in e == "get" ? .init(body: record(1, "Paper Song", words: false)) : .init(status: 500) }
+        let (h, dirH) = make(half)
+        check(found(ask(h, request()))?.timing == .line && near(until(dirH), Date().timeIntervalSince1970 + 3600, 60), "search failed ⇒ the lines meanwhile, kept an hour only")
+
+        let skip = FakeLyricsService { _, _ in .init(body: record(1, "Paper Song")) }
+        let (s, _) = make(skip, debounce: 0.5)
+        let gone: Bool? = awaitValue {
+            var q = request(); q.since = Date()
+            let asked = q
+            let task = Task { await s.resolve(asked) }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            task.cancel()
+            _ = await task.value
+            return true
+        }
+        check(gone == true && skip.asked.isEmpty, "skipped within the wait ⇒ nothing sent")
+        var old = request(); old.since = Date().addingTimeInterval(-30)
+        let t0 = Date()
+        check(found(ask(s, old)) != nil && Date().timeIntervalSince(t0) < 0.4, "a song that's been on for a while isn't made to wait")
+    }
+
+    // MARK: music.json
+
+    private static func lyricsOptions(_ service: FakeLyricsService, _ tag: String) -> MusicMonitor.Options {
+        prefix = "com.davidlam.DotStudio.selftest.\(getpid()).\(tag)."
+        var o = MusicMonitor.Options()
+        o.appleEvents.dryRun = true
+        o.notificationPrefix = prefix
+        o.observeWorkspace = false
+        o.logging = true
+        o.art.networkEnabled = false
+        o.cacheDir = out.appendingPathComponent("cache-\(tag)", isDirectory: true)
+        o.lyricsCacheDir = out.appendingPathComponent("lyrics-\(tag)", isDirectory: true)
+        o.lyrics.transport = service.transport
+        o.lyrics.debounce = 0.4
+        o.lyrics.requestsPerMinute = 100
+        return o
+    }
+
+    /// Spotify's payload: the length in ms, the position in s, the track as a URI.
+    private static func song(_ name: String, _ state: String = "Playing", at pos: Double = 5, duration: Int = 200_040, uri: String? = nil) -> [String: Any] {
+        ["Name": name, "Artist": "The Fixtures", "Album": "Test Album", "Duration": duration, "Playback Position": pos, "Player State": state,
+         "Track ID": uri ?? "spotify:track:FIXTURE" + name.filter(\.isLetter)]
+    }
+
+    private static var lyricsLayout: MusicSpec {
+        var m = MusicSpec(); m.setDisplay(.fullScreen); m.fullLayout = .lyrics
+        return m
+    }
+
+    private static func lyricsFiles() -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: feed.artDir.path)) ?? []).filter { $0.hasPrefix("lyrics-") }
+    }
+
+    private static func lyricsPublishing(store: SharedStore) {
+        say("\n[L6] What renderers see")
+        // Every title gets a track whose first word is the title: whose lyrics they are can be read.
+        let service = FakeLyricsService { e, q in
+            let t = q["track_name"] ?? ""
+            if t.hasPrefix("Silent") { return e == "get" ? notFound() : .init(body: [] as [Any]) }
+            return .init(body: record(1, t), delay: 0.15)
+        }
+        let m = MusicMonitor(options: lyricsOptions(service, "l1"))
+        var corner = MusicSpec(); corner.setDisplay(.corner); corner.fullLayout = .lyrics
+        check(m.start(store: store, settings: corner), "start (Compact; the Lyrics layout stored but not shown)")
+        // Every version of music.json, checked as a renderer would find it.
+        var versions: [(title: String, status: LyricsStatus?, words: String?)] = []
+        var wrong: [String] = []
+        var last: Data?
+        func sample() {
+            guard let d = try? Data(contentsOf: feed.fileURL), d != last, let s = try? JSONDecoder().decode(MusicState.self, from: d) else { return }
+            last = d
+            var words: String?
+            if let f = s.lyrics {
+                let t = (try? Data(contentsOf: feed.artDir.appendingPathComponent(f))).flatMap { try? JSONDecoder().decode(LyricsTrack.self, from: $0) }
+                words = t?.lines.first?.words.first?.text
+                // Only while it's still the current version: an old one's file may be gone.
+                if words == nil, (try? Data(contentsOf: feed.fileURL)) == d { wrong.append("\(s.title ?? "∅"): \(f) isn't there") }
+                if let words, words != (s.title ?? "").lowercased().filter(\.isLetter) { wrong.append("\(s.title ?? "∅") shows \(words)") }
+            }
+            versions.append((s.title ?? "", s.lyricsStatus, words))
+        }
+        func until(_ t: TimeInterval, _ cond: () -> Bool) -> Bool { wait(t) { sample(); return cond() } }
+
+        spotify(song("Alpha"))
+        check(until(3) { current?.title == "Alpha" } && current?.lyricsStatus == nil && m.lyricsTrack == nil, "not the Lyrics layout ⇒ no status")
+        pump(0.6)
+        check(service.asked.isEmpty && !m.holdsOffAppNap, "…and nothing looked up")
+        let t0 = Date()
+        m.apply(settings: lyricsLayout)
+        check(m.state.lyricsStatus == .searching, "switched to Lyrics while a song plays: .searching at once")
+        check(until(2) { current?.lyricsStatus == .word } && Date().timeIntervalSince(t0) < 0.4, "…and its lyrics without the new-song wait (\(String(format: "%.2f", Date().timeIntervalSince(t0))) s)")
+        check(m.lyricsTrack?.lines.first?.words.first?.text == "alpha" && feed.lyrics == m.lyricsTrack, "lyricsTrack is what MusicFeed reads")
+        check(m.holdsOffAppNap, "App Nap is held off while they follow the song (a locked screen would bring it on)")
+
+        m.setLyricsOffset(0.35)
+        check(until(2) { current?.lyricsOffset == 0.35 } && current?.lyrics != nil, "setLyricsOffset reaches music.json")
+        m.setLyricsOffset(7); check(m.state.lyricsOffset == 1, "clamped to 1 s")
+        m.setLyricsOffset(-7); check(m.state.lyricsOffset == -1, "…and −1 s")
+        m.setLyricsOffset(.nan); check(m.state.lyricsOffset == -1, "not a number: ignored")
+        m.apply(settings: corner)
+        check(m.state.lyrics == nil && m.state.lyricsStatus == nil && m.state.lyricsOffset == nil && m.lyricsTrack == nil && m.state.title == "Alpha", "another layout ⇒ the lyrics fields go, the song stays")
+        m.apply(settings: lyricsLayout)
+        let asked0 = service.asked.count
+        check(until(2) { current?.lyricsStatus == .word } && service.asked.count == asked0 && m.state.lyricsOffset == nil, "back: from the cache")
+        m.setLyricsOffset(0.5)
+
+        versions = []
+        spotify(song("Beta", at: 0))
+        check(until(3) { current?.title == "Beta" && current?.lyricsStatus == .word }, "next song: its own lyrics")
+        check(versions.contains { $0.title == "Beta" && $0.status == .searching && $0.words == nil }, "…after a version that says .searching")
+        check(m.state.lyricsOffset == nil, "…and the offset is back to 0")
+
+        // A burst of skips, sampled throughout.
+        versions = []
+        let asked1 = service.asked.count
+        for n in ["Gamma", "Delta", "Epsilon", "Zeta", "Eta"] { spotify(song(n, at: 0)); _ = until(0.12) { false } }
+        check(until(3) { current?.title == "Eta" && current?.lyricsStatus == .word }, "a burst of five skips lands with its lyrics")
+        check(service.asked.count == asked1 + 1 && FakeLyricsService.query(service.asked.last!)["track_name"] == "Eta", "…for one request, about the song that stayed (\(service.asked.count - asked1))")
+        for n in ["Alpha", "Beta", "Eta", "Alpha", "Eta"] { spotify(song(n, at: 0)); _ = until(0.15) { false } }   // all cached
+        check(until(3) { current?.title == "Eta" && current?.lyricsStatus == .word }, "back and forth between known songs")
+        check(versions.count > 5 && wrong.isEmpty, "no version ever named another song's lyrics, or a file that wasn't there (\(versions.count) versions)\(wrong.isEmpty ? "" : " — " + wrong.joined(separator: "; "))")
+        m.flushWrites()
+        check((1...2).contains(lyricsFiles().count), "old lyrics files are pruned (\(lyricsFiles().count) left)")
+
+        let asked2 = service.asked.count
+        spotify(song("Long Talk", duration: 3_600_000, uri: "spotify:episode:FIXTURE"))
+        check(until(2) { current?.title == "Long Talk" } && current?.lyricsStatus == .missing && current?.lyrics == nil, "a podcast ⇒ .missing")
+        music(["Name": "Night Radio", "Artist": "Live", "Player State": "Playing", "PersistentID": NSNumber(value: Int64(771))])
+        check(until(2) { current?.title == "Night Radio" } && current?.lyricsStatus == .missing, "a stream ⇒ .missing")
+        pump(0.6)
+        check(service.asked.count == asked2, "…without asking anyone")
+        music(["Player State": "Stopped"])
+
+        spotify(song("Silent Song"))
+        check(until(3) { current?.title == "Silent Song" && current?.lyricsStatus == .missing }, "no lyrics ⇒ .missing")
+        service.set { _, q in .init(body: record(1, q["track_name"] ?? "")) }
+        m.retryLyrics()
+        check(m.state.lyricsStatus == .searching && until(2) { current?.lyricsStatus == .word }, "retryLyrics() looks again, past the remembered miss")
+        m.stop()
+        check(current?.hasTrack == false && current?.lyrics == nil && m.lyricsTrack == nil && lyricsFiles().isEmpty && !m.holdsOffAppNap, "stop ⇒ nothing left")
+    }
+
+    private static func lyricsOffline(store: SharedStore) {
+        say("\n[L7] Offline; nothing held up; who needs lyrics")
+        let net = FakeLyricsService { _, _ in .init(offline: true) }
+        func online(delay: Double = 0) { net.set { _, q in .init(body: record(1, q["track_name"] ?? ""), delay: delay) } }
+        var o = lyricsOptions(net, "l2")
+        o.lyricsRetryDelays = [0.4]
+        let w = MusicMonitor(options: o)
+        check(w.start(store: store, settings: lyricsLayout), "start")
+        spotify(song("Alpha"))
+        check(wait(3) { current?.lyricsStatus == .offline }, "offline ⇒ .offline")
+        check(wait(2) { net.asked.count == 2 && w.state.lyricsStatus == .offline }, "retried by itself")
+        online()
+        spotify(song("Alpha", "Paused"))
+        check(wait(2) { current?.isPlaying == false } && current?.lyricsStatus == .offline, "paused: still .offline")
+        spotify(song("Alpha"))
+        check(wait(2) { current?.lyricsStatus == .word }, "resumed: looked up again, though it had given up retrying")
+        online(delay: 3)
+        let t1 = Date()
+        spotify(song("Slow Song", at: 0))
+        check(wait(2) { current?.title == "Slow Song" } && Date().timeIntervalSince(t1) < 1, "a slow lookup doesn't hold the song back (\(String(format: "%.2f", Date().timeIntervalSince(t1))) s)")
+        w.stop()
+
+        // One display set to Full Screen, the shared setting Off.
+        var lib = Library()
+        var shared = MusicSpec(); shared.setDisplay(.off); shared.fullLayout = .lyrics
+        lib.music = shared
+        var own = DisplayOverrides(); own.music = .fullScreen
+        lib.displaySetups = [DisplaySetup(displays: ["A", "B"], mode: .custom)]
+        lib.knownDisplays = [KnownDisplay(key: "A", name: "A", own: own), KnownDisplay(key: "B", name: "B")]
+        let specs = lib.musicDisplaySpecs(connected: ["A", "B"])
+        check(specs.contains(where: \.needsLyrics) && !shared.needsLyrics, "a display with its own Full Screen is seen (\(specs.count) spec(s))")
+        check(lib.musicDisplaySpecs(connected: ["B"]).isEmpty, "…not when it isn't connected")
+        online()
+        let p = MusicMonitor(options: lyricsOptions(net, "l3"))
+        check(!p.start(store: store, settings: shared), "shared Off alone: not watching")
+        p.displaySpecs = specs
+        p.apply(settings: shared)
+        check(p.isMonitoring && p.needsLyrics, "with that display: watching, with lyrics")
+        spotify(song("Kappa"))
+        check(wait(3) { current?.title == "Kappa" && current?.lyricsStatus == .word }, "…and they're looked up")
+        p.displaySpecs = []
+        p.apply(settings: shared)
+        check(!p.isMonitoring, "display back to the shared settings ⇒ stopped")
+        // The app's own windows (lock screen / while unlocked), Show music Off.
+        for set in [{ (l: inout LyricsSpec) in l.onLockScreen = true }, { $0.whileUnlocked = true }] {
+            var windows = shared, l = LyricsSpec()
+            set(&l)
+            windows.lyrics = l
+            p.apply(settings: windows)
+            check(p.isMonitoring && p.needsLyrics, "lyrics windows with Show music Off: watching, with lyrics")
+            spotify(song("Kappa"))
+            check(wait(3) { current?.title == "Kappa" && current?.lyricsStatus == .word }, "…and they're found")
+            p.apply(settings: shared)
+            check(!p.isMonitoring && p.lyricsTrack == nil, "…until they're off")
+        }
+    }
+
+    // MARK: Position
+
+    private static func lyricsPosition(store: SharedStore) {
+        say("\n[L8] Spotify's position within 0.1 s")
+        let service = FakeLyricsService { _, q in .init(body: record(1, q["track_name"] ?? "")) }
+        var o = lyricsOptions(service, "l4")
+        o.pidOverride = [.spotify: getpid()]          // dry-run: never addressed
+        o.lyricsSettleDelays = [0.15, 0.3]
+        o.lyricsClockInterval = 0.5
+        let m = MusicMonitor(options: o)
+        check(m.start(store: store, settings: MusicSpec()), "start (Compact)")
+        check(wait(3) { m.spotify.automation == .allowed }, "Automation allowed (dry-run)")
+        func elapsed() -> Double { m.state.elapsed() }
+        /// How far the shown position is from a player that was at `pos` at `t`.
+        func off(_ pos: Double, _ t: Date) -> Double { abs(elapsed() - (pos + Date().timeIntervalSince(t))) }
+        var t = Date()
+        spotify(song("Alpha", at: 30))
+        check(wait(3) { m.state.title == "Alpha" } && m.state.duration == 200.04 && m.state.trackID == "spotify:track:FIXTUREAlpha", "a song at 30 s (length from ms, the URI as its id)")
+        check(off(30, t) < 0.1, "a notification's position is \(String(format: "%.0f", off(30, t) * 1000)) ms off when shown")
+        func read(_ error: Double, late: Double = 0, trip: Double = 0.004) {
+            let now = Date().timeIntervalSince1970
+            let truth = m.state.elapsed(at: Date(timeIntervalSince1970: now - late)) + error
+            m.positionRead((.playing, truth), errorCode: 0, source: .spotify, measuredAt: now - late, roundTrip: trip)
+        }
+        pump(0.1)
+        var before = (m.state.position, m.state.positionAt)
+        read(0.9)
+        check(m.state.position == before.0 && m.state.positionAt == before.1, "without lyrics a read 0.9 s off changes nothing (as ever)")
+        let ticks = m.lyricsClockTicks
+        m.apply(settings: lyricsLayout)
+        check(wait(3) { m.state.lyricsStatus == .word }, "lyrics on")
+        var e = elapsed()
+        t = Date()
+        read(0.9)
+        check(off(e + 0.9, t) < 0.01, "now the same read is applied")
+        before = (m.state.position, m.state.positionAt)
+        read(0.05)
+        check(m.state.position == before.0 && m.state.positionAt == before.1, "0.05 s off: not worth a write")
+        read(0.12, trip: 0.5)
+        check(m.state.position == before.0, "0.12 s off in an answer that took 0.5 s: within its own error")
+        // Nothing has changed for longer than the answer is late.
+        _ = wait(2) { Date().timeIntervalSince1970 - (m.state.positionAt ?? 0) > 0.4 }
+        e = elapsed(); t = Date()
+        read(0.2, late: 0.3)
+        check(off(e + 0.2, t) < 0.01, "an answer handled 0.3 s late is dated when it was true")
+        let a0 = m.appleEvents.attempts(.spotify)
+        check(wait(3) { m.lyricsClockTicks >= ticks + 2 && m.appleEvents.attempts(.spotify) >= a0 + 2 }, "re-read regularly while playing")
+
+        // A seek: Spotify reports it as Playing at another position.
+        t = Date()
+        spotify(song("Alpha", at: 120))
+        check(wait(2) { elapsed() > 119 } && off(120, t) < 0.1, "a seek forward")
+        check(!m.positionRead((.playing, 40), errorCode: 0, source: .spotify, measuredAt: t.timeIntervalSince1970 - 0.01, roundTrip: 0.004) && elapsed() > 119, "…a read from before it doesn't undo it")
+        let a2 = m.appleEvents.attempts(.spotify)
+        check(wait(2) { m.appleEvents.attempts(.spotify) >= a2 + 2 }, "…and it's read again once the player has settled")
+        pump(0.3)
+        t = Date()
+        let shown = elapsed()
+        spotify(song("Alpha", at: shown - 0.6))
+        check(wait(2) { elapsed() < shown + Date().timeIntervalSince(t) - 0.4 } && off(shown - 0.6, t) < 0.1, "a nudge of 0.6 s back counts too")
+
+        spotify(song("Alpha", "Paused", at: 40))
+        check(wait(2) { m.state.isPlaying == false } && m.state.position == 40 && !m.holdsOffAppNap, "paused, where Spotify says")
+        pump(0.4)                                     // the settling reads planned before are over
+        let a1 = m.appleEvents.attempts(.spotify), k1 = m.lyricsClockTicks
+        pump(0.8)
+        check(m.lyricsClockTicks == k1 && m.appleEvents.attempts(.spotify) == a1 && elapsed() == 40, "nothing is read while paused")
+        t = Date()
+        spotify(song("Alpha", at: 40))
+        check(wait(2) { m.state.isPlaying == true } && off(40, t) < 0.1, "resumed from there")
+        check(wait(2) { m.appleEvents.attempts(.spotify) >= a1 + 2 }, "…and read again once the player has settled")
+        let stale = Date().timeIntervalSince1970 - 0.01
+        t = Date()
+        spotify(song("Beta", at: 0))
+        check(wait(2) { m.state.title == "Beta" }, "the next song")
+        check(!m.positionRead((.playing, 199), errorCode: 0, source: .spotify, measuredAt: stale, roundTrip: 0.004) && off(0, t) < 1.5 && elapsed() < 3, "a read from before the change (199 s) isn't taken for the new song's")
+        m.stop()
+        check(m.appleEvents.permissionRequests(.spotify) == 0, "never asked for permission")
+    }
+}

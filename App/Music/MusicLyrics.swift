@@ -249,6 +249,7 @@ actor MusicLyricsResolver {
         ("demo", #"\bdemos?\b"#), ("slowed", #"\bslowed\b"#), ("sped", #"\bsped[ -]?up\b|\bnightcore\b"#),
         ("session", #"\bsessions?\b"#), ("cover", #"\bcover\b"#), ("rerecorded", #"\bre-?record(ed|ing)\b|\btaylor.?s version\b"#),
         ("reprise", #"\breprise\b"#), ("extended", #"\bextended\b|\b12"? (mix|version)\b"#), ("orchestral", #"\borchestral\b"#),
+        ("language", #"\b(spanish|french|german|italian|portuguese|japanese|korean|chinese|mandarin|cantonese|hindi|arabic|russian|turkish|english|español|française?|deutsch)( version| ver\.?| mix)?\s*[\)\]]?$"#),
     ]
 
     private static func matches(_ s: String, _ pattern: String) -> Bool {
