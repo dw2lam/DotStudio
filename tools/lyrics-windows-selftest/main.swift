@@ -99,7 +99,9 @@ do {
     let i = Policy.lockInsets(height: 1000)
     check(i.top == 280 && i.bottom == 250, "lock screen: clear of the clock and the password")
     let px = LyricsWindow.scrimImage?.dataProvider?.data as Data?
-    check(px.map { $0[3] == 0 && $0[(50 * 160 + 80) * 4 + 3] == 140 } == true, "the scrim: nothing at the edges, 55% in the middle")
+    check(px.map { $0[3] == 0 && Set($0).max()! <= 26 } == true, "the scrim: nothing at the edges, a tenth at most in the middle")
+    let stage = Policy.lockStage(CGSize(width: 1600, height: 1000))
+    check(stage == CGRect(x: 0, y: 250, width: 1600, height: 470), "lock screen: only the band between them may be drawn on")
 
     var m = MusicSpec(); m.lingerMinutes = 0
     let d = Policy.drawn(m, palette: [])
@@ -107,6 +109,12 @@ do {
     check(c.text == std.text && c.highlight == std.highlight && c.secondary.r > std.secondary.r + 0.2 && d.linger >= 1,
           "drawn settings: same words, the waiting ones lifted, the pause held")
 }
+
+print("staying")
+check(Policy.stayLine(wallpaper: false, lyrics: false) == nil, "no wallpaper, no lyrics: the last window closing quits")
+check(Policy.stayLine(wallpaper: true, lyrics: false)?.hasPrefix("Your live wallpaper keeps playing from the menu bar.") == true, "the wallpaper keeps DotStudio, as before")
+check(Policy.stayLine(wallpaper: false, lyrics: true)?.contains("lyrics") == true && Policy.stayLine(wallpaper: true, lyrics: true)?.contains("wallpaper and lyrics") == true,
+      "lyrics windows keep it too, and the notice says which")
 
 print("menu")
 do {
@@ -176,6 +184,7 @@ if screens == 0 {
         check(p.level == .floating && p.level.rawValue < Int(CGWindowLevelForKey(.dockWindow)), "above normal windows, under the Dock and the menu bar")
         check(p.collectionBehavior.isSuperset(of: [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .transient]), "every Space, full screen, no cycling, hidden in Mission Control")
         check(!p.isOpaque && !p.hasShadow && !p.canHide && !p.hidesOnDeactivate, "transparent, no shadow, stays through Hide")
+        check(win.view.overlay.overDesktop && win.view.overlay.shadowOpacity > 0.5 && win.view.superview?.layer.map { $0.shadowOpacity > 0.5 && $0.shadowRadius > win.view.overlay.shadowRadius } == true && win.view.frame.size == p.frame.size, "scenes know they're over the desktop; a shadow hugs what they draw")
         check(!p.isVisible && p.alphaValue == 0, "never ordered in here")
         check(p.screen == nil || p.screen!.visibleFrame.insetBy(dx: -1, dy: -1).contains(p.frame), "inside the visible frame")
         check(win.view.overlay.mode == .lyrics && win.view.overlay.wantsFrames && win.view.maxFrameRate == 60, "the lyrics layer runs, at most 60 fps")
@@ -197,11 +206,18 @@ if screens == 0 {
 
     w.drySession.screenLocked = true
     check(w.mode == nil && w.windows.isEmpty && !w.followsMusic && !w.holdsAwake, "locked, lock screen off: nothing at all")
+    check(w.isRunning, "…but DotStudio stays running for it")
     set { $0.onLockScreen = true }
     check(w.mode == .lockScreen && w.windows.count == screens && w.holdsAwake, "lock screen on: windows over it")
     if let win = w.windows.values.first {
         check(NSScreen.screens.contains { $0.frame == win.panel.frame } && win.panel.ignoresMouseEvents && win.view.timerBacksLink, "they cover the display, click-through")
         check(win.view.overlay.safeInsets == Policy.lockInsets(height: win.panel.frame.height), "words kept off the clock and the password")
+    }
+    for (_, win) in w.windows {
+        let h = win.panel.frame.height, v = win.view, clip = v.superview!
+        check(v.overlay.overDesktop && clip.layer?.masksToBounds == true && clip.frame == Policy.lockStage(win.panel.frame.size)
+              && v.frame.size == win.panel.frame.size && abs(clip.frame.minY + v.frame.minY) < 0.01,
+              "no full-screen cover, and nothing a scene draws can reach the clock or the password (\(Int(h)) pt)")
     }
     let old = w.windows.values.map(\.panel)
     w.drySession.screensaverRunning = true
@@ -250,6 +266,78 @@ if screens == 0 {
         win.close(fading: false)
     }
 }
+
+// MARK: Legible over white, and what the shadow costs the GPU (drawn offscreen by CARenderer)
+
+print("over white")
+if let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() {
+    let size = CGSize(width: 1600, height: 1000)
+    func draw(shade: Bool, scrim: Bool, frames: Int) -> (px: [UInt8], ms: Double) {
+        let w = Int(size.width) * 2, h = Int(size.height) * 2
+        let root = CALayer(); root.frame = CGRect(x: 0, y: 0, width: w, height: h); root.backgroundColor = .white
+        let all = CALayer(); all.bounds = CGRect(origin: .zero, size: size); all.anchorPoint = .zero; all.setAffineTransform(.init(scaleX: 2, y: 2))
+        root.addSublayer(all)
+        if scrim { let s = CALayer(); s.frame = all.bounds; s.contents = LyricsWindow.scrimImage; all.addSublayer(s) }
+        let o = MusicOverlayLayer(); o.contentsScale = 2; o.overDesktop = true
+        o.frame = all.bounds
+        let stage = CALayer(); stage.frame = all.bounds
+        if shade {
+            LyricsWindow.shade(o, LyricsWindow.edge, height: size.height)
+            LyricsWindow.shade(stage, LyricsWindow.halo, height: size.height)
+        }
+        stage.addSublayer(o); all.addSublayer(stage)
+        // The song's title, before the first word: white type drawn the way scenes draw theirs.
+        var track = LyricsDemo.track
+        for i in track.lines.indices { track.lines[i].start += 60; track.lines[i].end += 60; for j in track.lines[i].words.indices { track.lines[i].words[j].start += 60; track.lines[i].words[j].end += 60 } }
+        var s = MusicState(); s.title = LyricsDemo.title; s.artist = LyricsDemo.artist; s.trackID = "white"; s.isPlaying = false
+        s.position = 1; s.pausedAt = Date().timeIntervalSince1970; s.updatedAt = s.pausedAt
+        var m = MusicSpec(); m.lyrics = LyricsSpec()
+        o.update(mode: .lyrics, music: MusicSnapshot(state: s, artwork: nil, lyrics: track, revision: 1), settings: Policy.drawn(m, palette: []), animated: false)
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
+        d.usage = [.renderTarget, .shaderRead]; d.storageMode = .shared
+        let tex = device.makeTexture(descriptor: d)!
+        let r = CARenderer(mtlTexture: tex, options: [kCARendererMetalCommandQueue: queue, kCARendererColorSpace: CGColorSpace(name: CGColorSpace.sRGB)!])
+        r.layer = root; r.bounds = root.bounds
+        CATransaction.flush()
+        func frame() {
+            r.beginFrame(atTime: CACurrentMediaTime(), timeStamp: nil); r.addUpdate(r.bounds); r.render(); r.endFrame()
+            let b = queue.makeCommandBuffer()!; b.commit(); b.waitUntilCompleted()
+        }
+        for _ in 0..<5 { frame() }
+        let a = CACurrentMediaTime()
+        for _ in 0..<frames { frame() }
+        let ms = (CACurrentMediaTime() - a) * 1000 / Double(max(frames, 1))
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        tex.getBytes(&px, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+        return (px, ms)
+    }
+    let w = Int(size.width) * 2, h = Int(size.height) * 2
+    let full = draw(shade: true, scrim: true, frames: 120), bare = draw(shade: false, scrim: true, frames: 120)
+    // Type = where the unshaded white differs from its scrim; its surroundings = 3–6 px off it.
+    func lum(_ v: UInt8) -> Double { let x = Double(v) / 255; return x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4) }
+    let naked = draw(shade: true, scrim: false, frames: 0)
+    var mask = [Bool](repeating: false, count: w * h)
+    let type = draw(shade: false, scrim: false, frames: 0)
+    for i in 0..<(w * h) where type.px[i * 4 + 1] < 252 { mask[i] = true }
+    var around: [Double] = [], far: UInt8 = 255
+    for y in stride(from: 8, to: h - 8, by: 2) { for x in stride(from: 8, to: w - 8, by: 2) where !mask[y * w + x] {
+        let near = [(-5, 0), (5, 0), (0, -5), (0, 5)].contains { mask[(y + $0.1) * w + x + $0.0] }
+        let v = full.px[(y * w + x) * 4 + 1]
+        if near { around.append(lum(v)) } else if abs(y - h / 2) > h / 5 { far = min(far, v) }
+    } }
+    let mean = around.reduce(0, +) / Double(max(around.count, 1)), contrast = (lum(245) + 0.05) / (mean + 0.05)
+    check(around.count > 500 && contrast >= 4.5, String(format: "white type on a white page: %.1f:1 against what's around it", contrast))
+    check(far >= 229, String(format: "away from the words the page is dimmed %.0f%%", (1 - Double(far) / 255) * 100))
+    print(String(format: "       GPU + CPU per 3200x2000 frame: %.2f ms with the shadow, %.2f without", full.ms, bare.ms))
+    if let out = ProcessInfo.processInfo.environment["LYRICS_WINDOWS_PNG"] {
+        for (n, p) in [("full", full.px), ("shadow-only", naked.px)] {
+            let c = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+                            provider: CGDataProvider(data: Data(p) as CFData)!, decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
+            try? NSBitmapImageRep(cgImage: c).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(out)-\(n).png"))
+        }
+    }
+} else { check(false, "needs a GPU") }
 
 print(failures == 0 ? "all \(passed) checks passed" : "\(failures) of \(passed + failures) checks FAILED")
 exit(failures == 0 ? 0 : 1)

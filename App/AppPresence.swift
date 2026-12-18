@@ -4,8 +4,9 @@
 //  Menu-bar mode (Settings › General, ON by default):
 //    • on  — closing the last window also drops the Dock icon (activation policy .accessory);
 //            the DotStudio menu-bar item stays, so the live wallpaper (and music) keep going.
-//    • off — closing the last window quits, unless a live wallpaper is playing: then DotStudio
-//            stays in the menu bar for it and says so, once, in a popover under its icon.
+//    • off — closing the last window quits, unless a live wallpaper is playing or the app's lyrics
+//            windows are on (LyricsWindows): then DotStudio stays in the menu bar
+//            for them and says so, once, in a popover under its icon.
 //  Opening any window — from the menu bar, a second launch or Dock click (reopen), a
 //  document, Settings — switches back to .regular and activates FIRST, so the window comes
 //  up in front with DotStudio's own menu bar (AppKit installs the menu bar on an activation
@@ -99,7 +100,7 @@ final class AppPresence: NSObject, ObservableObject {
         }
     }
 
-    /// The DotStudio menu-bar item is shown: menu-bar mode, or a live wallpaper to control.
+    /// The DotStudio menu-bar item is shown: menu-bar mode, or a live wallpaper or lyrics to control.
     /// (Music adds its track and controls to the item while it's shown — it never puts the
     /// item up by itself: with menu-bar mode off, closing the window quits, as planned.)
     @Published private(set) var showsMenuBarItem: Bool
@@ -118,8 +119,13 @@ final class AppPresence: NSObject, ObservableObject {
     private var launchDecided = false
     private var launched = false
     private var observers: [NSObjectProtocol] = []
-    private var wallpaperSub: AnyCancellable?
-    private var wallpaperWasActive = false
+    private var backgroundSubs: [AnyCancellable] = []
+    private var backgroundWasActive = false
+    /// Something plays without a window, and keeps DotStudio running: the live wallpaper, the
+    /// lyrics windows. nil: nothing does.
+    private var stayLine: String? {
+        LyricsWindowsPolicy.stayLine(wallpaper: WallpaperController.shared.isActive, lyrics: LyricsWindows.shared.isRunning)
+    }
     private var accessoryWork: DispatchWorkItem?
     private var settleWork: DispatchWorkItem?
     private var notice: NSPopover?
@@ -143,11 +149,12 @@ final class AppPresence: NSObject, ObservableObject {
     func attach(model: AppModel) {
         guard self.model == nil else { return }
         self.model = model
-        wallpaperWasActive = WallpaperController.shared.isActive
+        backgroundWasActive = stayLine != nil
         refreshMenuBarItem()
-        wallpaperSub = WallpaperController.shared.objectWillChange
-            .receive(on: DispatchQueue.main)      // objectWillChange fires before the change
-            .sink { [weak self] _ in self?.wallpaperChanged() }
+        backgroundSubs = [WallpaperController.shared.objectWillChange, LyricsWindows.shared.objectWillChange].map {
+            $0.receive(on: DispatchQueue.main)      // objectWillChange fires before the change
+                .sink { [weak self] _ in self?.backgroundChanged() }
+        }
         let nc = NotificationCenter.default
         observers = [
             nc.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { [weak self] n in
@@ -190,8 +197,8 @@ final class AppPresence: NSObject, ObservableObject {
         guard !launchDecided, !inert else { return }
         launchDecided = true
         let login = Self.launchedAsLoginItem()
-        let wallpaper = WallpaperController.shared.isActive   // restored at didFinishLaunching
-        startedHidden = login && (menuBarMode || wallpaper)
+        let background = stayLine != nil   // both restored at didFinishLaunching
+        startedHidden = login && (menuBarMode || background)
         if startedHidden {
             // SwiftUI already skips the window for a login launch on macOS 27; earlier systems
             // may have opened it. Ordered out first, so its close doesn't count as the user's
@@ -211,7 +218,7 @@ final class AppPresence: NSObject, ObservableObject {
                 }
             }
         }
-        log("launch login=\(login) wallpaper=\(wallpaper) menuBarMode=\(menuBarMode) → \(startedHidden ? "menu bar (accessory)" : "regular")")
+        log("launch login=\(login) background=\(background) menuBarMode=\(menuBarMode) → \(startedHidden ? "menu bar (accessory)" : "regular")")
     }
 
     /// applicationDidFinishLaunching.
@@ -225,7 +232,7 @@ final class AppPresence: NSObject, ObservableObject {
             DispatchQueue.main.async { [weak self] in self?.putAwayLaunchWindows() }
         }
         launched = true
-        wallpaperWasActive = WallpaperController.shared.isActive
+        backgroundWasActive = stayLine != nil
         refreshMenuBarItem()
         listenForDevCommands()
     }
@@ -414,7 +421,7 @@ final class AppPresence: NSObject, ObservableObject {
         settleWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.launched, !self.hasAppWindows() else { return }
-            if self.menuBarMode || WallpaperController.shared.isActive { self.enterMenuBar() }
+            if self.menuBarMode || self.stayLine != nil { self.enterMenuBar() }
         }
         settleWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
@@ -451,8 +458,8 @@ final class AppPresence: NSObject, ObservableObject {
         if menuBarMode {
             log("last window closed → menu bar")
             enterMenuBar()
-        } else if WallpaperController.shared.isActive {
-            log("last window closed, menu-bar mode off, wallpaper playing → menu bar")
+        } else if stayLine != nil {
+            log("last window closed, menu-bar mode off, wallpaper or lyrics on → menu bar")
             enterMenuBar()
             showStayNoticeOnce()
         } else {
@@ -461,18 +468,18 @@ final class AppPresence: NSObject, ObservableObject {
         }
     }
 
-    private func wallpaperChanged() {
-        let active = WallpaperController.shared.isActive
+    private func backgroundChanged() {
+        let active = stayLine != nil
         refreshMenuBarItem()
-        defer { wallpaperWasActive = active }
-        // Menu-bar mode off and DotStudio was only still running for the wallpaper.
-        guard launched, wallpaperWasActive, !active, !menuBarMode, !hasAppWindows() else { return }
-        log("wallpaper stopped with no window, menu-bar mode off → quit")
+        defer { backgroundWasActive = active }
+        // Menu-bar mode off and DotStudio was only still running for the wallpaper or the lyrics.
+        guard launched, backgroundWasActive, !active, !menuBarMode, !hasAppWindows() else { return }
+        log("wallpaper and lyrics off with no window, menu-bar mode off → quit")
         NSApp.terminate(nil)
     }
 
     private func refreshMenuBarItem() {
-        let shows = menuBarMode || WallpaperController.shared.isActive
+        let shows = menuBarMode || stayLine != nil
         if shows != showsMenuBarItem { showsMenuBarItem = shows }
     }
 
@@ -491,18 +498,18 @@ final class AppPresence: NSObject, ObservableObject {
             == OSType(keyAELaunchedAsLogInItem)
     }
 
-    // MARK: "Still running" notice (menu-bar mode off, wallpaper on)
+    // MARK: "Still running" notice (menu-bar mode off, wallpaper or lyrics on)
 
     /// Until the owner has answered it once. It counts as seen only when answered (OK, Quit,
     /// or the menu-bar-mode link): it stays up until then — through app switches, a locked
     /// screen, time away — so it can't be used up unseen. Opening a window puts it away; it
-    /// comes back the next time the window closes with the wallpaper playing.
+    /// comes back the next time the window closes with the wallpaper playing or lyrics on.
     private func showStayNoticeOnce() {
         guard !AppPrefs.shared.bool(Self.stayNoticeKey, default: false) else { return }
         // After the Dock icon has gone, so the popover isn't dismissed by the switch.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             // Still true? (A window may have reopened, or the wallpaper stopped, meanwhile.)
-            guard let self, !self.menuBarMode, WallpaperController.shared.isActive, !self.hasAppWindows() else { return }
+            guard let self, !self.menuBarMode, self.stayLine != nil, !self.hasAppWindows() else { return }
             self.presentStayNotice()
         }
     }
@@ -512,6 +519,7 @@ final class AppPresence: NSObject, ObservableObject {
         let anchor = Self.statusItemButton()
         let answered = { AppPrefs.shared.set(true, Self.stayNoticeKey) }
         let view = MenuBarStayNotice(
+            line: stayLine ?? "",
             quit: { answered(); NSApp.terminate(nil) },
             keepRunning: { [weak self] in answered(); self?.closeNotice() },
             turnOnMenuBarMode: { [weak self] in answered(); self?.menuBarMode = true; self?.closeNotice() },
@@ -614,7 +622,7 @@ final class AppPresence: NSObject, ObservableObject {
                 "#\(w.windowNumber) \(type(of: w))\(w.isVisible ? "+vis" : "")\(Self.isAppWindow(w) ? "+app" : "") '\(w.title)'"
             }
             let shownNotice = notice.map { $0.isShown && ($0.contentViewController?.view.window?.isVisible ?? false) } ?? (noticePanel?.isVisible ?? false)
-            log("state menuBarItem=\(showsMenuBarItem) wallpaper=\(WallpaperController.shared.isActive) active=\(NSApp.isActive) hidden=\(NSApp.isHidden) putAway=\(Self.hiddenWindows.count) main=\(mainWindows().count) settings=\(Self.settingsWindow().map(Self.isOpen) ?? false) notice=\(shownNotice) noticeAnswered=\(AppPrefs.shared.bool(Self.stayNoticeKey, default: false)) setup=\(model.map { "\($0.setupStatus)" } ?? "?") all=[\(wins.joined(separator: ", "))]")
+            log("state menuBarItem=\(showsMenuBarItem) wallpaper=\(WallpaperController.shared.isActive) lyrics=\(LyricsWindows.shared.isRunning) active=\(NSApp.isActive) hidden=\(NSApp.isHidden) putAway=\(Self.hiddenWindows.count) main=\(mainWindows().count) settings=\(Self.settingsWindow().map(Self.isOpen) ?? false) notice=\(shownNotice) noticeAnswered=\(AppPrefs.shared.bool(Self.stayNoticeKey, default: false)) setup=\(model.map { "\($0.setupStatus)" } ?? "?") all=[\(wins.joined(separator: ", "))]")
         case "add-built-ins": model?.addDemoPack()
         case "menu": devMenu(pick: nil)
         case "quit": NSApp.terminate(nil)   // the menu's Quit (applicationWillTerminate runs)
@@ -668,9 +676,11 @@ extension AppPresence {
 
 // MARK: - Notice
 
-/// The one-time explanation when menu-bar mode is off but a live wallpaper keeps DotStudio
+/// The one-time explanation when menu-bar mode is off but a live wallpaper (or lyrics) keeps DotStudio
 /// running after its window closed.
 struct MenuBarStayNotice: View {
+    /// What keeps it running (LyricsWindowsPolicy.stayLine).
+    var line: String
     var quit: () -> Void
     var keepRunning: () -> Void
     var turnOnMenuBarMode: () -> Void
@@ -685,7 +695,7 @@ struct MenuBarStayNotice: View {
                 Text("DotStudio is still running")
                     .textRole(.headline)
                     .wrapping()
-                Text("Your live wallpaper keeps playing from the menu bar. Stop it or quit DotStudio there whenever you like.")
+                Text(line)
                     .textRole(.callout)
                     .foregroundStyle(.secondary)
                     .wrapping()
