@@ -44,14 +44,15 @@ let r1 = WallpaperStoreReader.resolve(indexData: twoDisplays,
                                                  D(uuid: B, isMain: false, currentSpace: "")])
 check(r1 == .init(perDisplay: [true, false]), "per display, current Space only: 1 of 2 (\(String(describing: r1)))")
 
-// Linked display falls through to the Space's Default; "default" provider → SystemDefault.
+// Linked display falls through to the Space's Default; "default" provider is macOS's own
+// screensaver, whatever SystemDefault names (a display's new Space: seen 2026-12-15).
 let linked = store([
     "AllSpacesAndDisplays": "$null",
     "SystemDefault": entry(ours),
     "Spaces": ["S1": ["Default": entry("default"), "Displays": [A: entry(nil, type: "linked")]]],
 ])
 let r2 = WallpaperStoreReader.resolve(indexData: linked, displays: [D(uuid: A, isMain: true, currentSpace: "S1")])
-check(r2?.perDisplay == [true], "linked → Space default → provider default → SystemDefault (DotStudio)")
+check(r2?.perDisplay == [false], "linked → Space default → provider default → macOS's own, not DotStudio")
 
 // A real "linked" entry (shape copied from macOS's store, IDs anonymized): no Idle; one
 // `Linked` choice that is the wallpaper AND the screensaver (an Aerial shown as the saver).
@@ -93,14 +94,14 @@ let linkedEverywhere = store([
 check(WallpaperStoreReader.resolve(indexData: linkedEverywhere, displays: [D(uuid: A, isMain: true, currentSpace: "S1")])?.perDisplay
       == [false], "linked AllSpacesAndDisplays (Aerial) → not DotStudio on every display")
 
-// Linked with provider "default" → SystemDefault (DotStudio) → DotStudio.
+// Linked with provider "default" → macOS's own.
 let linkedToDefault = store([
     "AllSpacesAndDisplays": "$null",
     "SystemDefault": entry(ours),
     "Spaces": ["S1": ["Default": entry(drift), "Displays": [A: linkedEntry(provider: "default")]]],
 ])
 check(WallpaperStoreReader.resolve(indexData: linkedToDefault, displays: [D(uuid: A, isMain: true, currentSpace: "S1")])?.perDisplay
-      == [true], "linked → provider default → SystemDefault (DotStudio) → DotStudio")
+      == [false], "linked → provider default → macOS's own, not DotStudio")
 
 // Linked with no choice at all (malformed / emptied) still falls through: → Space Default (DotStudio).
 let linkedEmpty = store([

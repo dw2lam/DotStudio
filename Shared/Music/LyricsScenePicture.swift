@@ -1030,11 +1030,11 @@ private final class BranchPicture: PictureScene {
         }
     }
 
-    private func most(_ i: Int) -> CGFloat { min(context.safe.width * 0.86, 2.3 * u) - sprout }
+    private func most(_ i: Int) -> CGFloat { min(context.safe.width * 0.86, (context.isWide ? 3.0 : 2.3) * u) - sprout }
 
     private func plan(_ i: Int) -> Plan {
         let line = track.lines[i], most = most(i)
-        var size = 0.072 * u * context.typeScale, seed = LyricsSeed(context.seed, 2000 + i)
+        var size = (context.isWide ? 0.105 : 0.072) * u * context.typeScale, seed = LyricsSeed(context.seed, 2000 + i)
         let extra = line.words.map { _ in CGFloat(seed.range(0, 0.035)) * u }
         while true {
             let gap = max(0.034 * u, size * 0.5), w = widths(line, size, most)
@@ -1486,7 +1486,7 @@ private final class WebPicture: PictureScene {
             return min(x, y) + 0.02 * u
         }
         // How far the rings reach along each strand: a loose oval inside the screen.
-        let over = context.overDesktop, rx = min(size.width * (over ? 0.40 : 0.47), 1.05 * u), ry = min(size.height * (over ? 0.40 : 0.47), 1.05 * u)
+        let over = context.overDesktop, rx = min(size.width * (over ? 0.40 : 0.47), (context.isWide ? 1.65 : 1.05) * u), ry = min(size.height * (over ? 0.40 : 0.47), 1.05 * u)
         let reach = kept.map { s -> CGFloat in
             let c = CGFloat(cos(s.angle)) / rx, v = CGFloat(sin(s.angle)) / ry
             return min(1 / (c * c + v * v).squareRoot() * CGFloat(seed.range(0.90, 1.04)), edge(s.angle) * 0.94)
@@ -1854,9 +1854,10 @@ private final class ConstellationPicture: PictureScene {
 
     private func make(_ i: Int) -> Figure {
         let words = track.lines[i].words, n = words.count, safe = context.safe
-        let area = CGRect(x: -min(safe.width, 2.5 * u) / 2, y: -min(safe.height * 0.96, 1.5 * u) / 2, width: min(safe.width, 2.5 * u), height: min(safe.height * 0.96, 1.5 * u))
+        let across = min(safe.width, (context.isWide ? 3.2 : 2.5) * u)
+        let area = CGRect(x: -across / 2, y: -min(safe.height * 0.96, 1.5 * u) / 2, width: across, height: min(safe.height * 0.96, 1.5 * u))
         let rtl = Self.isRTL(track.lines[i].text)
-        var size = 0.070 * u * context.typeScale, best = Chart(), os: [Lettering] = [], seed = LyricsSeed(context.seed, 8000 + i)
+        var size = (context.isWide ? 0.092 : 0.070) * u * context.typeScale, best = Chart(), os: [Lettering] = [], seed = LyricsSeed(context.seed, 8000 + i)
         for pass in 0..<6 {
             os = words.map { type($0.text, size: size, width: area.width * 0.96) }
             let ws = os.map(\.width), gap = 0.045 * u

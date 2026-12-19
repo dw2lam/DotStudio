@@ -411,9 +411,12 @@ final class LyricsWindow {
         }
     }
 
-    func update(_ music: MusicSnapshot, settings: MusicSpec, fps: Float, animated: Bool) {
+    /// `canvas`: this display's part of lyrics that span (nil: all of them are here).
+    func update(_ music: MusicSnapshot, settings: MusicSpec, canvas: LyricsCanvas? = nil, fps: Float, animated: Bool) {
         if view.maxFrameRate != fps { view.maxFrameRate = fps }
         let l = settings.lyricsSettings, behind = LyricsWindowsPolicy.ground(mode, l)
+        ground.span = canvas
+        view.overlay.lyricsCanvas = canvas
         ground.set(behind, art: music.artwork, animated: animated)
         shade(behind == .none)
         view.overlay.overDesktop = !LyricsWindowsPolicy.fillsScreen(mode, l)
@@ -510,6 +513,9 @@ final class LyricsWindows: ObservableObject {
     private var libraries: AnyPublisher<Library, Never>?
     private var library: AnyCancellable?
     private var settings = MusicSpec()
+    /// The displays' setups: their spans.
+    private var desk = Library()
+    private var desks: AnyCancellable?
     private var started = false
     private let power = WallpaperPowerMonitor()
     private var sessionAway = false
@@ -543,6 +549,8 @@ final class LyricsWindows: ObservableObject {
     func start() {
         guard !started, let libraries else { return }
         started = true
+        desks = libraries.removeDuplicates { $0.displaySetups == $1.displaySetups }
+            .sink { [weak self] in self?.desk = $0; self?.evaluate() }
         library = libraries.map(\.musicSettings).removeDuplicates()
             .sink { [weak self] in self?.apply($0) }
     }
@@ -551,6 +559,7 @@ final class LyricsWindows: ObservableObject {
     func stop() {
         started = false
         library = nil
+        desks = nil
         halt()
     }
 
@@ -632,15 +641,16 @@ final class LyricsWindows: ObservableObject {
             }
             let drawn = LyricsWindowsPolicy.drawn(settings, mode: mode, palette: music.palette)
             let fps = LyricsWindowsPolicy.frameRate(onBattery: s.onBattery, lowPower: s.lowPowerMode, hot: s.thermalHot)
+            let canvases = canvases(mode, plan.displays)
             for k in plan.displays {
                 guard let screen = screens[k] else { continue }
                 if let w = windows[k] {
                     w.place(screen)
-                    w.update(music, settings: drawn, fps: fps, animated: true)
+                    w.update(music, settings: drawn, canvas: canvases[k], fps: fps, animated: true)
                 } else {
                     let w = LyricsWindow(mode: mode, screen: screen, space: space)
                     windows[k] = w
-                    w.update(music, settings: drawn, fps: fps, animated: false)
+                    w.update(music, settings: drawn, canvas: canvases[k], fps: fps, animated: false)
                     if !dryRun { w.open() }
                 }
             }
@@ -649,6 +659,26 @@ final class LyricsWindows: ObservableObject {
     }
 
     private var lockSpace: LockScreenSpace?
+
+    /// Each display's part where the wallpaper spans: the words go across the same displays (those
+    /// they're allowed on). Over the owner's windows they stay on each display.
+    private func canvases(_ mode: LyricsWindowsPolicy.Mode, _ keys: [String]) -> [String: LyricsCanvas] {
+        guard mode != .floating, keys.count > 1, desk.displaySetups?.isEmpty == false else { return [:] }
+        return Self.canvases(desk, displays: SpanDisplay.current(), shown: keys,
+                             insets: mode == .lockScreen ? Dictionary(uniqueKeysWithValues: keys.map { ($0, LyricsWindowsPolicy.lockInsets(height: 1)) })
+                                 : SpanLayout.edges(desktop: true))
+    }
+
+    static func canvases(_ lib: Library, displays: [SpanDisplay], shown: [String], insets: [String: MusicOverlayLayer.Insets]) -> [String: LyricsCanvas] {
+        let plans = SpanHosting.plan(lib, displays: displays), here = displays.filter { shown.contains($0.key) }
+        var out: [String: LyricsCanvas] = [:], solved: [UUID: SpanLayout] = [:]
+        for k in shown {
+            guard let p = plans[k], let layout = solved[p.groupID] ?? SpanGeometry.solve(p.group, displays: here) else { continue }
+            solved[p.groupID] = layout
+            out[k] = layout.lyricsCanvas(for: k, insets: insets)
+        }
+        return out
+    }
 
     private func plan(_ s: WallpaperPowerMonitor.State, displays: [String]) -> LyricsWindowsPolicy.Plan {
         let now = Date()

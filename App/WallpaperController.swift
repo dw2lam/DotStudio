@@ -958,7 +958,10 @@ final class WallpaperController: ObservableObject {
             if applied != nil { reevaluate(forceDraw: true) }
         }
         for h in hosts.values {
-            h.setMusic(mode: next[h.displayID]?.overlay ?? .hidden, music: musicSnapshot,
+            let mode = next[h.displayID]?.overlay ?? .hidden
+            let canvas = mode == .lyrics && placedKey == nil
+                ? h.key.flatMap { spanPlans[$0]?.layout.lyricsCanvas(for: $0, insets: SpanLayout.edges(desktop: true)) } : nil
+            h.setMusic(mode: mode, canvas: canvas, music: musicSnapshot,
                        settings: specs[h.displayID] ?? ms, animated: animated)
         }
     }
@@ -1486,7 +1489,8 @@ final class WallpaperHost {
     /// Show what's playing above the Metal view (`.hidden` removes the overlay entirely).
     /// The wallpaper's overlay has no ambient motion: no equalizer bounce, no gliding bar,
     /// so WindowServer recomposites it once a second at most.
-    func setMusic(mode: MusicOverlayLayer.Mode, music: MusicSnapshot, settings: MusicSpec, animated: Bool) {
+    /// `canvas`: this display's part of lyrics that span.
+    func setMusic(mode: MusicOverlayLayer.Mode, canvas: LyricsCanvas?, music: MusicSnapshot, settings: MusicSpec, animated: Bool) {
         if mode == .hidden {
             guard let ov = overlay else { return }
             if animated, ov.overlay.isShowing {
@@ -1517,6 +1521,7 @@ final class WallpaperHost {
             container.addSubview(ov, positioned: .above, relativeTo: view)
             overlay = ov
         }
+        ov.overlay.lyricsCanvas = canvas
         ov.overlay.update(mode: mode, music: music, settings: settings, animated: animated && existed)
     }
 

@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.8.1 — Lyrics across your displays
+
+### New
+- **Lyrics span.** When your displays span, lyrics use the whole span instead of one display. This
+  works on the screensaver, the wallpaper, the desktop and the lock screen. Messages puts each side
+  of the conversation on its own display, Payments splits the total from the cards, and most other
+  styles get bigger or wider. On the screensaver and wallpaper, a display that doesn't line up with
+  the others, like a laptop under two monitors, shows the song instead.
+
+### Fixed
+- DotStudio now tells you when a display is still set to macOS's own screensaver. A newly connected
+  display can start out that way, so a spanned screensaver was missing a piece with no explanation.
+
 ## 1.8.0 — Lyrics
 
 ![Turning a knob through the lyrics styles, then the lock screen and the desktop](https://dotstudio.davidlam.online/media/whatsnew/1.8.0.webp)

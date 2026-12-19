@@ -12,6 +12,8 @@ final class LyricsGround: CALayer {
     private(set) var kind = Kind.none
     private let picture = CALayer(), dim = CALayer()
     private var art: CGImage?
+    /// This display's part of a cover that spans several (nil: the whole cover is here).
+    var span: LyricsCanvas? { didSet { if span != oldValue { setNeedsLayout() } } }
     static let fadeSeconds = 0.6
 
     override init() {
@@ -33,7 +35,10 @@ final class LyricsGround: CALayer {
 
     override func layoutSublayers() {
         super.layoutSublayers()
-        picture.frame = bounds
+        if let s = span {
+            let kx = bounds.width / max(s.part.width, 1), ky = bounds.height / max(s.part.height, 1)
+            picture.frame = CGRect(x: -s.part.minX * kx, y: -s.part.minY * ky, width: s.size.width * kx, height: s.size.height * ky)
+        } else { picture.frame = bounds }
         dim.frame = bounds
         mask?.frame = bounds
     }

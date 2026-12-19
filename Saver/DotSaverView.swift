@@ -540,6 +540,8 @@ final class DotSaverView: ScreenSaverView {
         if r.musicUnspanned != unspanned { r.musicUnspanned = unspanned; framesSinceChange = 0 }
         if r.musicBackdrop != p.backdrop { framesSinceChange = 0 }
         r.setMusicBackdrop(p.backdrop, animated: animated)
+        ov.lyricsCanvas = p.overlay == .lyrics && !musicPlaced
+            ? displayKey.flatMap { spanLayout?.lyricsCanvas(for: $0, insets: SpanLayout.edges(desktop: false)) } : nil
         ov.update(mode: p.overlay, music: snap, settings: musicSettings, animated: animated)
         if framesSinceChange == 0 { updateInterval() }   // a held display draws again
     }

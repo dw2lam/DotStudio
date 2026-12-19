@@ -22,7 +22,7 @@ import Foundation
 /// screensaver); "linked" = one `Linked` choice that is both the wallpaper and the screensaver
 /// (an Aerial shown as the screensaver too). That choice's `Content/Choices/0` holds a `Provider` and a
 /// `Configuration` — a nested plist whose `module/relative` is the screensaver's file URL
-/// (".../DotStudio.saver"). Provider "default" means the system default (SystemDefault's).
+/// (".../DotStudio.saver"). Provider "default" is macOS's own screensaver.
 /// The store keeps every Space and display it has ever seen, so only the CURRENT Space of each
 /// CONNECTED display counts (com.apple.spaces), not any old entry that mentions DotStudio.
 enum WallpaperStoreReader {
@@ -57,9 +57,9 @@ enum WallpaperStoreReader {
         func finish(_ m: Module?) -> Bool {
             switch m {
             case .saver(let path)?: return path.contains(saverName)
-            case .systemDefault?:
-                if case .saver(let path)? = system { return path.contains(saverName) }
-                return false
+            // Apple's own, whatever SystemDefault names: a display's new Space starts as "default",
+            // and plays an Aerial though DotStudio is chosen on the others.
+            case .systemDefault?: return false
             case nil: return false
             }
         }
@@ -98,7 +98,7 @@ enum WallpaperStoreReader {
     enum Module: Equatable {
         /// A screensaver module's URL (or anything else naming the choice).
         case saver(String)
-        /// Provider "default": whatever SystemDefault says.
+        /// Provider "default": macOS's own screensaver.
         case systemDefault
     }
 

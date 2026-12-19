@@ -166,7 +166,8 @@ windows cover the desktop, the screen locks or sleeps, or the screensaver starts
   DotStudio sizes each part by the display's real size, so a 14" laptop next to a 27" monitor
   shows the picture at the same scale on both. Drag the displays on the map to match your desk,
   set the bezel gap, and pick **Fill**, **Fit** or **Stretch**. With music in Full Screen, the
-  album art fills the whole span and the cover sits on the display you choose.
+  album art fills the whole span and the cover sits on the display you choose. Lyrics go across
+  all of it.
 
 Settings belong to the display, matched by its name, so plugging it back in brings them back.
 DotStudio also remembers each set of displays you use, such as at home or at work, and switches

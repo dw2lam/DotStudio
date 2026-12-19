@@ -48,6 +48,9 @@ struct LyricSceneContext: Equatable {
 
     /// Type and spacing are multiples of this (MusicGeometry.unit: the height of a 16:10 box).
     var unit: CGFloat { MusicGeometry.unit(size) }
+    /// Far wider than a screen (two displays side by side): styles spread out instead of keeping
+    /// a column in the middle, where the displays meet.
+    var isWide: Bool { safe.width > 2.6 * safe.height }
 }
 
 class LyricScene {

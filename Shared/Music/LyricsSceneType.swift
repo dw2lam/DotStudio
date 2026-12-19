@@ -302,7 +302,7 @@ final class DriftLyricScene: LyricScene {
         let setter = TypeSetter(c.font, weight: .heavy)
         let fill = CGSize(width: min(0.70 * c.typeScale, 0.86) * c.safe.width, height: min(0.55 * c.typeScale, 0.80) * c.safe.height)
         // A very wide screen takes blocks of a readable shape, side by side.
-        let box = CGSize(width: min(fill.width, fill.height * 2.6), height: min(fill.height, fill.width * 1.25))
+        let box = CGSize(width: min(fill.width, fill.height * (c.isWide ? 4.2 : 2.6)), height: min(fill.height, fill.width * 1.25))
         let wide = c.safe.width / c.safe.height
         let ways: [CGFloat] = wide > 2.4 ? [0, -12, 14, -20, 8] : wide < 0.9 ? [-90, -78, -102, -86] : [-90, -52, -104, -18, -78, -122, -36]
         var seed = LyricsSeed(c.seed, 2), way = Int(seed.next() * Double(ways.count)), count = 0
@@ -874,7 +874,7 @@ final class LensLyricScene: LyricScene {
         setter = TypeSetter(c.font, weight: .heavy)
         let k = min(0.92 * c.typeScale, 1) * 0.94
         ry = min(c.safe.height / 2, c.safe.width * 0.46) * k
-        rx = min(c.safe.width / 2 * min(k * 1.12, 0.98), ry * 2.1)
+        rx = min(c.safe.width / 2 * min(k * 1.12, 0.98), ry * (c.isWide ? 3.1 : 2.1))
         pitch = 0.60 * ry; half = 0.285 * ry; caps = 0.365 * ry
         let h = c.colors.highlight
         onBar = 0.2126 * h.r + 0.7152 * h.g + 0.0722 * h.b > 0.32 ? RGBA(h.r * 0.08, h.g * 0.08, h.b * 0.08) : .white
@@ -1208,7 +1208,7 @@ final class StackLyricScene: LyricScene {
         let icons = b.line.words.map { w in context.icons ? LyricsIcons.symbol(for: w.text).flatMap { LyricsIcons.glyph($0) } : nil }
         let widths = zip(b.line.words, icons).map { w, i in max(w.shape.ink.maxX, 0.1) + (i.map { $0.size.width + Self.iconGap } ?? 0) }
         // The biggest type that fits, in as few rows as it takes.
-        var size = min(0.20 * context.unit * context.typeScale, box.height / Self.leading)
+        var size = min((context.isWide ? 0.27 : 0.20) * context.unit * context.typeScale, box.height / Self.leading)
         var set = LyricsText.wrap(widths, space: b.line.space, width: box.width / size)
         for _ in 0..<60 {
             if CGFloat(set.lines.count) * Self.leading * size <= box.height, (set.lines.max() ?? 0) * size <= box.width { break }

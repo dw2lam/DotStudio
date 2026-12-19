@@ -129,6 +129,8 @@ final class MusicOverlayLayer: CALayer {
     private var lyrics: LyricsLayer?
     /// Lyrics floating over the desktop (LyricSceneContext.overDesktop). Set before `update`.
     var overDesktop = false
+    /// This display's part of lyrics that span several (nil: all of them are here). Set before `update`.
+    var lyricsCanvas: LyricsCanvas?
     /// The Lyrics layout's Album Cover backdrop is drawn here, under the words (the app's own
     /// lyrics windows have one of theirs).
     var drawsGround = true
@@ -245,23 +247,32 @@ final class MusicOverlayLayer: CALayer {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         if host.superlayer == nil { addSublayer(host); lyrics = host }
-        if host.frame != bounds { host.frame = bounds }
+        // On a span the layer is a window onto the whole scene: its bounds are this display's part.
+        let whole = lyricsCanvas.map { CGRect(origin: .zero, size: $0.size) } ?? bounds, part = lyricsCanvas?.part ?? bounds
+        let kx = bounds.width / max(part.width, 1), ky = bounds.height / max(part.height, 1)
+        let grow = CGAffineTransform(scaleX: kx, y: ky)
+        if host.bounds != part { host.bounds = part }
+        if host.affineTransform() != grow { host.setAffineTransform(grow) }
+        let middle = CGPoint(x: bounds.midX, y: bounds.midY)
+        if host.position != middle { host.position = middle }
+        if host.masksToBounds != (lyricsCanvas != nil) { host.masksToBounds = lyricsCanvas != nil }
         let spec = settings.lyricsSettings
         let cover = drawsGround && spec.backdropPreference == .cover && !spec.stylePreference.usesArtwork
         if cover || ground != nil {
             let g = ground ?? LyricsGround()
             if g.superlayer == nil { insertSublayer(g, below: host); ground = g }
             if g.frame != bounds { g.frame = bounds }
+            g.span = lyricsCanvas
             g.set(cover ? .cover : .none, art: music.artwork, animated: animated)
         }
         let u = MusicGeometry.unit(bounds.size), margin = 0.05 * u
         let i = safeInsets
-        let safe = CGRect(x: i.left + margin, y: i.bottom + margin, width: bounds.width - i.left - i.right - 2 * margin,
-                          height: bounds.height - i.bottom - max(i.top, notch) - 2 * margin)
+        let safe = lyricsCanvas?.safe ?? CGRect(x: i.left + margin, y: i.bottom + margin, width: bounds.width - i.left - i.right - 2 * margin,
+                                               height: bounds.height - i.bottom - max(i.top, notch) - 2 * margin)
         let song = state.trackID ?? "\(state.title ?? "")\u{1F}\(state.artist ?? "")"
         let style = spec.stylePreference, usesArt = style.usesArtwork
         let context = LyricSceneContext(
-            size: bounds.size, safe: safe, scale: contentsScale,
+            size: whole.size, safe: safe, scale: contentsScale * max(kx, ky),
             colors: spec.colors(palette: spec.matchesCover ? music.palette : []),
             font: spec.fontPreference, typeScale: CGFloat(spec.scale), icons: spec.showsIcons,
             reduceMotion: reduceMotion, seed: LyricsSeed.of(song), title: state.title ?? "", artist: state.artist ?? "",

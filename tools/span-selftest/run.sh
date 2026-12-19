@@ -7,7 +7,7 @@
 # library — a temp store (DOTSTUDIO_STORE_DIR) and a temp home (CFFIXED_USER_HOME).
 # Writes contact sheets (full | stitched | diff ×16) to <outDir>/sheets.
 # usage: tools/span-selftest/run.sh [outDir]      (exit status 0 = all checks passed)
-#        SPAN_SELFTEST_ONLY=geometry|render|time|cost … the solver (no GPU) plus just that part
+#        SPAN_SELFTEST_ONLY=geometry|lyrics|render|time|cost … the solver (no GPU) plus just that part
 set -e
 ROOT="${0:A:h:h:h}"
 BIN="${SPAN_SELFTEST_BUILD:-$ROOT/.dd/span-selftest}"

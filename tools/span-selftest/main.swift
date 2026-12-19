@@ -493,6 +493,106 @@ func hostingChecks() {
 
 geometryChecks()
 hostingChecks()
+// MARK: - Lyrics across a span (Shared/LyricsSpan.swift)
+
+/// The owner's desk: two 32" 4Ks side by side and the laptop under them.
+let deskDisplays = [
+    disp("L", -2184, 1169, 3008, 1692, scale: 2, mm: CGSize(width: 697, height: 392)),
+    disp("R", 824, 1169, 3008, 1692, scale: 2, mm: CGSize(width: 697, height: 392)),
+    disp("M", 0, 0, 1800, 1169, scale: 2, mm: CGSize(width: 302, height: 196), main: true)]
+
+func lyricsChecks() {
+    let one = CGRect(x: 0, y: 0, width: 600, height: 340)
+    check(near(SpanLayout.covered([one, one.offsetBy(dx: 600, dy: 0)]), CGRect(x: 0, y: 0, width: 1200, height: 340), 0.1), "lyrics: two side by side cover both")
+    check(near(SpanLayout.covered([one, one.offsetBy(dx: 620, dy: 0)]), CGRect(x: 0, y: 0, width: 1220, height: 340), 0.1), "lyrics: …across a bezel gap")
+    check(near(SpanLayout.covered([one, one.offsetBy(dx: 900, dy: 0)]), one, 0.1), "lyrics: …not across half a desk")
+    check(near(SpanLayout.covered([one, one.offsetBy(dx: 0, dy: 340)]), CGRect(x: 0, y: 0, width: 600, height: 680), 0.1), "lyrics: stacked")
+    check(near(SpanLayout.covered([one, CGRect(x: 600, y: 60, width: 400, height: 225)]), CGRect(x: 0, y: 60, width: 1000, height: 225), 0.1),
+          "lyrics: a smaller neighbour: the band they share")
+
+    guard let l = SpanGeometry.solve(group(["L", "R", "M"]), displays: deskDisplays) else { check(false, "lyrics: the desk solves"); return }
+    check(l.showsLyrics("L") && l.showsLyrics("R") && !l.showsLyrics("M"), "lyrics: the two monitors carry the words, the laptop under them doesn't")
+    let a = l.lyricsCanvas(for: "L"), b = l.lyricsCanvas(for: "R")
+    check(l.lyricsCanvas(for: "M") == nil, "lyrics: no part for the laptop")
+    if let a, let b {
+        check(a.size == b.size && a.safe == b.safe, "lyrics: the same scene worked out on both")
+        check(near(a.part.maxX, b.part.minX, 0.5) && near(a.part.union(b.part), CGRect(origin: .zero, size: a.size), 0.5), "lyrics: the parts tile it")
+        check(a.safe.width > 2.6 * a.safe.height, "lyrics: wide enough for the styles to spread out")
+    } else { check(false, "lyrics: parts for both monitors") }
+    let words = MusicPresentation(overlay: .lyrics, backdrop: .black)
+    let shown = ["L", "R", "M"].map { SpanGeometry.presentation(words, member: $0, layout: l) }
+    check(shown[0] == words && shown[1] == words, "lyrics: drawn on both monitors")
+    check({ if case .full = shown[2].overlay { return true }; return false }() && shown[2].backdrop == .black, "lyrics: the laptop shows the song")
+    let lock = Dictionary(uniqueKeysWithValues: ["L", "R", "M"].map { ($0, MusicOverlayLayer.Insets(top: 0.28, bottom: 0.25)) })
+    if let k = l.lyricsCanvas(for: "L", insets: lock), let a {
+        check(k.size == a.size && k.safe.minY > 0.25 * k.size.height && k.safe.maxY < 0.72 * k.size.height, "lyrics: between the lock screen's clock and password")
+    }
+
+    // Each display's overlay, side by side, is the one scene.
+    guard let a, let b else { return }
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    var st = MusicState()
+    st.title = LyricsDemo.title; st.artist = LyricsDemo.artist; st.trackID = "demo"
+    st.isPlaying = false; st.pausedAt = now.timeIntervalSince1970      // held: the song doesn't move on between two displays' drawings
+    st.duration = 600; st.updatedAt = now.timeIntervalSince1970; st.lyricsStatus = .word
+    func draw(_ c: LyricsCanvas?, _ size: CGSize, _ spec: MusicSpec, mode: MusicOverlayLayer.Mode = .lyrics, at t: Double, pixels k: CGFloat = 1) -> CGContext {
+        var s = st; s.position = t; s.positionAt = now.timeIntervalSince1970
+        let o = MusicOverlayLayer()
+        o.ambientMotion = false; o.contentsScale = k
+        o.frame = CGRect(origin: .zero, size: size)
+        o.lyricsCanvas = c
+        o.update(mode: mode, music: MusicSnapshot(state: s, artwork: LyricsDemo.artwork, lyrics: LyricsDemo.track, revision: 1), settings: spec, now: now, animated: false)
+        o.lyricsFrame(now: now)
+        let g = CGContext(data: nil, width: Int(size.width * k), height: Int(size.height * k), bitsPerComponent: 8, bytesPerRow: 0,
+                          space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        g.setFillColor(CGColor(gray: 0, alpha: 1)); g.fill(CGRect(x: 0, y: 0, width: g.width, height: g.height))
+        g.scaleBy(x: k, y: k)
+        o.render(in: g)
+        return g
+    }
+    let dir = URL(fileURLWithPath: outDir).appendingPathComponent("lyrics", isDirectory: true)
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    for style in LyricsStyle.allCases {
+        var spec = MusicSpec(), ls = LyricsSpec()
+        ls.style = style; spec.setShow(.lyrics); spec.lyrics = ls
+        var worst = 0.0, busy = (0, 0)
+        for t in [8.2, 17.6] {
+            // The same screen size for both: whole points, so the pixels can be compared.
+            let w = Int(a.size.width / 2), h = Int(a.size.height)
+            let halves = [0, 1].map { i in LyricsCanvas(size: CGSize(width: 2 * w, height: h), safe: a.safe, part: CGRect(x: i * w, y: 0, width: w, height: h)) }
+            let whole = draw(LyricsCanvas(size: halves[0].size, safe: a.safe, part: CGRect(origin: .zero, size: halves[0].size)), halves[0].size, spec, at: t)
+            for (i, half) in halves.enumerated() {
+                let part = draw(half, CGSize(width: w, height: h), spec, at: t)
+                if ProcessInfo.processInfo.environment["SPAN_LYRICS_HALVES"] != nil {
+                    try? NSBitmapImageRep(cgImage: part.makeImage()!).representation(using: .png, properties: [:])!.write(to: dir.appendingPathComponent("half-\(style.rawValue)-\(t)-\(i).png"))
+                    if i == 0 { try? NSBitmapImageRep(cgImage: whole.makeImage()!).representation(using: .png, properties: [:])!.write(to: dir.appendingPathComponent("half-\(style.rawValue)-\(t)-whole.png")) }
+                }
+                let p = part.data!.assumingMemoryBound(to: UInt8.self), q = whole.data!.assumingMemoryBound(to: UInt8.self)
+                var sum = 0, lit = 0
+                for y in 0..<h { for x in 0..<w * 4 {
+                    let u = Int(p[y * part.bytesPerRow + x]), v = Int(q[y * whole.bytesPerRow + i * w * 4 + x])
+                    sum += abs(u - v); if u > 100, x % 4 != 3 { lit += 1 }
+                } }
+                worst = max(worst, Double(sum) / Double(w * h * 3))
+                if i == 0 { busy.0 += lit } else { busy.1 += lit }
+            }
+        }
+        check(worst < 0.6, "lyrics \(style.rawValue): two displays' parts make the one picture (mean \(String(format: "%.3f", worst))/255)")
+        check(busy.0 > 0 && busy.1 > 0, "lyrics \(style.rawValue): something on both displays")
+        // The whole desk, for a person to look at: a fifth of real size, every display as it draws.
+        let k: CGFloat = 0.2, box = CGSize(width: 6016 * k, height: (1692 + 1169 * 302 / 1800 / (697 / 3008)) * k)
+        let desk = CGContext(data: nil, width: Int(box.width), height: Int(box.height), bitsPerComponent: 8, bytesPerRow: 0,
+                             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        desk.setFillColor(CGColor(gray: 0.22, alpha: 1)); desk.fill(CGRect(origin: .zero, size: box))
+        for (key, c, shows) in [("L", a, shown[0]), ("R", b, shown[1]), ("M", nil as LyricsCanvas?, shown[2])] {
+            let d = deskDisplays.first { $0.key == key }!, r = l.member(key)!.rectMM, f = box.width / l.canvasMM.width
+            let g = draw(c, d.frame.size, spec, mode: shows.overlay, at: 17.6, pixels: 0.5)
+            desk.draw(g.makeImage()!, in: CGRect(x: r.minX * f, y: box.height - r.maxY * f, width: r.width * f, height: r.height * f).insetBy(dx: 1.5, dy: 1.5))
+        }
+        try? NSBitmapImageRep(cgImage: desk.makeImage()!).representation(using: .png, properties: [:])!.write(to: dir.appendingPathComponent("\(style.rawValue).png"))
+    }
+}
+
 if onlyGeometry {
     print("\(passed) passed, \(failed) failed")
     exit(failed == 0 ? 0 : 1)
@@ -1067,6 +1167,7 @@ func costChecks() {
 }
 
 let only = ProcessInfo.processInfo.environment["SPAN_SELFTEST_ONLY"]
+if only == nil || only == "lyrics" { lyricsChecks() }
 if only == nil || only == "render" { renderChecks() }
 if only == "veil" { fitVeilMusic() }
 if only == nil || only == "time" { timeChecks() }

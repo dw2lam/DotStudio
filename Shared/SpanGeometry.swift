@@ -533,14 +533,18 @@ enum SpanGeometry {
     /// Music's presentation on one member of a span: the backdrop spans (every member draws its
     /// part of it — the renderer's falloff centres it on the music display); the foreground shows
     /// on one display only — Full Screen's on the music display, Compact's on the member
-    /// `cardPlacement` picks, in the matching corner of that display.
+    /// `cardPlacement` picks, in the matching corner of that display. Lyrics span.
     static func presentation(_ p: MusicPresentation, member key: String, layout: SpanLayout) -> MusicPresentation {
         var out = p
         switch p.overlay {
         case .hidden:
             break
-        case .full, .lyrics:
+        case .full:
             if !layout.showsMusicForeground(key) { out.overlay = .hidden }
+        case .lyrics:
+            // The words are one picture across the displays (LyricsSpan.swift); one with no part
+            // in it shows the song.
+            if !layout.showsLyrics(key) { out.overlay = .full(MusicSceneOptions()) }
         case .card(let c):
             if let place = cardPlacement(c, layout: layout), place.key == key {
                 out.overlay = .card(corner(for: place.anchor))

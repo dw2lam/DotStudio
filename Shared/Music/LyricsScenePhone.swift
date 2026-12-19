@@ -468,12 +468,13 @@ final class ThreadLyricScene: LyricScene {
     override init(track: LyricsTrack, context c: LyricSceneContext) {
         super.init(track: track, context: c)
         let u = c.unit, s = c.safe, small = min(max(c.typeScale, 0.8), 1.25) * 0.025 * u
-        let em = 0.067 * u * c.typeScale, pad = CGSize(width: 0.44 * em, height: 0.30 * em)
-        let wide = min(s.width * 0.96, 1.30 * u)
+        let em = (c.isWide ? 0.088 : 0.067) * u * c.typeScale, pad = CGSize(width: 0.44 * em, height: 0.30 * em)
+        // On a desk of displays one side of the conversation is on each half.
+        let wide = c.isWide ? min(s.width * 0.80, 3.4 * u) : min(s.width * 0.96, 1.30 * u)
         column = CGRect(x: s.midX - wide / 2, y: s.minY, width: wide, height: s.height)
         floor = s.minY + 0.075 * s.height
         dotsHeight = em * 1.2 + 2 * pad.height
-        let most = wide * min(0.76 * max(c.typeScale, 1), 0.9) - 2 * pad.width
+        let most = (c.isWide ? wide * 0.47 : wide * min(0.76 * max(c.typeScale, 1), 0.9)) - 2 * pad.width
 
         var coin = LyricsSeed(c.seed, 1)
         var side = coin.next() < 0.5, left = 0, lastReaction = -3, lastStamp = 0, y: CGFloat = 0
@@ -738,12 +739,15 @@ final class PaymentsLyricScene: LyricScene {
         guard !track.lines.isEmpty else { return }
         let u = c.unit, s = c.safe, small = min(max(c.typeScale, 0.8), 1.25), still = c.reduceMotion
         minor = 0.027 * u * small
-        let em = 0.062 * u * c.typeScale
+        let em = (c.isWide ? 0.080 : 0.062) * u * c.typeScale
         pad = 0.036 * u; tile = 0.074 * u * small; foot = minor * 1.5 + pad
         let beside = s.width > s.height * 1.2
-        let wide = min(s.width, beside ? 1.50 * u : 1.36 * u), left = s.midX - wide / 2
-        let panelWidth = beside ? 0.42 * u : wide, panelHeight = beside ? 0.34 * u : 0.22 * u
-        area = beside ? CGRect(x: left + panelWidth + 0.07 * u, y: s.minY, width: wide - panelWidth - 0.07 * u, height: s.height)
+        // On a desk of displays: the total on one half, the payments on the other.
+        let big: CGFloat = c.isWide ? 2 : 1, mid = 0.10 * u
+        let wide = min(s.width, beside ? 1.50 * u : 1.36 * u), panelWidth = beside ? 0.42 * big * u : wide
+        let left = c.isWide ? s.midX - mid - min(1.10 * u, s.width / 2 - mid) : s.midX - wide / 2
+        let panelHeight = beside ? 0.34 * big * u : 0.22 * u
+        area = c.isWide ? CGRect(x: s.midX + mid, y: s.minY, width: min(1.25 * u, s.width / 2 - mid), height: s.height) : beside ? CGRect(x: left + panelWidth + 0.07 * u, y: s.minY, width: wide - panelWidth - 0.07 * u, height: s.height)
             : CGRect(x: left, y: s.minY, width: wide, height: s.height - panelHeight - 0.05 * u)
         floor = s.minY + (beside ? 0.10 : 0.06) * area.height
         // Large type needs the whole width: the amount moves down beside the name.
@@ -777,13 +781,13 @@ final class PaymentsLyricScene: LyricScene {
         let grey = RGBA(0.58, 0.59, 0.64)
         let title = PhoneKit.label("Spent tonight", size: minor, weight: .medium, color: grey, scale: c.scale, width: panelWidth)
         let reelWidth = beside ? panelWidth : wide * 0.52
-        total = PhoneReels(size: 0.12 * u, width: reelWidth, most: sum, color: .white, scale: c.scale, still: still)
+        total = PhoneReels(size: 0.12 * big * u, width: reelWidth, most: sum, color: .white, scale: c.scale, still: still)
         count = PhoneFigures(size: minor, weight: .medium, color: grey, scale: c.scale, fromRight: false, extra: "payments of")
         let topY = beside ? s.midY + panelHeight / 2 : s.maxY
         title.position = CGPoint(x: left + title.bounds.width / 2, y: topY - title.bounds.height / 2)
         total.layer.position = CGPoint(x: left, y: topY - title.bounds.height - 0.012 * u - total.height)
         let base = total.layer.position.y - 0.015 * u
-        bars = beside ? CGRect(x: left, y: base - 0.12 * u, width: panelWidth, height: 0.085 * u)
+        bars = beside ? CGRect(x: left, y: base - 0.12 * big * u, width: panelWidth, height: 0.085 * big * u)
             : CGRect(x: left + wide * 0.58, y: total.layer.position.y + 0.02 * u, width: wide * 0.42, height: 0.10 * u)
         count.layer.position = CGPoint(x: left, y: beside ? bars.minY - minor * 1.7 : base - minor)
         let n = payments.count, step = bars.width / CGFloat(max(n, 12))
@@ -1533,9 +1537,9 @@ final class NoticesLyricScene: LyricScene {
         super.init(track: track, context: c)
         guard !track.lines.isEmpty else { return }
         let u = c.unit, s = c.safe, small = min(max(c.typeScale, 0.8), 1.25)
-        wide = min(s.width * 0.97, 1.24 * u); pad = 0.034 * u; tile = 0.088 * u * small; minor = 0.027 * u * small; dial = 0.165 * u * small
+        wide = min(s.width * 0.97, (c.isWide ? 1.75 : 1.24) * u); pad = 0.034 * u; tile = 0.088 * u * small; minor = 0.027 * u * small; dial = 0.165 * u * small
         ceiling = s.maxY - minor * 2.4
-        let em = 0.070 * u * c.typeScale, gap = 0.018 * u
+        let em = (c.isWide ? 0.092 : 0.070) * u * c.typeScale, gap = 0.018 * u
         var sender = Int(c.seed % UInt64(Self.senders.count)), lastRing = -2
         for (i, line) in track.lines.enumerated() {
             var r = LyricsSeed(c.seed, 3000 + i)

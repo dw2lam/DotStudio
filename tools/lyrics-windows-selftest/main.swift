@@ -148,6 +148,31 @@ do {
     check(l.hiddenDisplays == nil, "every display back on: nothing stored")
 }
 
+// MARK: Across a span (the wallpaper's)
+
+do {
+    func panel(_ key: String, _ x: CGFloat, main: Bool = false) -> SpanDisplay {
+        SpanDisplay(key: key, frame: CGRect(x: x, y: 0, width: 2560, height: 1440), pixels: CGSize(width: 5120, height: 2880), scale: 2,
+                    physicalMM: CGSize(width: 597, height: 336), rotation: 0, isMain: main, mirrorOf: nil, name: key)
+    }
+    let a = panel("A", 0, main: true), b = panel("B", 2560), c = panel("C", 5120)
+    var lib = DefaultPresets.makeLibrary(), setup = DisplaySetup(displays: ["A", "B", "C"], names: [:])
+    let gid = setup.span(["A", "B"], style: lib.presets[1].id)!
+    lib.displaySetups = [setup]
+    let both = LyricsWindows.canvases(lib, displays: [a, b, c], shown: ["A", "B", "C"], insets: [:])
+    check(Set(both.keys) == ["A", "B"] && both["A"]?.size == both["B"]?.size, "lyrics go across the wallpaper's span; a display outside it has its own")
+    check(abs((both["A"]?.part.maxX ?? 0) - (both["B"]?.part.minX ?? 9)) < 1, "each window has its side of them")
+    let i = Policy.lockInsets(height: 1), lock = LyricsWindows.canvases(lib, displays: [a, b, c], shown: ["A", "B", "C"], insets: ["A": i, "B": i])
+    if let l = lock["A"] {
+        check(l.safe.maxY <= (1 - i.top) * l.size.height && l.safe.minY >= i.bottom * l.size.height, "on the lock screen they keep clear of the clock and the password")
+    } else { check(false, "on the lock screen they keep clear of the clock and the password") }
+    let alone = LyricsWindows.canvases(lib, displays: [a, b, c], shown: ["A", "C"], insets: [:])
+    check(alone["A"].map { $0.part.width == $0.size.width } ?? true, "one of the span's displays alone shows all the words")
+    setup.spans[setup.spans.firstIndex { $0.id == gid }!].covers = .screensaver
+    lib.displaySetups = [setup]
+    check(LyricsWindows.canvases(lib, displays: [a, b, c], shown: ["A", "B", "C"], insets: [:]).isEmpty, "a span of the screensaver only leaves the desktop's alone")
+}
+
 // MARK: The lock-screen route's symbols (looked up, never called)
 
 print("lock screen")
