@@ -108,7 +108,7 @@ struct ContentView: View {
             GeometryReader { geo in
                 Color.clear.sheet(isPresented: Binding(get: { whatsNew.isPending && whatsNewCanShow },
                                                        set: { if !$0 { whatsNew.dismiss() } })) {
-                    WhatsNewSheet(releases: whatsNew.releases, windowSize: geo.size,
+                    WhatsNewSheet(releases: whatsNew.releases, earlier: whatsNew.earlier, windowSize: geo.size,
                                   onContinue: { whatsNew.dismiss() },
                                   onSeeAll: { whatsNew.showAllUpdates(model: model) })
                         .environment(\.console, isConsole)

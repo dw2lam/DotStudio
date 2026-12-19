@@ -18,6 +18,7 @@
 //  The once-only rule (WhatsNew.decide):
 //    • The running version is newer than `changelogSeenVersion` and the changelog has an entry
 //      for it → the entries after the seen version up to the running one, newest first.
+//      When that's only the running version's, the release before it follows under "Earlier".
 //    • Nothing seen yet: a fresh install (onboarding never finished) records the version and
 //      shows nothing — onboarding covers the first run; an existing user (onboarding done, from
 //      before this feature) gets the running version's entry.
@@ -114,6 +115,11 @@ struct Changelog: Equatable {
 
     func release(for version: String) -> Release? {
         releases.first { AppVersion.compare($0.version, version) == .orderedSame }
+    }
+
+    /// The newest release older than `version` that has notes.
+    func release(before version: String) -> Release? {
+        releases.first { AppVersion.compare($0.version, version) == .orderedAscending && !$0.isEmpty }
     }
 }
 
@@ -380,6 +386,9 @@ enum WhatsNew {
     struct Decision: Equatable {
         /// Newest first; empty = show nothing.
         var show: [Changelog.Release] = []
+        /// One release to show: the one before it, under it (a small update right after a big one
+        /// still tells of the big one). Several already reach back.
+        var earlier: Changelog.Release?
         /// Write this as the seen version now (fresh install, nothing to show); a shown sheet
         /// records `running` as it appears.
         var recordNow: String?
@@ -393,7 +402,7 @@ enum WhatsNew {
             guard priorUse, let entry = changelog.release(for: running), !entry.isEmpty else {
                 return Decision(recordNow: running)
             }
-            return Decision(show: [entry])
+            return Decision(show: [entry], earlier: changelog.release(before: running))
         }
         guard AppVersion.compare(running, seen) == .orderedDescending else { return Decision() }
         guard changelog.release(for: running) != nil else { return Decision(recordNow: running) }
@@ -402,7 +411,8 @@ enum WhatsNew {
                 && AppVersion.compare($0.version, running) != .orderedDescending
                 && !$0.isEmpty
         }
-        return since.isEmpty ? Decision(recordNow: running) : Decision(show: Array(since.prefix(maxShown)))
+        guard !since.isEmpty else { return Decision(recordNow: running) }
+        return Decision(show: Array(since.prefix(maxShown)), earlier: since.count == 1 ? changelog.release(before: since[0].version) : nil)
     }
 
     /// Where the seen version is kept: the app's defaults, or DOTSTUDIO_WHATSNEW_DEFAULTS' suite.
@@ -431,6 +441,8 @@ enum WhatsNew {
         /// The releases to show (newest first). Kept after the sheet closes, so it doesn't
         /// empty while it animates away.
         @Published private(set) var releases: [Changelog.Release] = []
+        /// The one before them, when there's only one to show.
+        @Published private(set) var earlier: Changelog.Release?
         /// The sheet is waiting to be shown (or up).
         @Published private(set) var isPending = false
         /// Settings › Updates should scroll to the release notes as it opens ("See All Updates").
@@ -448,6 +460,7 @@ enum WhatsNew {
             if let v = decision.recordNow { WhatsNew.record(v, in: d) }
             if !decision.show.isEmpty {
                 releases = decision.show
+                earlier = decision.earlier
                 isPending = true
             }
         }
@@ -615,8 +628,10 @@ extension WhatsNew {
         func shown(_ d: Decision) -> [String] { d.show.map(\.version) }
         var d = decide(running: "1.6.9", seen: "1.6.8", priorUse: true, changelog: log)
         check(shown(d) == ["1.6.9"] && d.recordNow == nil, "one version up: that entry")
+        check(d.earlier?.version == "1.6.8", "…with the release before it under it")
         d = decide(running: "1.6.9", seen: "1.6.5", priorUse: true, changelog: log)
         check(shown(d) == ["1.6.9", "1.6.8", "1.6.7", "1.6.6"], "skipped versions: every entry since, newest first")
+        check(d.earlier == nil, "…and nothing more under them")
         d = decide(running: "1.6.9", seen: "1.6.9", priorUse: true, changelog: log)
         check(d == Decision(), "same version: nothing")
         d = decide(running: "1.6.8", seen: "1.6.9", priorUse: true, changelog: log)
@@ -625,6 +640,9 @@ extension WhatsNew {
         check(d.show.isEmpty && d.recordNow == "1.6.9", "fresh install: nothing shown, version recorded")
         d = decide(running: "1.6.9", seen: nil, priorUse: true, changelog: log)
         check(shown(d) == ["1.6.9"], "existing user, nothing recorded yet: the running version's entry")
+        check(d.earlier?.version == "1.6.8", "…with the release before it under it")
+        d = decide(running: "1.6.5", seen: "1.6.4", priorUse: true, changelog: log)
+        check(shown(d) == ["1.6.5"] && d.earlier == nil, "the oldest entry has none before it")
         d = decide(running: "1.7.0", seen: "1.6.8", priorUse: true, changelog: log)
         check(d.show.isEmpty && d.recordNow == "1.7.0", "no entry for the running version: nothing, recorded")
         let long = Changelog.parse((0..<12).reversed().map { "## 2.\($0).0 — R\($0)\n- x" }.joined(separator: "\n"))

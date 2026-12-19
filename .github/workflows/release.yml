@@ -184,4 +184,4 @@ jobs:
             --title "DotStudio ${GITHUB_REF_NAME#v}" \
             --generate-notes \
             --notes "> **New install:** DotStudio isn't notarized. Drag it to Applications, open it once, then go to **System Settings → Privacy & Security** and click **Open Anyway**. $HEAD
-          $(awk "/^## ${GITHUB_REF_NAME#v}/{f=1;next} /^## /{f=0} f" CHANGELOG.md 2>/dev/null || true)"
+          $(awk -v v="${GITHUB_REF_NAME#v}" '/^## /{ if (n==1) {n=2; print "---\n\n## Earlier: " substr($0,4); next} if (n==2) exit; if ($2==v) n=1; next } n' CHANGELOG.md 2>/dev/null || true)"

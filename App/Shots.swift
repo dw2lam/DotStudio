@@ -929,9 +929,14 @@ enum UIShots {
         for (tag, count) in [("single", 1), ("multi", 3)] {
             s.append(Screen(name: "whatsnew-\(tag)", frame: .fixed(CGSize(width: WhatsNewSheet.width, height: 640)),
                             prepare: pinVersion, view: { _ in
-                AnyView(WhatsNewSheet(releases: Array(notes.prefix(count)), onContinue: {}, onSeeAll: {}))
+                AnyView(WhatsNewSheet(releases: Array(notes.prefix(count)), earlier: count == 1 ? notes.dropFirst().first : nil, onContinue: {}, onSeeAll: {}))
             }))
         }
+        // The whole of one update's notes with the release before it (taller than the sheet ever is)
+        s.append(Screen(name: "whatsnew-earlier", frame: .fixed(CGSize(width: WhatsNewSheet.width, height: 1700)), prepare: pinVersion, view: { _ in
+            AnyView(WhatsNewSheet(releases: Array(notes.prefix(1)), earlier: notes.dropFirst().first, fullHeight: 1700,
+                                  onContinue: {}, onSeeAll: {}))
+        }))
         s.append(Screen(name: "settings-pane-updates-notes", frame: .fit(width: 860, minHeight: 1500),
                         prepare: { st in pinVersion(st); st.model.settingsPane = .updates },
                         view: { _ in AnyView(SettingsView().frame(width: 860, height: 1500)) }))

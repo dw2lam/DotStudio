@@ -223,6 +223,10 @@ private struct ChangelogItemView: View {
 struct WhatsNewSheet: View {
     /// Newest first: one release, or every release since the last one seen.
     let releases: [Changelog.Release]
+    /// With one release: the one before it, under "Earlier".
+    var earlier: Changelog.Release?
+    /// Renders: taller than a window gives, to see every line.
+    var fullHeight: CGFloat?
     var windowSize: CGSize = CGSize(width: 1100, height: 760)
     let onContinue: () -> Void
     let onSeeAll: () -> Void
@@ -245,7 +249,7 @@ struct WhatsNewSheet: View {
         Group {
             if console { consoleBody } else { classicBody }
         }
-        .frame(width: min(Self.width, max(windowSize.width - 40, 420)), height: Self.height(for: windowSize))
+        .frame(width: min(Self.width, max(windowSize.width - 40, 420)), height: fullHeight ?? Self.height(for: windowSize))
         // Esc closes it too (Return is Continue).
         .background {
             Button("Close", action: onContinue)
@@ -299,6 +303,23 @@ struct WhatsNewSheet: View {
                                 .accessibilityElement(children: .combine)
                                 .accessibilityAddTraits(.isHeader)
                             }
+                            ChangelogReleaseBody(release: r)
+                        }
+                    }
+                    if let r = earlier {
+                        VStack(alignment: .leading, spacing: Space.m) {
+                            Divider().padding(.bottom, Space.xs)
+                            VStack(alignment: .leading, spacing: Space.xxs) {
+                                Text("Earlier").textRole(.calloutEmphasis).foregroundStyle(.secondary)
+                                HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+                                    Text(r.label).textRole(.sectionTitle).monospacedDigit()
+                                    if !r.title.isEmpty {
+                                        Text(r.title).textRole(.sectionTitle).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            .accessibilityElement(children: .combine)
+                            .accessibilityAddTraits(.isHeader)
                             ChangelogReleaseBody(release: r)
                         }
                     }
@@ -371,6 +392,20 @@ struct WhatsNewSheet: View {
                         }
                     } else if let r = newest {
                         ChangelogReleaseBody(release: r)
+                    }
+                    if let r = earlier {
+                        ConsoleModule {
+                            Text("earlier").textRole(.legend).foregroundStyle(ConsoleInk.legend)
+                            HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+                                ConsoleTag(text: r.label, fill: nil)
+                                if !r.title.isEmpty {
+                                    Text(r.title).textRole(.consoleHeadline).foregroundStyle(ConsoleInk.ink).wrapping()
+                                }
+                            }
+                            .accessibilityElement(children: .combine)
+                            .accessibilityAddTraits(.isHeader)
+                            ChangelogReleaseBody(release: r)
+                        }
                     }
                 }
                 .padding(Space.l)
