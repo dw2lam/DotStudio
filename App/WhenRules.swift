@@ -235,8 +235,9 @@ struct RuleChipRow: View {
 
 // MARK: - The sentence editor
 
-/// What the sentence editor holds: one test, a time of day and one style (the common rule). A
-/// rule with more (made by an assistant) keeps its other tests when only the style or name changes.
+/// What the sentence editor holds: one test, a time of day and one style (the common rule). A rule
+/// with more (made by an assistant) keeps the rest as it is, and so does whatever isn't edited here:
+/// its other tests and how they combine, its other styles, its hold.
 struct RuleDraft: Equatable {
     var id: UUID
     var name: String
@@ -248,9 +249,10 @@ struct RuleDraft: Equatable {
     var text: String
     var timeOfDay: String?
     var style: UUID?
-    var hold: Double?
-    var extraClauses: [RuleClause] = []
-    var enabled = true
+    /// The test's further values ("between 20 and 30": 30), said after the field.
+    private(set) var moreValues: [JSONValue] = []
+    /// The rule as it was opened (nil: a new one).
+    private(set) var original: PlayRule?
 
     init(new lib: Library) {
         id = UUID(); name = ""; signal = "weather.condition"; op = .in; number = 0
@@ -260,45 +262,86 @@ struct RuleDraft: Equatable {
 
     init(_ r: PlayRule, in lib: Library) {
         self.init(new: lib)
-        id = r.id; name = r.name; timeOfDay = r.when.timeOfDay; style = r.play.first; hold = r.holdMinutes; enabled = r.enabled
-        let cs = r.when.clauses
-        guard let c = cs.first else { return }
-        extraClauses = Array(cs.dropFirst())
+        id = r.id; name = r.name; timeOfDay = r.when.timeOfDay; style = r.play.first; original = r
+        guard let c = r.when.clauses.first else { return }
         signal = c.signal; op = c.op
-        switch c.value {
+        switch c.value ?? c.values?.first {
         case .number(let d): number = d
         case .integer(let i): number = Double(i)
-        case .bool(let b): yes = b
+        case .bool(let b): yes = b == (c.op != .neq)      // "isn't no" is said as "is yes"
         case .string(let s): words = [s]; text = s
         default: break
         }
         if let vs = c.values {
             let ws = vs.compactMap { j -> String? in if case .string(let s) = j { return s } else { return nil } }
             if !ws.isEmpty { words = Set(ws) }
-            if case .number(let d)? = vs.first { number = d }
+            moreValues = Array(vs.dropFirst())
         }
     }
 
+    /// Tests and styles the rule has beyond the sentence.
+    var extraTests: Int { max((original?.when.clauses.count ?? 0) - 1, 0) }
+    var extraStyles: Int { max((original?.play.count ?? 0) - 1, 0) }
+
     func rule(in lib: Library) -> PlayRule {
-        let type = lib.signalInfo(signal)?.type ?? .number
-        let clause: RuleClause
-        switch type {
-        case .number: clause = RuleClause(signal: signal, op: op == .lt ? .lt : .gt, value: .number(number))
-        case .bool: clause = RuleClause(signal: signal, op: .eq, value: .bool(yes))
-        case .string:
-            if lib.signalInfo(signal)?.options != nil {
-                let ws = words.sorted()
-                clause = ws.count == 1 ? RuleClause(signal: signal, op: .eq, value: .string(ws[0]))
-                    : RuleClause(signal: signal, op: .in, values: ws.map { .string($0) })
-            } else {
-                clause = RuleClause(signal: signal, op: .eq, value: .string(text.trimmingCharacters(in: .whitespaces)))
-            }
+        guard let original else {
+            let c = clause(in: lib)
+            return named(PlayRule(id: id, name: name, when: RuleCondition(all: [c], timeOfDay: timeOfDay),
+                                  play: style.map { [$0] } ?? []), in: lib)
         }
-        var r = PlayRule(id: id, name: name, enabled: enabled,
-                         when: RuleCondition(all: [clause] + extraClauses, timeOfDay: timeOfDay),
-                         play: style.map { [$0] } ?? [], holdMinutes: hold)
-        if r.name.trimmingCharacters(in: .whitespaces).isEmpty { r.name = String(RuleText.clause(clause, in: lib).prefix(60)) }
+        // Only what was edited changes, on the rule as it is now (its switch may have moved).
+        var r = lib.rules?.first { $0.id == id } ?? original
+        let was = RuleDraft(original, in: lib)
+        if name != was.name { r.name = name }
+        if timeOfDay != was.timeOfDay { r.when.timeOfDay = timeOfDay }
+        if let style, style != was.style { r.play = [style] + r.play.dropFirst().filter { $0 != style } }
+        if !saysSameTest(as: was) {
+            let c = clause(in: lib)
+            if r.when.all?.isEmpty == false { r.when.all?[0] = c }
+            else if r.when.any?.isEmpty == false { r.when.any?[0] = c }
+            else { r.when.all = [c] }
+        }
+        return named(r, in: lib)
+    }
+
+    /// A rule without a name takes its first test's words.
+    private func named(_ r: PlayRule, in lib: Library) -> PlayRule {
+        guard r.name.trimmingCharacters(in: .whitespaces).isEmpty, let c = r.when.clauses.first else { return r }
+        var r = r
+        r.name = String(RuleText.clause(c, in: lib).prefix(60))
         return r
+    }
+
+    private func saysSameTest(as d: RuleDraft) -> Bool {
+        guard signal == d.signal, op == d.op, number == d.number else { return false }
+        return words == d.words && yes == d.yes && text == d.text
+    }
+
+    /// The test the sentence says.
+    private func clause(in lib: Library) -> RuleClause {
+        func test(_ v: JSONValue) -> RuleClause {
+            if op == .in || op == .between { return RuleClause(signal: signal, op: op, values: [v] + moreValues) }
+            return RuleClause(signal: signal, op: op, value: v)
+        }
+        let info = lib.signalInfo(signal)
+        switch info?.type ?? .number {
+        case .number: return test(.number(number))
+        case .bool: return RuleClause(signal: signal, op: .eq, value: .bool(yes))
+        case .string:
+            guard info?.options != nil else { return test(.string(text.trimmingCharacters(in: .whitespaces))) }
+            let ws = words.sorted()
+            guard ws.count == 1 else { return RuleClause(signal: signal, op: .in, values: ws.map { .string($0) }) }
+            return RuleClause(signal: signal, op: op == .neq ? .neq : .eq, value: .string(ws[0]))
+        }
+    }
+
+    /// Another signal: its test starts over.
+    mutating func pick(_ id: String, in lib: Library) {
+        signal = id
+        let info = lib.signalInfo(id)
+        op = info?.type == .number ? .gt : .eq
+        if info?.type == .number, let r = info?.range { number = (r.lowerBound + (r.upperBound - r.lowerBound) / 2).rounded() }
+        if let opts = info?.options, !opts.contains(where: words.contains) { words = [opts[0]] }
     }
 }
 
@@ -318,7 +361,7 @@ struct RuleSentenceEditor: View {
             FlowLayout(spacing: layout.controlGap, lineSpacing: layout.controlGap, alignment: .leading) {
                 Text("When").textRole(console ? .consoleBody : .body)
                 DropdownMenu(title: "Signal") {
-                    RuleMenus.signals(lib) { pick($0) }
+                    RuleMenus.signals(lib) { draft.pick($0, in: lib) }
                 } label: { RuleMenuLabel(title: info?.name ?? "Signal") }
                 .modifier(RuleMenuStyle())
                 .fixedSize()
@@ -335,8 +378,8 @@ struct RuleSentenceEditor: View {
                 .modifier(RuleMenuStyle())
                 .fixedSize()
             }
-            if !draft.extraClauses.isEmpty {
-                Text("…and \(draft.extraClauses.count) more test\(draft.extraClauses.count == 1 ? "" : "s"), kept as they are.")
+            if let extras {
+                Text(extras)
                     .textRole(console ? .consoleBodySmall : .caption).foregroundStyle(.secondary).wrapping()
             }
             TextField("Name (optional)", text: $draft.name)
@@ -377,12 +420,32 @@ struct RuleSentenceEditor: View {
         switch draft.timeOfDay { case "day": return "by day"; case "night": return "only at night"; default: return "any time" }
     }
 
-    private func pick(_ id: String) {
-        draft.signal = id
-        let info = model.library.signalInfo(id)
-        if info?.type == .number, let r = info?.range { draft.number = (r.lowerBound + (r.upperBound - r.lowerBound) / 2).rounded() }
-        if info?.type == .number { draft.op = .gt }
-        if let opts = info?.options, !opts.contains(where: draft.words.contains) { draft.words = [opts[0]] }
+    /// "…and 2 more tests and 1 more style, kept as they are."
+    private var extras: String? {
+        var parts: [String] = []
+        if draft.extraTests > 0 { parts.append("\(draft.extraTests) more test\(draft.extraTests == 1 ? "" : "s")") }
+        if draft.extraStyles > 0 { parts.append("\(draft.extraStyles) more style\(draft.extraStyles == 1 ? "" : "s")") }
+        return parts.isEmpty ? nil : "…and " + parts.joined(separator: " and ") + ", kept as they are."
+    }
+
+    /// How the test compares (RuleText's words; an assistant's rule can use any of them).
+    private var comparison: String {
+        switch draft.op {
+        case .gt: return "is above"
+        case .gte: return "is at least"
+        case .lt: return "is below"
+        case .lte: return "is at most"
+        case .eq, .in: return "is"
+        case .neq: return "isn't"
+        case .between: return "is between"
+        }
+    }
+
+    /// After the field: "and 30" of a range, "or 5 or 9" of several values.
+    private var moreValues: String? {
+        guard draft.op == .between || draft.op == .in, !draft.moreValues.isEmpty else { return nil }
+        let link = draft.op == .between ? "and " : "or "
+        return draft.moreValues.map { link + $0.display }.joined(separator: " ")
     }
 
     @ViewBuilder
@@ -392,13 +455,14 @@ struct RuleSentenceEditor: View {
             DropdownMenu(title: "Comparison") {
                 MenuEntry.button("is above") { draft.op = .gt }
                 MenuEntry.button("is below") { draft.op = .lt }
-            } label: { RuleMenuLabel(title: draft.op == .lt ? "is below" : "is above") }
+            } label: { RuleMenuLabel(title: comparison) }
             .modifier(RuleMenuStyle())
             .fixedSize()
             HStack(spacing: Space.xxs) {
                 TextField("Value", value: $draft.number, format: .number)
                     .modifier(RuleFieldStyle())
                     .frame(width: layout.scaled(64))
+                if let moreValues { Text(moreValues).textRole(console ? .consoleBody : .body) }
                 if let u = info?.unit, !u.isEmpty { Text(u).textRole(console ? .consoleBody : .body).foregroundStyle(.secondary) }
             }
         case .bool:
@@ -413,19 +477,21 @@ struct RuleSentenceEditor: View {
                 DropdownMenu(title: "Values") {
                     opts.map { o in
                         MenuEntry.toggle(RuleText.word(o), isOn: draft.words.contains(o)) { on in
-                            if on { draft.words.insert(o) } else if draft.words.count > 1 { draft.words.remove(o) }
+                            if on, draft.op == .neq { draft.words = [o] }      // "isn't" one word
+                            else if on { draft.words.insert(o) } else if draft.words.count > 1 { draft.words.remove(o) }
                         }
                     }
-                } label: { RuleMenuLabel(title: draft.words.count > 1 ? "is one of" : "is") }
+                } label: { RuleMenuLabel(title: draft.words.count > 1 ? "is one of" : comparison) }
                 .modifier(RuleMenuStyle())
                 .fixedSize()
                 Text(draft.words.sorted().map(RuleText.word).joined(separator: " or "))
                     .textRole(console ? .consoleBody : .body).foregroundStyle(.secondary)
             } else {
-                Text("is").textRole(console ? .consoleBody : .body)
+                Text(comparison).textRole(console ? .consoleBody : .body)
                 TextField("Word", text: $draft.text)
                     .modifier(RuleFieldStyle())
                     .frame(width: layout.scaled(96))
+                if let moreValues { Text(moreValues).textRole(console ? .consoleBody : .body) }
             }
         }
     }
