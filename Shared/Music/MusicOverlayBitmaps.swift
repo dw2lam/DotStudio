@@ -30,15 +30,20 @@ enum MusicScrim {
                 px[(j * w + i) * 4 + 3] = UInt8(v.rounded())     // premultiplied black: rgb 0
             }
         }
-        guard let provider = CGDataProvider(data: Data(px) as CFData),
-              let img = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
-                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                                provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
-        else { return nil }
+        guard let img = bitmap(px, width: w, height: h) else { return nil }
         cache.insert((w, h, img), at: 0)
         if cache.count > 4 { cache.removeLast() }
         return img
+    }
+
+    /// `px`: premultiplied sRGB, four bytes a pixel, from the top row down.
+    static func bitmap(_ px: [UInt8], width w: Int, height h: Int) -> CGImage? {
+        CGDataProvider(data: Data(px) as CFData).flatMap {
+            CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+                    space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                    provider: $0, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+        }
     }
 
     /// Drop the cached bitmaps (the saver's teardown).

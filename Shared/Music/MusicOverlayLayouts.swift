@@ -10,12 +10,14 @@ extension MusicOverlayGroup {
     /// The pause glyph's height for a line of `size`: about its cap height.
     private static func glyphHeight(_ size: CGFloat) -> CGFloat { size * 0.70 }
 
+    private typealias TypeBlocks = (title: MusicTextBlock, artist: MusicTextBlock, album: MusicTextBlock?)
+
     /// Title, artist and album set by MusicText.fit (never cut off): up to two lines each,
     /// balanced, smaller down to 85 % if they must be, then a marquee (or a third line). The
     /// secondary lines never outgrow a title that had to shrink. `squeeze` scales all three
     /// (a layout short of height) without changing their weights.
     private func fitType(_ d: MusicDisplay, _ ts: TypeSet, column c: CGFloat, album: Bool,
-                         squeeze: CGFloat = 1) -> (title: MusicTextBlock, artist: MusicTextBlock, album: MusicTextBlock?) {
+                         squeeze: CGFloat = 1) -> TypeBlocks {
         var t = ts.title, a = ts.artist, l = ts.album
         t.size *= squeeze; a.size *= squeeze; l.size *= squeeze
         let tb = MusicText.fit(d.title, t, column: c, lines: 2, marquee: marquee)
@@ -23,6 +25,33 @@ extension MusicOverlayGroup {
         let ab = MusicText.fit(d.artist, a, column: c, lines: 2, maxScale: k, marquee: marquee)
         let lb = album ? MusicText.fit(d.album, l, column: c, lines: 2, maxScale: k, marquee: marquee) : nil
         return (tb, ab, lb)
+    }
+
+    /// `fitType` for a column at most `room` tall, `tail` being what's under the type: smaller
+    /// type (down to 70 %) only when it wouldn't fit. Returns the column's height too.
+    private func fitColumn(_ d: MusicDisplay, _ ts: TypeSet, column c: CGFloat, album: Bool,
+                           gaps: (artist: CGFloat, album: CGFloat), tail: CGFloat, room: CGFloat) -> (type: TypeBlocks, height: CGFloat) {
+        var squeeze: CGFloat = 1
+        var fitted = fitType(d, ts, column: c, album: album)
+        while true {
+            let (tb, ab, lb) = fitted
+            var h = tb.height
+            if !ab.isEmpty { h += gaps.artist + ab.height }
+            if let lb, !lb.isEmpty { h += gaps.album + lb.height }
+            h += tail
+            if h <= room || squeeze <= 0.7 { return (fitted, h) }
+            squeeze -= 0.05
+            fitted = fitType(d, ts, column: c, album: album, squeeze: squeeze)
+        }
+    }
+
+    /// Title, artist and album from `top` down; returns where they end.
+    private func addType(_ t: TypeBlocks, gaps: (artist: CGFloat, album: CGFloat), x: CGFloat, top: CGFloat, width: CGFloat) -> CGFloat {
+        var y = top
+        y += addBlock(t.title, x: x, top: y, width: width)
+        if !t.artist.isEmpty { y += gaps.artist; y += addBlock(t.artist, x: x, top: y, width: width) }
+        if let lb = t.album, !lb.isEmpty { y += gaps.album; y += addBlock(lb, x: x, top: y, width: width) }
+        return y
     }
 
     /// Full Screen's gaps between the title, artist and album blocks, in units. Each block's
@@ -54,28 +83,14 @@ extension MusicOverlayGroup {
         let maxY = H - insets.bottom - margin
         // Measure, then centre the whole column on the artwork — within those margins, with
         // smaller type only if a Reduce Motion third line would otherwise leave them.
-        var squeeze: CGFloat = 1
-        var fitted = fitType(d, ts, column: colW, album: o.showAlbum)
-        var h: CGFloat = 0
-        while true {
-            let (tb, ab, lb) = fitted
-            h = tb.height
-            if !ab.isEmpty { h += Self.titleToArtist * u + ab.height }
-            if let lb, !lb.isEmpty { h += Self.artistToAlbum * u + lb.height }
-            if showBar { h += rowGap + barH + 0.017 * u + ts.time.size * MusicGeometry.lineBox }
-            else { h += rowGap + Self.glyphHeight(ts.time.size) }
-            if h <= maxY - minY || squeeze <= 0.7 { break }
-            squeeze -= 0.05
-            fitted = fitType(d, ts, column: colW, album: o.showAlbum, squeeze: squeeze)
-        }
-        let (tb, ab, lb) = fitted
+        let glyphH = Self.glyphHeight(ts.time.size)
+        let gaps = (artist: Self.titleToArtist * u, album: Self.artistToAlbum * u)
+        let tail = showBar ? rowGap + barH + 0.017 * u + ts.time.size * MusicGeometry.lineBox : rowGap + glyphH
+        let (type, h) = fitColumn(d, ts, column: colW, album: o.showAlbum, gaps: gaps, tail: tail, room: maxY - minY)
         var y = max(art.midY - h / 2, art.minY)
         y = max(min(y, maxY - h), minY)
-        y += addBlock(tb, x: x, top: y, width: colW)
-        if !ab.isEmpty { y += Self.titleToArtist * u; y += addBlock(ab, x: x, top: y, width: colW) }
-        if let lb, !lb.isEmpty { y += Self.artistToAlbum * u; y += addBlock(lb, x: x, top: y, width: colW) }
+        y = addType(type, gaps: gaps, x: x, top: y, width: colW)
         y += rowGap
-        let glyphH = Self.glyphHeight(ts.time.size)
         if showBar {
             let barW = min(colW, MusicGeometry.albumArt * u)
             addProgress(d, bar: CGRect(x: x, y: y, width: barW, height: barH),
@@ -105,23 +120,10 @@ extension MusicOverlayGroup {
         let glyphH = Self.glyphHeight(ts.time.size)
         let showBar = o.showProgress && d.hasDuration
         let room = H - insets.bottom - 0.03 * u - (art.maxY + S.artGap * u)
-        var squeeze: CGFloat = 1
-        var fitted = fitType(d, ts, column: colW, album: o.showAlbum)
-        while true {
-            let (tb, ab, lb) = fitted
-            var h = tb.height
-            if !ab.isEmpty { h += S.artistGap * u + ab.height }
-            if let lb, !lb.isEmpty { h += S.albumGap * u + lb.height }
-            h += S.barGap * u + (showBar ? barH + S.timesGap * u + ts.time.size * MusicGeometry.lineBox : glyphH)
-            if h <= room || squeeze <= 0.7 { break }
-            squeeze -= 0.05
-            fitted = fitType(d, ts, column: colW, album: o.showAlbum, squeeze: squeeze)
-        }
-        let (tb, ab, lb) = fitted
-        var y = art.maxY + S.artGap * u
-        y += addBlock(tb, x: x, top: y, width: colW)
-        if !ab.isEmpty { y += S.artistGap * u; y += addBlock(ab, x: x, top: y, width: colW) }
-        if let lb, !lb.isEmpty { y += S.albumGap * u; y += addBlock(lb, x: x, top: y, width: colW) }
+        let gaps = (artist: S.artistGap * u, album: S.albumGap * u)
+        let tail = S.barGap * u + (showBar ? barH + S.timesGap * u + ts.time.size * MusicGeometry.lineBox : glyphH)
+        let (type, _) = fitColumn(d, ts, column: colW, album: o.showAlbum, gaps: gaps, tail: tail, room: room)
+        var y = addType(type, gaps: gaps, x: x, top: art.maxY + S.artGap * u, width: colW)
         if showBar {
             y += S.barGap * u
             let bar = CGRect(x: art.minX, y: y, width: art.width, height: barH)

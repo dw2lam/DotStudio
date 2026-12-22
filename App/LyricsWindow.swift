@@ -207,11 +207,6 @@ final class LyricsWindow {
         for y in 0..<h {
             for x in 0..<w { px[(y * w + x) * 4 + 3] = UInt8((edge(x, w) * edge(y, h) * scrimOpacity * 255).rounded()) }
         }
-        return CGDataProvider(data: Data(px) as CFData).flatMap {
-            CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
-                    space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                    provider: $0, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
-        }
+        return MusicScrim.bitmap(px, width: w, height: h)
     }()
 }
