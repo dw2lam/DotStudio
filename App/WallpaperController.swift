@@ -31,12 +31,6 @@ import Combine
 import QuartzCore
 import SwiftUI
 
-/// A desktop-level window that never takes focus or clicks.
-final class WallpaperWindow: NSWindow {
-    override var canBecomeKey: Bool { false }
-    override var canBecomeMain: Bool { false }
-}
-
 final class WallpaperController: ObservableObject {
     static let shared = WallpaperController()
 
@@ -138,7 +132,7 @@ final class WallpaperController: ObservableObject {
     /// A display whose wallpaper is a solid colour or a still picture (Settings › Displays,
     /// Library.wallpaperContent): the style and source it draws (DisplayStill — one frame, then
     /// held: WallpaperPacing `.still`); nil = a style (the usual pick), or a span covers it.
-    private func displayStill(_ key: String?) -> (preset: Preset, source: SourceSpec)? {
+    func displayStill(_ key: String?) -> (preset: Preset, source: SourceSpec)? {
         guard let key, spanPlans[key] == nil, let model, model.library.displaySetups?.isEmpty == false else { return nil }
         let c = model.library.wallpaperContent(display: key, connected: DisplayIdentity.connectedKeys())
         return DisplayStill.play(c, store: model.store)
@@ -150,7 +144,7 @@ final class WallpaperController: ObservableObject {
     }
 
     /// This display's lock-screen picture: its own switch, else the shared one.
-    private func lockOn(_ key: String?) -> Bool { displayOverrides(key).lockPicture ?? settings.lockScreen }
+    func lockOn(_ key: String?) -> Bool { displayOverrides(key).lockPicture ?? settings.lockScreen }
 
     /// What the per-display overrides last decided (a library change re-applies only on a change).
     private struct PerDisplay: Equatable {
@@ -193,19 +187,22 @@ final class WallpaperController: ObservableObject {
     /// night schedule) while matching the screensaver.
     private var slotTimer: Timer?
 
-    private weak var model: AppModel?
-    private var settingsURL: URL?
+    weak var model: AppModel?
+    var settingsURL: URL?
     /// The last save of `settings` didn't reach the disk (lockPictureNow tries again).
-    private var settingsUnsaved = false
-    private var hosts: [CGDirectDisplayID: WallpaperHost] = [:]
-    private let power = WallpaperPowerMonitor()
+    var settingsUnsaved = false
+    var hosts: [CGDirectDisplayID: WallpaperHost] = [:]
+    let power = WallpaperPowerMonitor()
+    /// The power monitor's last lock state (a lock refreshes the picture once, as it starts).
+    private var wasLocked = false
+    private var lastLoggedPower: WallpaperPowerMonitor.State?
     private var observers: [NSObjectProtocol] = []
     /// Space switches (NSWorkspace's own notification center), observed for the app's lifetime.
     private var spaceObserver: NSObjectProtocol?
     /// A wallpaper session is up: the power monitor, the screen/occlusion observers and the
     /// slot timer belong to it. Tracked apart from `hosts`, which can be empty while running
     /// (no GPU for a display yet, every surface failed) — tearDown must still end the session.
-    private var running = false
+    var running = false
     private var librarySub: AnyCancellable?
     private var rosterSub: AnyCancellable?
     /// What the render loop was last handed: the shared style and each display's.
@@ -664,7 +661,7 @@ final class WallpaperController: ObservableObject {
         var seen = Set<CGDirectDisplayID>()
         perDisplay = currentPerDisplay()
         for screen in NSScreen.screens {
-            guard let id = screen.displayID else { continue }
+            guard let id = DisplayIdentity.displayID(screen) else { continue }
             // Off on this display (Settings › Displays): no window, no work; its own desktop shows.
             guard wallpaperOn(keys[id]) else { continue }
             seen.insert(id)
@@ -992,6 +989,16 @@ final class WallpaperController: ObservableObject {
         return spec
     }
 
+    /// Called when `lyricsDisplays` changes: LyricsWindows takes over, or makes way.
+    var onLyricsDisplays: () -> Void = {}
+    private var appliedLyricsDisplays: Set<String> = []
+
+    /// The displays whose wallpaper is showing a song's lyrics now (LyricsWindows leaves those be).
+    var lyricsDisplays: Set<String> {
+        guard settings.enabled, running else { return [] }
+        return Set(hosts.values.filter(\.showsLyrics).compactMap(\.key))
+    }
+
     // MARK: Policy
 
     /// Full pauses: nobody can see it — no work at all. (Low Power Mode is NOT one: a pause
@@ -1113,39 +1120,22 @@ final class WallpaperController: ObservableObject {
             || settings.fpsMode(onBattery: onBattery) == .forced
     }
 
-    // MARK: Desktop stills (menu-bar still + lock screen picture)
+    // MARK: Desktop stills (menu-bar still + lock screen picture: WallpaperStills.swift)
 
-    /// A still of the wallpaper as the desktop picture (LockScreenPicture), on every screen the
-    /// live wallpaper covers — the menu-bar still: macOS tints the menu bar from the desktop
-    /// picture, not from our window, so a light picture under a dark wallpaper shows as a white
-    /// band below the menu bar. "Use as lock & login screen picture" decides whether the still
-    /// stays while the Mac is locked and after DotStudio quits (DesktopStills).
-    /// Refreshed when the style changes (coalesced), when the Mac locks (lock-picture screens),
-    /// on screen and Space changes, and every 15 minutes for a style that follows the time of
-    /// day. Never rendered while the display sleeps; one render each time (≈ a few hundred ms
-    /// of work, off the main thread), none at all when the still on file is still right.
-    /// Stopping the wallpaper, or turning it off on a display, puts the user's own picture back.
-    func setLockScreen(_ on: Bool) {
-        update { $0.lockScreen = on }
-    }
-
-    private lazy var lockPicture = LockScreenPicture(
+    lazy var lockPicture = LockScreenPicture(
         dir: (model?.store.baseDir ?? FileManager.default.temporaryDirectory).appendingPathComponent("lockscreen"),
         desktop: WorkspaceDesktopPictures())
-    private let lockQueue = DispatchQueue(label: "DotStudio Lock Screen Picture", qos: .utility)
-    private var lockWork: DispatchWorkItem?
-    private var lockTimer: Timer?
+    let lockQueue = DispatchQueue(label: "DotStudio Lock Screen Picture", qos: .utility)
+    var lockWork: DispatchWorkItem?
+    var lockTimer: Timer?
     /// Bumped by every render and every restore: a render that finishes after either is dropped.
-    private var lockGeneration = 0
-    /// The power monitor's last lock state (a lock refreshes the picture once, as it starts).
-    private var wasLocked = false
-    private var lastLoggedPower: WallpaperPowerMonitor.State?
+    var lockGeneration = 0
     /// Offscreen renders and demos never touch the real desktop picture.
-    private static let lockPictureAllowed = !DemoHooks.isActive && !OffscreenCapture.isActive
+    static let lockPictureAllowed = !DemoHooks.isActive && !OffscreenCapture.isActive
         && ProcessInfo.processInfo.environment["DOTSTUDIO_SHOTS"] == nil
 
     /// What a display's still was drawn from: the same again needs no new render.
-    private struct StillSource: Equatable {
+    struct StillSource: Equatable {
         var preset: Preset
         var source: SourceSpec
         var span: SpanSlice?
@@ -1153,258 +1143,9 @@ final class WallpaperController: ObservableObject {
         var lon: Double?
     }
     /// The last still set for each record (DesktopStills.recordKey), and what it was drawn from.
-    private var lastStills: [String: (from: StillSource, picture: SavedDesktopPicture)] = [:]
+    var lastStills: [String: (from: StillSource, picture: SavedDesktopPicture)] = [:]
     /// The last line logged for each display (one line per display per change).
-    private var lastStillLog: [String: String] = [:]
-
-    /// Bring the desktop pictures in line with the wallpaper, now or after `delay` (coalescing
-    /// bursts: a later call replaces a pending one).
-    private func syncLockPicture(_ reason: String, after delay: TimeInterval = 0) {
-        guard Self.lockPictureAllowed, model != nil else { return }
-        lockWork?.cancel()
-        lockWork = nil
-        guard delay > 0 else { lockPictureNow(reason); return }
-        let w = DispatchWorkItem { [weak self] in
-            self?.lockWork = nil
-            self?.lockPictureNow(reason)
-        }
-        lockWork = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: w)
-    }
-
-    /// Called when `lyricsDisplays` changes: LyricsWindows takes over, or makes way.
-    var onLyricsDisplays: () -> Void = {}
-    private var appliedLyricsDisplays: Set<String> = []
-
-    /// The displays whose wallpaper is showing a song's lyrics now (LyricsWindows leaves those be).
-    var lyricsDisplays: Set<String> {
-        guard settings.enabled, running else { return [] }
-        return Set(hosts.values.filter(\.showsLyrics).compactMap(\.key))
-    }
-
-    /// The displays the live wallpaper's windows cover now.
-    private func coveredKeys() -> Set<String> {
-        guard settings.enabled, running, currentPreset != nil else { return [] }
-        return Set(hosts.values.compactMap(\.key))
-    }
-
-    private var stillPhase: DesktopStills.Phase { running && power.state.screenLocked ? .locked : .awake }
-
-    /// The connected screens as DesktopStills sees them.
-    private func stillScreens(_ pic: LockScreenPicture) -> [DesktopStills.Screen] {
-        let covered = coveredKeys()
-        return pic.desktop.screens().map { s in
-            let shown = pic.desktop.picture(for: s.key)
-            return DesktopStills.Screen(key: s.key, covered: covered.contains(s.key), lockPicture: lockOn(s.key),
-                                        shown: shown, shownIsOurs: shown.map { pic.isOurs($0.url) } ?? false)
-        }
-    }
-
-    /// One line per display per change: covered?, lock picture?, original on record?, and what happened.
-    private func logStill(_ s: DesktopStills.Screen, phase: DesktopStills.Phase, recorded: Bool, newRecord: Bool,
-                          _ outcome: String, always: Bool = false) {
-        let line = "desktop still \(s.key.prefix(8)): covered=\(s.covered ? "yes" : "no")"
-            + " lockPicture=\(s.lockPicture ? "on" : "off") phase=\(phase.rawValue)"
-            + " original=\(newRecord ? "recorded now" : recorded ? "on record" : "none") → \(outcome)"
-        guard always || lastStillLog[s.key] != line else { return }
-        lastStillLog[s.key] = line
-        log(line)
-    }
-
-    private func lockPictureNow(_ reason: String) {
-        guard let model else { return }
-        let pic = lockPicture
-        let s = power.state
-        // Low Power Mode: still one frame at each lock and change, but no clock-driven refreshes.
-        if reason == "timer", s.lowPowerMode { return }
-        let phase = stillPhase
-        let screens = stillScreens(pic)
-        var saved = settings.savedDesktopPictures
-        let actions = DesktopStills.plan(screens, saved: saved, phase: phase)
-        let before = saved
-        if actions.contains(where: { if case .restore = $0 { return true }; return false }) { lockGeneration += 1 }
-        // Records and restores (records stay: another Space may still show our still).
-        var (stillKeys, outcomes) = pic.apply(actions, saved: &saved)
-        if saved != settings.savedDesktopPictures { update { $0.savedDesktopPictures = saved } }
-        // Only files no Space can still show go (LockScreenPicture.collectGarbage).
-        let files = DesktopStills.files(saved)
-        let gone = pic.collectGarbage(keep: files.keep.union(screens.map(\.key)), drop: files.drop,
-                                      shown: Set(screens.compactMap { $0.shown?.url }))
-        if !gone.isEmpty { log("desktop stills: deleted \(gone.count) old file(s)") }
-        let byKey = Dictionary(screens.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
-        // The records aren't on disk: replaced now, the user's own picture couldn't come back after
-        // a crash. Those screens keep it until a save goes through.
-        if settingsUnsaved, let url = settingsURL { settingsUnsaved = !settings.save(to: url) }
-        if settingsUnsaved {
-            for k in stillKeys where byKey[k]?.shownIsOurs != true { outcomes[k] = "own picture (couldn't save it on record)" }
-            stillKeys.removeAll { outcomes[$0] != nil }
-        }
-        let records = Dictionary(screens.map { ($0.key, DesktopStills.recordKey($0, saved: saved)) }, uniquingKeysWith: { a, _ in a })
-        func recorded(_ k: String) -> (Bool, Bool) {
-            guard let r = records[k] ?? nil else { return (false, false) }
-            return (true, before[r] == nil)
-        }
-        for s in screens where !stillKeys.contains(s.key) {
-            let (r, n) = recorded(s.key)
-            logStill(s, phase: phase, recorded: r, newRecord: n, outcomes[s.key] ?? "own picture")
-        }
-        let preset = currentPreset
-        guard !stillKeys.isEmpty, let preset else {
-            lockTimer?.invalidate()
-            lockTimer = nil
-            if before != saved || !outcomes.isEmpty {
-                log("desktop stills (\(reason)): none wanted")
-            }
-            return
-        }
-        // Each screen's still is of its own display's style.
-        let library = model.library, store = model.store, settingsNow = settings
-        let live = SignalService.shared.live
-        // A spanned display's still is its part of the span (the same cut as its wallpaper).
-        let plans = spanPlans
-        // A colour or a picture (Settings › Displays) is its own still.
-        let displayStills: [String: (preset: Preset, source: SourceSpec)] = Dictionary(
-            stillKeys.compactMap { k in self.displayStill(k).map { (k, $0) } }, uniquingKeysWith: { a, _ in a })
-        let styleOf: (String) -> Preset = { key in
-            if let st = displayStills[key] { return st.preset }
-            if let p = plans[key] { return SpanHosting.style(p, in: library, fallback: preset) }
-            return WallpaperPick.preset(display: key, settingsNow, library, live: live) ?? preset
-        }
-        let sourceOf: (String) -> SourceSpec = { displayStills[$0]?.source ?? library.source }
-        scheduleLockTimer(stillKeys.map(styleOf) + [preset])
-        // The still on file is reused when the display's style, source, span cut and location are
-        // unchanged (Space switches, unlocking, a setting that doesn't change the picture); the
-        // clock (timer) and the lock draw a fresh one.
-        let fresh = reason == "timer" || reason == "lock"
-        var toRender: [LockScreenPicture.Screen] = []
-        var styles: [String: Preset] = [:]
-        var from: [String: StillSource] = [:]
-        var slots: [String: URL] = [:]
-        let pixelScreens = Dictionary(pic.desktop.screens().map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
-        for key in stillKeys {
-            guard let screen = byKey[key], let px = pixelScreens[key] else { continue }
-            let style = styleOf(key)
-            let src = StillSource(preset: style, source: sourceOf(key), span: plans[key]?.slice,
-                                  lat: library.locationLat, lon: library.locationLon)
-            let (r, n) = recorded(key)
-            let record = (records[key] ?? nil) ?? key      // whose files it goes into
-            if !fresh, let last = lastStills[record], last.from == src, let url = URL(string: last.picture.url),
-               FileManager.default.fileExists(atPath: url.path) {
-                if screen.shown?.url == last.picture.url {
-                    logStill(screen, phase: phase, recorded: r, newRecord: n, "still kept (\(style.name))")
-                    continue
-                }
-                if (try? pic.desktop.setPicture(last.picture, for: key)) != nil {
-                    logStill(screen, phase: phase, recorded: r, newRecord: n, "still set (\(style.name), on file, \(reason))", always: true)
-                    continue
-                }
-            }
-            toRender.append(px)
-            // Its other file: not the one on screen, nor (if it can) the one it showed last.
-            let slot = pic.slot(for: record, avoiding: [screen.shown?.url, lastStills[record]?.picture.url])
-            slots[key] = slot
-            // Rewriting the file the cache points at: the cache no longer says what's in it.
-            if let last = lastStills[record], URL(string: last.picture.url)?.lastPathComponent == slot.lastPathComponent {
-                lastStills[record] = nil
-            }
-            styles[key] = style
-            from[key] = src
-        }
-        guard !toRender.isEmpty else { return }
-        if running, s.displayAsleep || s.systemAsleep { log("desktop stills: render skipped (\(reason)) — display asleep"); return }
-        lockGeneration += 1
-        let gen = lockGeneration
-        let time = Float(MetalRenderer.wallPhase(Date().timeIntervalSince1970))   // the shared wall-clock frame
-        let t0 = CACurrentMediaTime()
-        let screensToRender = toRender
-        lockQueue.async { [weak self] in
-            let prepared = autoreleasepool {
-                pic.prepare(screens: screensToRender, style: { (styles[$0.key]?.id.uuidString ?? "") + (plans[$0.key].map { "/span \($0.slice.rect)" } ?? "")
-                                + (displayStills[$0.key].map { "/source \(String(describing: $0.source))" } ?? "") },
-                            slot: { slots[$0.key] ?? pic.slots(for: $0.key)[0] }) { screen in
-                    var lib = library
-                    lib.source = sourceOf(screen.key)
-                    return Exporter.renderImage(preset: styles[screen.key] ?? preset, library: lib, store: store,
-                                         width: screen.pixelWidth, height: screen.pixelHeight, time: time,
-                                         span: plans[screen.key]?.slice)
-                }
-            }
-            DispatchQueue.main.async {
-                guard let self, gen == self.lockGeneration, self.settings.enabled else { return }
-                // Only displays that still want one (the wallpaper may have gone off on one, or the
-                // Mac locked meanwhile), and still show what was planned for: another Space, or a
-                // picture just picked, is planned for first (its own picture on record).
-                let phase = self.stillPhase
-                var wanted = Set<String>(), changed = false
-                for s in self.stillScreens(pic) where DesktopStills.wantsStill(s, phase: phase) {
-                    guard let planned = byKey[s.key] else { continue }
-                    let same = s.shown.flatMap { now in planned.shown.map(now.isSame) } ?? (s.shown == planned.shown)
-                    if same { wanted.insert(s.key) } else { changed = true }
-                }
-                if changed, self.lockWork == nil { self.syncLockPicture("changed", after: 1) }
-                let keep = prepared.compactMap { p -> LockScreenPicture.Prepared? in
-                    let keys = p.screens.filter(wanted.contains)
-                    return keys.isEmpty ? nil : .init(url: p.url, screens: keys)
-                }
-                let done = Set(pic.set(keep))
-                let ms = (CACurrentMediaTime() - t0) * 1000
-                for p in keep {
-                    let picture = LockScreenPicture.picture(p.url)
-                    for key in p.screens {
-                        guard let screen = byKey[key] else { continue }
-                        let ok = done.contains(key), record = records[key] ?? nil
-                        if ok, let src = from[key] { self.lastStills[record ?? key] = (src, picture) }
-                        self.logStill(screen, phase: phase, recorded: record != nil, newRecord: false,
-                                      ok ? String(format: "still set (%@, %@, rendered in %.0f ms)", styles[key]?.name ?? "?", reason, ms)
-                                         : "still NOT set (macOS refused)", always: true)
-                    }
-                }
-            }
-        }
-    }
-
-    /// Quitting: screens whose lock-screen picture is on keep the still; every other screen gets
-    /// its own picture back now (synchronously — the app is about to exit).
-    private func stillsAtQuit() {
-        guard Self.lockPictureAllowed, model != nil else { return }
-        lockWork?.cancel()
-        lockWork = nil
-        lockTimer?.invalidate()
-        lockTimer = nil
-        lockGeneration += 1     // a render still in flight is dropped
-        let pic = lockPicture
-        let screens = stillScreens(pic)
-        var saved = settings.savedDesktopPictures
-        let before = saved
-        let actions = DesktopStills.plan(screens, saved: saved, phase: .quitting)
-            .filter { if case .still = $0 { return false }; return true }    // no rendering on the way out
-        let (_, outcomes) = pic.apply(actions, saved: &saved)   // records kept, files kept: other Spaces
-        if saved != settings.savedDesktopPictures { update { $0.savedDesktopPictures = saved } }
-        for s in screens {
-            let kept = DesktopStills.wantsStill(s, phase: .quitting)
-            let record = DesktopStills.recordKey(s, saved: saved)
-            logStill(s, phase: .quitting, recorded: record != nil, newRecord: record.map { before[$0] == nil } ?? false,
-                     outcomes[s.key] ?? (kept ? "still kept (lock screen picture)" : "own picture"), always: true)
-        }
-    }
-
-    /// Every 15 minutes while a screen's style follows the time of day (a clock, the live
-    /// weather, the real sun); no timer otherwise.
-    private func scheduleLockTimer(_ presets: [Preset]) {
-        guard presets.contains(where: WallpaperPacing.changesWithTimeOfDay) else {
-            lockTimer?.invalidate()
-            lockTimer = nil
-            return
-        }
-        guard lockTimer == nil else { return }
-        let t = Timer(timeInterval: 15 * 60, repeats: true) { [weak self] _ in
-            guard let self, !self.power.state.screenLocked else { return }   // the lock already drew it
-            self.syncLockPicture("timer")
-        }
-        t.tolerance = 60
-        RunLoop.main.add(t, forMode: .common)
-        lockTimer = t
-    }
+    var lastStillLog: [String: String] = [:]
 
     // MARK: Dev hooks + logging
 
@@ -1433,190 +1174,7 @@ final class WallpaperController: ObservableObject {
         }
     }
 
-    private func log(_ message: @autoclosure () -> String) {
+    func log(_ message: @autoclosure () -> String) {
         model?.store.debug("wallpaper", message())
-    }
-}
-
-// MARK: - One display
-
-/// Draws into its CAMetalLayer from the render thread; AppKit never asks it to draw.
-final class WallpaperMetalView: NSView {
-    let metalLayer = CAMetalLayer()
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        wantsLayer = true
-        layerContentsRedrawPolicy = .never
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-
-    override func makeBackingLayer() -> CALayer { metalLayer }
-    override var wantsUpdateLayer: Bool { true }
-    override func updateLayer() {}
-    override var isOpaque: Bool { true }
-}
-
-/// The window and Metal layer for one display (main thread). The render thread owns
-/// the drawing into `metalLayer`; this side only places the window and sizes things.
-final class WallpaperHost {
-    let displayID: CGDirectDisplayID
-    /// The display's stable identity (DisplayIdentity.key): which of its own styles it plays.
-    var key: String?
-    let token: UInt64
-    let device: MTLDevice
-    let window: WallpaperWindow
-    let view: WallpaperMetalView
-    let metalLayer: CAMetalLayer
-    /// The window's content: the Metal view, plus the music overlay above it while shown.
-    private let container: NSView
-    private var overlay: MusicOverlayView?
-    var showsLyrics: Bool { overlay?.overlay.mode == .lyrics }
-    private var overlayRemovalPending = false
-
-    init(screen: NSScreen, displayID: CGDirectDisplayID, device: MTLDevice, token: UInt64) {
-        self.displayID = displayID
-        self.device = device
-        self.token = token
-
-        let v = WallpaperMetalView(frame: CGRect(origin: .zero, size: screen.frame.size))
-        v.autoresizingMask = [.width, .height]
-        let layer = v.metalLayer
-        layer.device = device
-        layer.pixelFormat = .bgra8Unorm
-        layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)   // as MTKView tagged it
-        layer.framebufferOnly = true              // never read back: the cheapest drawables
-        layer.isOpaque = true
-        layer.displaySyncEnabled = true           // present on vsync, no tearing
-        layer.presentsWithTransaction = false     // present straight from the render thread
-        // Leak-guard learned in the saver: cap the drawable pool (it otherwise grows).
-        // 3 = one on screen + the renderer's two in flight.
-        layer.maximumDrawableCount = 3
-        layer.allowsNextDrawableTimeout = true
-        view = v
-        metalLayer = layer
-
-        let w = WallpaperWindow(contentRect: screen.frame, styleMask: [.borderless],
-                                backing: .buffered, defer: false)
-        w.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)))
-        w.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
-        w.ignoresMouseEvents = true
-        w.isOpaque = true
-        w.backgroundColor = .black
-        w.hasShadow = false
-        w.canHide = false                 // ⌘H hides DotStudio's windows, not the desktop
-        w.hidesOnDeactivate = false
-        w.isExcludedFromWindowsMenu = true
-        w.isReleasedWhenClosed = false
-        w.isRestorable = false
-        w.animationBehavior = .none
-        w.tabbingMode = .disallowed
-        w.title = "DotStudio Wallpaper"
-        let c = NSView(frame: CGRect(origin: .zero, size: screen.frame.size))
-        c.wantsLayer = true
-        c.autoresizingMask = [.width, .height]
-        c.addSubview(v)
-        container = c
-        w.contentView = c
-        w.setFrame(screen.frame, display: false)
-        window = w
-
-        // Ordered in transparent; the first frame fades it in over the system wallpaper,
-        // so it never pops in or flashes black.
-        w.alphaValue = 0
-        w.orderFront(nil)
-    }
-
-    /// The display's refresh rate (120 on ProMotion, 60 on most externals).
-    var refreshRate: Double {
-        Double((window.screen ?? NSScreen.main)?.maximumFramesPerSecond ?? 60)
-    }
-
-    func follow(_ screen: NSScreen) {
-        if window.frame != screen.frame { window.setFrame(screen.frame, display: false) }
-        overlay?.overlay.safeInsets = Self.insets(screen)
-    }
-
-    /// Show what's playing above the Metal view (`.hidden` removes the overlay entirely).
-    /// The wallpaper's overlay has no ambient motion: no equalizer bounce, no gliding bar,
-    /// so WindowServer recomposites it once a second at most.
-    /// `canvas`: this display's part of lyrics that span.
-    func setMusic(mode: MusicOverlayLayer.Mode, canvas: LyricsCanvas?, music: MusicSnapshot, settings: MusicSpec, animated: Bool) {
-        if mode == .hidden {
-            guard let ov = overlay else { return }
-            if animated, ov.overlay.isShowing {
-                // Let it fade out (in step with the backdrop), then drop the view.
-                ov.overlay.update(mode: .hidden, music: music, settings: settings, animated: true)
-                overlayRemovalPending = true
-                DispatchQueue.main.asyncAfter(deadline: .now() + MusicOverlayLayer.fullFadeSeconds + 0.2) { [weak self, weak ov] in
-                    guard let self else { return }
-                    self.overlayRemovalPending = false
-                    guard let ov, self.overlay === ov, !ov.overlay.isShowing else { return }
-                    ov.removeFromSuperview()
-                    self.overlay = nil
-                }
-            } else if !overlayRemovalPending {
-                ov.removeFromSuperview()
-                overlay = nil
-            }
-            return
-        }
-        let existed = overlay != nil
-        let ov: MusicOverlayView
-        if let o = overlay {
-            ov = o
-        } else {
-            ov = MusicOverlayView(frame: container.bounds)
-            ov.overlay.ambientMotion = false
-            // Under other windows its lyrics rest (the occlusion observer has them caught up).
-            ov.isCovered = { [weak window] in window.map { $0.isVisible && !$0.occlusionState.contains(.visible) } ?? false }
-            if let screen = window.screen { ov.overlay.safeInsets = Self.insets(screen) }
-            container.addSubview(ov, positioned: .above, relativeTo: view)
-            overlay = ov
-        }
-        ov.overlay.lyricsCanvas = canvas
-        ov.overlay.update(mode: mode, music: music, settings: settings, animated: animated && existed)
-    }
-
-    /// The menu bar and Dock, as insets from the screen edges (points).
-    private static func insets(_ screen: NSScreen) -> MusicOverlayLayer.Insets {
-        let f = screen.frame, v = screen.visibleFrame
-        return MusicOverlayLayer.Insets(top: max(f.maxY - v.maxY, 0), left: max(v.minX - f.minX, 0),
-                                        bottom: max(v.minY - f.minY, 0), right: max(f.maxX - v.maxX, 0))
-    }
-
-    /// Drawable = display points × Quality's pixel density × `scale` (WallpaperBudget.renderScale:
-    /// 0.6 for Efficient on battery), then the style's soft hint and the pixel cap (`style`;
-    /// WallpaperBudget.drawable); the compositor upscales it.
-    /// Also sets the layer's upscale filter (a compositing property, owned here).
-    func surfaceConfig(quality: WallpaperSettings.Quality, scale: CGFloat = 1,
-                       style: RenderScale.Style = .native) -> WallpaperSurfaceConfig {
-        let backing = window.screen?.backingScaleFactor ?? window.backingScaleFactor
-        let d = WallpaperBudget.drawable(points: window.frame.size, backing: backing, quality: quality,
-                                         budget: scale, style: style)
-        if metalLayer.magnificationFilter != d.filter { metalLayer.magnificationFilter = d.filter }
-        return WallpaperSurfaceConfig(drawableSize: d.size, refreshRate: refreshRate)
-    }
-
-    func fadeIn() {
-        guard window.alphaValue < 1 else { return }
-        let w = window
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.6
-            w.animator().alphaValue = 1
-        }
-    }
-
-    func close() {
-        window.orderOut(nil)
-        window.contentView = nil
-        window.close()
-    }
-}
-
-extension NSScreen {
-    var displayID: CGDirectDisplayID? {
-        (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
     }
 }

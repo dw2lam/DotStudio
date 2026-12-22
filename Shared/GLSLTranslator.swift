@@ -145,7 +145,6 @@ enum GLSLTranslator {
         var userFuncs = Set<String>()
         var structs = Set<String>()
         var defNames = Set<Int>()          // token indices of function names at their definition
-        var reportedChannel = false
 
         init(source: String, file: String) {
             self.file = file
