@@ -186,6 +186,35 @@ private class PictureScene: LyricScene {
         for i in track.lines.indices { if feel.rests.contains(where: { $0.next == i }) { n += 1 }; act.append(n) }
     }
 
+    /// Japanese, Chinese or Thai often comes as a whole line with no spaces in it: its words, so each has a place of its own in the picture.
+    static func apart(_ t: LyricsTrack) -> LyricsTrack {
+        var t = t
+        for (i, l) in t.lines.enumerated() {
+            let ws = l.words.flatMap { w -> [LyricsTrack.Word] in
+                let parts = pieces(w.text), each = (w.end - w.start) / Double(max(parts.reduce(0) { $0 + $1.count }, 1))
+                var at = w.start
+                return parts.map { p in defer { at += each * Double(p.count) }; return .init(text: p, start: at, end: at + each * Double(p.count)) }
+            }
+            if ws.count > l.words.count { t.lines[i].words = ws }
+        }
+        return t
+    }
+
+    private static func pieces(_ s: String) -> [String] {
+        guard s.count > 4, s.unicodeScalars.contains(where: { (0x0E00...0x0EFF).contains($0.value) || (0x1780...0x17FF).contains($0.value) || (0x3040...0x30FF).contains($0.value)
+            || (0x3400...0x9FFF).contains($0.value) || (0x20000...0x3FFFF).contains($0.value) }) else { return [s] }
+        let n = s as NSString
+        guard let k = CFStringTokenizerCreate(nil, s as CFString, CFRange(location: 0, length: n.length), kCFStringTokenizerUnitWordBoundary, nil) else { return [s] }
+        var out: [String] = []
+        while !CFStringTokenizerAdvanceToNextToken(k).isEmpty {
+            let r = CFStringTokenizerGetCurrentTokenRange(k), p = n.substring(with: NSRange(location: r.location, length: r.length))
+            // Marks and endings (in Japanese, what's written in hiragana) stay with what they follow; single characters pair up.
+            let ending = (0x3040...0x309F).contains(p.unicodeScalars.first!.value), mark = !p.unicodeScalars.contains(where: CharacterSet.alphanumerics.contains)
+            if let last = out.last, mark || last.count + p.count <= (ending ? 6 : 2) { out[out.count - 1] = last + p } else { out.append(p) }
+        }
+        return out.joined() == s ? out : [s]
+    }
+
     /// The line that has the stage.
     func onStage(_ t: Double) -> Int? {
         var lo = 0, hi = enter.count
@@ -1205,7 +1234,7 @@ private extension Array where Element == (at: Double, row: Int, col: Int) {
 final class BranchLyricScene: LyricScene {
     private let body: BranchPicture
     override init(track: LyricsTrack, context: LyricSceneContext) {
-        body = BranchPicture(track: track, context: context, lead: 0.5)
+        body = BranchPicture(track: PictureScene.apart(track), context: context, lead: 0.5)
         super.init(track: track, context: context)
         root.addSublayer(body.root)
     }
@@ -2054,7 +2083,7 @@ private final class BranchPicture: PictureScene {
 final class WebLyricScene: LyricScene {
     private let body: WebPicture
     override init(track: LyricsTrack, context: LyricSceneContext) {
-        body = WebPicture(track: track, context: context, lead: 0.4)
+        body = WebPicture(track: PictureScene.apart(track), context: context, lead: 0.4)
         super.init(track: track, context: context)
         root.addSublayer(body.root)
     }
@@ -2517,9 +2546,9 @@ private final class WebPicture: PictureScene {
         for (k, w) in net.words.enumerated() {
             let v = feel.voice(i, k), at = words[k].start, h = heat(t, i, k), since = t - at, quiet = E.clamp(1 - gone * 3.2) * (1 - E.smooth(z * 2))
             // The next word is there before it's sung, faintly, so the eye knows where to go.
-            let before = k > 0 ? words[k - 1].start : enter[i], lit = E.ramp(t, from: at, 0.10), soon = still ? 0 : E.smooth((t - max(before, at - 0.9)) / 0.3)
+            let before = k > 0 ? words[k - 1].start : enter[i], lit = E.ramp(t, from: at, 0.10), soon = E.smooth((t - max(before, at - 0.9)) / 0.3)
             w.label.pose(h, t)
-            w.label.layer.fade(max(lit, soon * (w.label.lettered ? 1 : Sung.unsung)) * quiet)
+            w.label.layer.fade(max(lit, soon * (w.label.lettered ? 1 : Sung.unsung)) * quiet * (still ? shown : 1))
             w.shade?.fade(Double(w.label.layer.opacity) * Self.pool)
             if since >= 0 { beat = exp(-since * 5); warm = h }
             // Caught: the strand gives a little and comes back.
@@ -2578,7 +2607,7 @@ private final class WebPicture: PictureScene {
 final class ConstellationLyricScene: LyricScene {
     private let body: ConstellationPicture
     override init(track: LyricsTrack, context: LyricSceneContext) {
-        body = ConstellationPicture(track: track, context: context, lead: 0.5)
+        body = ConstellationPicture(track: PictureScene.apart(track), context: context, lead: 0.5)
         super.init(track: track, context: context)
         root.addSublayer(body.root)
     }
