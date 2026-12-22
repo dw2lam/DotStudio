@@ -84,20 +84,25 @@ struct ConsoleKeyFaceModifier: ViewModifier {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.isEnabled) private var enabled
 
+    /// How far the face is down. Pressed: the full travel; latched: part way (as ConsoleKeycapStyle).
+    var sink: CGFloat {
+        pressed ? min(ConsoleKeycapStyle.travel, skirt * 0.75)
+            : latched ? min(ConsoleKeycapStyle.latchedTravel, skirt * 0.5) : 0
+    }
+
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let dark = scheme == .dark
         let hot = hovering && enabled
-        // pressed: the full travel; latched: part way (as ConsoleKeycapStyle)
-        let sink: CGFloat = pressed ? min(ConsoleKeycapStyle.travel, skirt * 0.75)
-            : latched ? min(ConsoleKeycapStyle.latchedTravel, skirt * 0.5) : 0
         let down = sink > 0
         let shade = ConsoleKeyLight.shade(tint, dark: dark, down: down, hovering: hot)
         content
             .background {
                 shape.fill(tint.face)
                     .overlay(shape.fill(ConsoleKeyLight.wash(tint, dark: dark)))
+                    // pressed: a shade inside the face from the top
                     .overlay(shape.fill(Color.clear.shadow(.inner(color: ConsoleKeyLight.pressShade(dark: dark, down: down), radius: 1, y: 1))))
+                    // the top light
                     .overlay(alignment: .top) {
                         shape.strokeBorder(ConsoleKeyLight.highlight(tint, dark: dark, down: down), lineWidth: ConsoleKeyLight.highlightWidth)
                     }
@@ -109,13 +114,15 @@ struct ConsoleKeyFaceModifier: ViewModifier {
                 }
             }
             .offset(y: sink)
-            // the skirt never moves: its base is the key's footprint in every state
+            // the skirt, then its shadow or glow under everything. The skirt never moves: its
+            // base is the key's footprint, level with its neighbours' whether the key is up,
+            // latched or pressed — the face sinks into it.
             .background {
                 shape.fill(tint.skirt)
                     .offset(y: skirt)
                     .shadow(color: shade.color, radius: shade.radius, y: shade.y)
             }
-            .padding(.bottom, reserve ? skirt : 0)
+            .padding(.bottom, reserve ? skirt : 0)   // reserve the skirt's room so keys don't overlap rows
             .opacity(enabled ? 1 : 0.45)
     }
 }
@@ -203,6 +210,28 @@ struct ConsoleRowLayout: Layout {
 
 // MARK: - Slider
 
+extension View {
+    /// A fader or a knob for the keyboard and VoiceOver: arrow keys once focused (⌥ fine), an
+    /// adjustable value, and the default with ⌫ or VoiceOver's "Reset to…" action.
+    func sliderKeys(label: String, value: String, defaultValue: String, focused: FocusState<Bool>.Binding,
+                    nudge: @escaping (_ dir: Double, _ fine: Bool) -> Void, reset: @escaping () -> Void) -> some View {
+        focusable()
+            .focused(focused)
+            .focusEffectDisabled()
+            .onKeyPress(keys: [.upArrow, .rightArrow, .downArrow, .leftArrow]) { press in
+                let up = press.key == .upArrow || press.key == .rightArrow
+                nudge(up ? 1 : -1, press.modifiers.contains(.option))
+                return .handled
+            }
+            .onDeleteCommand { reset() }   // ⌫ / ⌦ while focused (⌘⌫ stays the menu's)
+            .accessibilityElement()
+            .accessibilityLabel(label)
+            .accessibilityValue(value)
+            .accessibilityAdjustableAction { nudge($0 == .increment ? 1 : -1, false) }
+            .accessibilityAction(named: "Reset to \(defaultValue)") { reset() }
+    }
+}
+
 /// The design's fader: a recessed track, a square keycap thumb, the value in mono beside it.
 /// Click or drag anywhere on the track; arrow keys once focused (⌥ fine); double-click (or
 /// VoiceOver's "Reset" action) for the default. The default has a detent with a tick, like
@@ -254,20 +283,8 @@ struct InspectorFader: View {
             }
             .frame(height: thumbHeight + 4)
             .onHover { hovering = $0 }
-            .focusable()
-            .focused($focused)
-            .focusEffectDisabled()
-            .onKeyPress(keys: [.upArrow, .rightArrow, .downArrow, .leftArrow]) { press in
-                let up = press.key == .upArrow || press.key == .rightArrow
-                nudge(up ? 1 : -1, fine: press.modifiers.contains(.option))
-                return .handled
-            }
-            .onDeleteCommand { reset() }
-            .accessibilityElement()
-            .accessibilityLabel(label)
-            .accessibilityValue(format(value))
-            .accessibilityAdjustableAction { nudge($0 == .increment ? 1 : -1, fine: false) }
-            .accessibilityAction(named: "Reset to \(format(defaultValue))") { reset() }
+            .sliderKeys(label: label, value: format(value), defaultValue: format(defaultValue), focused: $focused,
+                        nudge: nudge, reset: reset)
             .help("\(label) — drag, or use the arrow keys (⌥ for fine). Double-click to reset to \(format(defaultValue)).")
 
             Text(format(value))
@@ -370,14 +387,6 @@ struct ConsoleDialGrid: Layout {
 
     private func cellWidth(_ width: CGFloat, cols: Int) -> CGFloat {
         max((width - CGFloat(cols - 1) * spacing) / CGFloat(cols), 0)
-    }
-
-    private func rowHeights(_ subviews: Subviews, cols: Int, cell: CGFloat?) -> [CGFloat] {
-        stride(from: 0, to: subviews.count, by: cols).map { s in
-            (s..<min(s + cols, subviews.count)).map {
-                subviews[$0].sizeThatFits(ProposedViewSize(width: cell, height: nil)).height
-            }.max() ?? 0
-        }
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -658,6 +667,15 @@ struct InspectorSegments<Value: Hashable>: View {
     }
 }
 
+/// Each row's height in a grid of `cols` columns, every cell offered `cell` of width.
+private func rowHeights(_ subviews: LayoutSubviews, cols: Int, cell: CGFloat) -> [CGFloat] {
+    stride(from: 0, to: subviews.count, by: cols).map { s in
+        (s..<min(s + cols, subviews.count)).map {
+            subviews[$0].sizeThatFits(ProposedViewSize(width: cell, height: nil)).height
+        }.max() ?? 0
+    }
+}
+
 /// Equal columns as wide as the widest child, as many as fit (only counts in `allowed`, if
 /// given); the cells stretch to fill the row. Measured inside one layout, so the children
 /// keep their identity when the count changes.
@@ -673,14 +691,6 @@ struct ConsoleEqualGrid: Layout {
         let cell = subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
         let tries = (allowed ?? Array((1...n).reversed())).map { min(max($0, 1), n) }
         return tries.first { CGFloat($0) * cell + CGFloat($0 - 1) * spacing <= width + 0.5 } ?? 1
-    }
-
-    private func rowHeights(_ subviews: Subviews, cols: Int, cell: CGFloat) -> [CGFloat] {
-        stride(from: 0, to: subviews.count, by: cols).map { s in
-            (s..<min(s + cols, subviews.count)).map {
-                subviews[$0].sizeThatFits(ProposedViewSize(width: cell, height: nil)).height
-            }.max() ?? 0
-        }
     }
 
     private func cellWidth(_ width: CGFloat, cols: Int) -> CGFloat {
