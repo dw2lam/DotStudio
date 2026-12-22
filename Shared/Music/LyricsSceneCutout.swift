@@ -132,23 +132,22 @@ private final class CutCover {
     /// Very soft and dark, to fill a screen with.
     private(set) lazy var ground = blurred(192, radius: 0.10, shade: shade(to: 0.21))
 
-    /// Slices: the middle of the picture blurred and darkened, clear towards the edges. `size` is
-    /// the part of the (square) picture on screen.
-    func centre(_ size: CGSize) -> CGImage {
-        if let l = lastCentre, l.size == size { return l.image }
-        let image = drawCentre(size)
-        lastCentre = (size, image)
-        return image
-    }
-    private var lastCentre: (size: CGSize, image: CGImage)?
-    private func drawCentre(_ size: CGSize) -> CGImage {
-        let n = 512, soft = blurred(256, radius: 0.032, shade: shade(to: 0.34))
-        return Cut.draw(n, n) { g in
-            let w = size.width * CGFloat(n), h = size.height * CGFloat(n), box = CGRect(x: (CGFloat(n) - w) / 2, y: (CGFloat(n) - h) / 2, width: w, height: h).integral
-            g.clip(to: box)
-            g.draw(soft, in: CGRect(x: 0, y: 0, width: n, height: n))
-            g.setBlendMode(.destinationIn)
-            g.draw(Cut.pool, in: box)
+    /// Slices: the picture with its lights down, for the strips the words are on: only as dark as reading needs, all of it
+    /// still there. In the chorus the second colour is the light that's left.
+    func dim(_ chorus: Bool) -> CGImage { chorus ? dimChorus : dimVerse }
+    private lazy var dimVerse = dimmed(haze.mixed(.white, 0.66), 0.25)
+    private lazy var dimChorus = dimmed(haze.mixed(.white, 0.22), 0.27)
+    private func dimmed(_ c: RGBA, _ most: Double) -> CGImage {
+        let n = min(square.width, 1024), l = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b, k = min(most / max(peak * l, 0.01), 0.62 / l, 1)
+        return Cut.draw(n, n) { [square, deep] g in
+            let box = CGRect(x: 0, y: 0, width: n, height: n)
+            g.interpolationQuality = .medium
+            g.draw(square, in: box)
+            g.setBlendMode(.multiply)
+            g.setFillColor(RGBA(c.r * k, c.g * k, c.b * k).cg); g.fill(box)
+            // Its blacks are the cover's deep colour, not soot.
+            g.setBlendMode(.screen)
+            g.setFillColor(deep.mixed(c, 0.06).cg.copy(alpha: 0.75)!); g.fill(box)
         }
     }
 
@@ -298,7 +297,7 @@ private enum Cut {
     /// A cut's edge: a hairline of light, then a shadow that's gone by the other end.
     static func cutShade(vertical: Bool) -> CGImage {
         draw(vertical ? 64 : 1, vertical ? 1 : 64) { g in
-            let k = CGGradient(colorsSpace: space, colors: [0.75, 0.28, 0].map { CGColor(gray: 0, alpha: $0) } as CFArray, locations: [0, 0.35, 1])!
+            let k = CGGradient(colorsSpace: space, colors: [0.62, 0.22, 0].map { CGColor(gray: 0, alpha: $0) } as CFArray, locations: [0, 0.35, 1])!
             g.drawLinearGradient(k, start: vertical ? .zero : CGPoint(x: 0, y: 64), end: vertical ? CGPoint(x: 64, y: 0) : .zero, options: [])
             g.setFillColor(CGColor(gray: 1, alpha: 0.30))
             g.fill(vertical ? CGRect(x: 0, y: 0, width: 1, height: 1) : CGRect(x: 0, y: 63, width: 1, height: 1))
@@ -443,7 +442,7 @@ private struct CutBlock {
     let row: [Int], rows: [(lo: CGFloat, hi: CGFloat, base: CGFloat)]
     private let safe: CGRect
 
-    init(_ lines: CutLines, _ i: Int, _ c: LyricSceneContext, base: CGFloat, weight: NSFont.Weight, box: CGSize, place: Place = .middle) {
+    init(_ lines: CutLines, _ i: Int, _ c: LyricSceneContext, base: CGFloat, weight: NSFont.Weight, box: CGSize, place: Place = .middle, rows few: Int = .max) {
         let line = lines.track.lines[i], gaps = lines.spaces(i, 0.25), font = LyricsText.font(c.font, size: Self.ref, weight: weight)
         words = line.words.map { LyricsText.outline($0.text, font: font) }
         let widths = words.map { max($0.width, 1) / Self.ref }, leading = Self.leading
@@ -452,6 +451,12 @@ private struct CutBlock {
         while CGFloat(laid.lines.count) * leading * f > box.height, f > 1 {
             f *= 0.94
             laid = Self.wrap(widths, gaps, width: box.width / f)
+        }
+        // A little smaller, if that saves a row.
+        if laid.lines.count > few {
+            var g = f
+            while g > 0.74 * f, laid.lines.count > few { g *= 0.97; laid = Self.wrap(widths, gaps, width: box.width / g) }
+            if laid.lines.count > few { laid = Self.wrap(widths, gaps, width: box.width / f) } else { f = g }
         }
         size = f
         safe = c.safe
@@ -795,75 +800,56 @@ final class TilesLyricScene: LyricScene {
 /// The cover cut into strips. A new line knocks them out of true; every word sung brings them a
 /// step closer, in a wave from where it lands, so picture and line come together at once — and
 /// while the picture is whole, the cuts change direction for the next line.
+///
+/// The words have strips of their own: under each word the strips it's on turn to the cover's dark side, from the
+/// foot of the screen up to the word, or from its edge out to it, and the rest of the picture is left alone. Each word
+/// is cut once and closes as it lands; a held note opens it, and its strips, again, and snaps shut when it's let go. The chorus has more and narrower
+/// strips that beat with the words. In a break the cover is whole, and a blade crosses it, cutting it open for the next line.
 final class SlicesLyricScene: LyricScene {
+    /// One line's way of cutting the picture.
     private final class Cuts {
         let vertical: Bool
-        /// Strip edges across the whole screen, on whole pixels, and which of them are the picture's.
-        let edges: [CGFloat], picture: Range<Int>
+        /// Strip edges across the picture, on whole pixels.
+        let edges: [CGFloat]
         /// How far (and which way) each strip is thrown: −1…1, neighbours opposed.
         let throwing: [CGFloat]
-        let layer = CALayer()
-        var strips: [(layer: CALayer, centre: CALayer, shade: CALayer, frame: CGRect)] = []
-        init(vertical: Bool, edges: [CGFloat], picture: Range<Int>, throwing: [CGFloat]) {
-            self.vertical = vertical; self.edges = edges; self.picture = picture; self.throwing = throwing
-        }
+        /// Where the blade that opens this line goes.
+        let blade: CGFloat
+        init(vertical: Bool, edges: [CGFloat], throwing: [CGFloat], blade: CGFloat) { self.vertical = vertical; self.edges = edges; self.throwing = throwing; self.blade = blade }
         func mid(_ s: Int) -> CGFloat { (edges[s] + edges[s + 1]) / 2 }
+        var strips: Range<Int> { 0..<edges.count - 1 }
     }
+    private struct Strip { let layer: CALayer, shade: CALayer }
+    /// A strip's dark side under a line: how far it reaches with each word on it, in the order they come.
+    private struct Bar { let layer: CALayer, edge: CALayer, strip: Int, reach: [(at: Double, to: CGFloat)], jag: CGFloat, words: [Int] }
     private final class Row {
-        let layer = CALayer(), block: CutBlock, polygons: [[[CGPoint]]]
-        /// Each word's pieces and the strip each is on, for the way it's cut now.
-        var pieces: [[(strip: Int, layer: CAShapeLayer)]] = []
-        var vertical: Bool?
-        let pool: CALayer
-        init(_ b: CutBlock, pool: CALayer) {
-            block = b; self.pool = pool
-            let k = b.size / CutBlock.ref
-            polygons = zip(b.words, b.origins).map { Self.flat($0.path, CGAffineTransform(a: k, b: 0, c: 0, d: k, tx: $1.x, ty: $1.y)) }
-        }
-        /// A path as polygons.
-        static func flat(_ p: CGPath, _ m: CGAffineTransform) -> [[CGPoint]] {
-            var out: [[CGPoint]] = [], now: [CGPoint] = [], last = CGPoint.zero
-            p.applyWithBlock { e in
-                let q = e.pointee.points
-                func curve(_ f: (CGFloat) -> CGPoint, _ n: Int) { for i in 1...n { now.append(f(CGFloat(i) / CGFloat(n)).applying(m)) } }
-                switch e.pointee.type {
-                case .moveToPoint: if now.count > 2 { out.append(now) }; now = [q[0].applying(m)]; last = q[0]
-                case .addLineToPoint: now.append(q[0].applying(m)); last = q[0]
-                case .addQuadCurveToPoint:
-                    let a = last, b = q[0], c = q[1]
-                    curve({ t in let s = 1 - t; return CGPoint(x: s * s * a.x + 2 * s * t * b.x + t * t * c.x, y: s * s * a.y + 2 * s * t * b.y + t * t * c.y) }, 10)
-                    last = c
-                case .addCurveToPoint:
-                    let a = last, b = q[0], c = q[1], d = q[2]
-                    curve({ t in
-                        let s = 1 - t, k0 = s * s * s, k1 = 3 * s * s * t, k2 = 3 * s * t * t, k3 = t * t * t
-                        return CGPoint(x: k0 * a.x + k1 * b.x + k2 * c.x + k3 * d.x, y: k0 * a.y + k1 * b.y + k2 * c.y + k3 * d.y)
-                    }, 14)
-                    last = d
-                default: if now.count > 2 { out.append(now) }; now = []
-                }
-            }
-            if now.count > 2 { out.append(now) }
-            return out
-        }
+        let layer = CALayer(), block: CutBlock, cuts: Cuts
+        var bars: [Bar] = []
+        /// Each word's two halves (or its one piece), and which way each goes.
+        var pieces: [[(layer: CAShapeLayer, way: CGFloat, above: Bool)]] = []
+        /// Over the desktop: each word's own shade.
+        var halos: [CALayer] = []
+        init(_ b: CutBlock, _ c: Cuts) { block = b; cuts = c }
     }
 
     private let lines: CutLines, clock: CutClock
-    private let colors: LyricsColors
-    private let cText: CGColor, cNow: CGColor
+    private let colors: LyricsColors, accent: RGBA
     /// Where the picture is, the side of the (square) picture it's a window on, how far strips move.
     private let area: CGRect, side: CGFloat, reach: CGFloat
-    private var across: Cuts!, down: Cuts!
-    /// How dark the shade behind a line is, on top of the picture's own darker middle.
-    private let pool: Double
+    private let cover: CutCover
     private let title: CALayer?, whole = CALayer(), front = CALayer()
+    private let blade = CALayer(), bladeLine = CALayer(), bladeShade = CALayer(), glint: CALayer
+    private let sideShade = Cut.cutShade(vertical: true), topShade = Cut.cutShade(vertical: false)
+    private var strips: [Strip] = []
+    /// The cuts the strips are laid out for.
+    private var laid: Cuts?
     private var rows: [Int: Row] = [:]
 
     override init(track: LyricsTrack, context: LyricSceneContext) {
         lines = CutLines(track)
         clock = CutClock(lines.track)
         colors = Cut.colors(context.colors)
-        cText = colors.text.cg; cNow = colors.highlight.cg
+        accent = colors.accent ?? colors.highlight
         let u = context.unit, size = context.size, desk = context.overDesktop
         if desk {
             let s = min(0.66 * u, context.safe.width * 0.8, context.safe.height * 0.8)
@@ -876,54 +862,80 @@ final class SlicesLyricScene: LyricScene {
             reach = min(0.16 * u, max(size.width, size.height) * 0.078)
         }
         title = desk ? nil : cutTitle(context, colors)
-        let cover = CutCover.of(context)
-        pool = desk ? 0 : 0.20 + 0.45 * cover.mean
+        cover = CutCover.of(context)
+        glint = Cut.picture(cover.light, CGRect(x: 0, y: 0, width: 0.11 * u, height: 0.11 * u))
         super.init(track: lines.track, context: context)
-        let centre = desk ? nil : cover.centre(CGSize(width: size.width / side, height: size.height / side))
-        whole.frame = CGRect(origin: .zero, size: size); front.frame = whole.frame
+        whole.frame = CGRect(origin: .zero, size: size); front.frame = whole.frame; blade.frame = whole.frame
         root.addSublayer(whole)
-        down = cuts(vertical: true, cover.square, centre)
-        across = cuts(vertical: false, cover.square, centre)
+        bladeLine.backgroundColor = cover.rim.mixed(.white, 0.5).cg
+        bladeShade.backgroundColor = cover.shadow.cg.copy(alpha: 0.55)
+        for l in [bladeShade, bladeLine, glint] { blade.addSublayer(l) }
+        blade.isHidden = true; blade.opacity = 0
+        root.addSublayer(blade)
         root.addSublayer(front)
         if let title { root.addSublayer(title) }
     }
 
-    private func cuts(vertical v: Bool, _ picture: CGImage, _ centre: CGImage?) -> Cuts {
-        var r = LyricsSeed(context.seed, v ? 1 : 2)
-        let u = context.unit, px = context.scale
-        func snap(_ x: CGFloat) -> CGFloat { (x * px).rounded() / px }
-        func split(_ a: CGFloat, _ b: CGFloat) -> [CGFloat] {
-            guard b - a > 1 else { return [] }
-            let n = min(max(Int(((b - a) / ((v ? 0.150 : 0.105) * u)).rounded()), 1), 28)
-            let w = (0..<n).map { _ in r.range(0.62, 1.38) }, total = w.reduce(0, +)
-            var x = a
-            return w.dropLast().map { x += (b - a) * CGFloat($0 / total); return snap(x) }
-        }
-        let lo = v ? area.minX : area.minY, hi = v ? area.maxX : area.maxY, end = v ? context.size.width : context.size.height
-        let before = lo > 1 ? [0] + split(0, lo) : [], inside = [lo] + split(lo, hi) + [hi], after = hi < end - 1 ? split(hi, end) + [end] : []
-        let edges = before + inside + after
-        let throwing = (0..<edges.count - 1).map { CGFloat(($0 % 2 == 0 ? 1 : -1) * r.range(0.35, 1)) }
-        let c = Cuts(vertical: v, edges: edges, picture: before.count..<(before.count + inside.count - 1), throwing: throwing)
-        c.layer.frame = CGRect(origin: .zero, size: context.size)
-        let shade = Cut.cutShade(vertical: v)
-        for s in c.picture {
-            let f = v ? CGRect(x: edges[s], y: area.minY, width: edges[s + 1] - edges[s], height: area.height)
-                      : CGRect(x: area.minX, y: edges[s], width: area.width, height: edges[s + 1] - edges[s])
-            let l = Cut.picture(picture, f, scale: px), box = CGRect(origin: .zero, size: f.size)
-            let m = Cut.picture(centre, box), w = min(0.055 * u, (v ? f.width : f.height) * 0.8)
-            l.addSublayer(m)
-            // The shadow its neighbour (to the left, or above) casts on it.
-            let d = Cut.picture(shade, v ? CGRect(x: 0, y: 0, width: w, height: f.height) : CGRect(x: 0, y: f.height - w, width: f.width, height: w))
-            l.addSublayer(d)
-            c.layer.addSublayer(l)
-            c.strips.append((l, m, d, f))
-        }
-        whole.addSublayer(c.layer)
-        return c
-    }
-
     /// Which way the cuts run for a line.
     private func isVertical(_ line: Int) -> Bool { line % 2 == 0 }
+
+    private func cuts(_ i: Int, _ block: CutBlock) -> Cuts {
+        let v = isVertical(i), more = inChorus(i), u = context.unit, px = context.scale
+        // The same cuts for every verse, and for every chorus — but the rows of a line set in strips have their own.
+        var r = LyricsSeed(context.seed, (v ? 1 : 2) + (more ? 2 : 0))
+        func snap(_ x: CGFloat) -> CGFloat { (x * px).rounded() / px }
+        /// `a` to `b` in uneven strips, without the edge at `b`.
+        func split(_ a: CGFloat, _ b: CGFloat) -> [CGFloat] {
+            guard b - a > 1 else { return [] }
+            let n = min(max(Int(((b - a) / ((v ? 0.150 : 0.105) * (more ? 0.62 : 1) * u)).rounded()), 1), 40)
+            let w = (0..<n).map { _ in r.range(0.62, 1.38) }, total = w.reduce(0, +)
+            var x = a
+            return [a] + w.dropLast().map { x += (b - a) * CGFloat($0 / total); return snap(x) }
+        }
+        let lo = v ? area.minX : area.minY, hi = v ? area.maxX : area.maxY
+        var edges: [CGFloat], blade: CGFloat
+        if v || context.overDesktop {
+            edges = split(lo, hi) + [hi]
+            let aim = v ? block.origins[0].x + block.width(0) / 2 : block.rows[0].base + 0.34 * block.size
+            blade = edges.dropFirst().dropLast().min { abs($0 - aim) < abs($1 - aim) } ?? aim
+        } else {
+            // A strip and its neighbour for every row, meeting in the middle of its letters.
+            let f = block.size, foot = snap(max(block.rows.last!.base - 0.27 * f, lo)), top = snap(min(block.rows[0].base + 0.79 * f, hi))
+            edges = split(lo, foot)
+            for q in block.rows.reversed() { edges += [max(snap(q.base - 0.27 * f), lo), snap(q.base + 0.26 * f)] }
+            edges += split(top, hi) + [hi]
+            blade = snap(block.rows[0].base + 0.26 * f)
+        }
+        let throwing = (0..<edges.count - 1).map { CGFloat(($0 % 2 == 0 ? 1 : -1) * r.range(0.35, 1)) }
+        return Cuts(vertical: v, edges: edges, throwing: throwing, blade: blade)
+    }
+
+    /// Strip `s` of the picture: its frame on the screen.
+    private func frame(_ c: Cuts, _ s: Int) -> CGRect {
+        c.vertical ? CGRect(x: c.edges[s], y: area.minY, width: c.edges[s + 1] - c.edges[s], height: area.height)
+                   : CGRect(x: area.minX, y: c.edges[s], width: area.width, height: c.edges[s + 1] - c.edges[s])
+    }
+
+    /// The picture's strips, laid out the way `c` cuts.
+    private func lay(_ c: Cuts) {
+        guard laid !== c else { return }
+        laid = c
+        while strips.count < c.edges.count - 1 {
+            let l = Cut.picture(cover.square, .zero, scale: context.scale), d = CALayer()
+            d.contentsGravity = .resize
+            l.addSublayer(d); whole.addSublayer(l)
+            strips.append(Strip(layer: l, shade: d))
+        }
+        for (s, p) in strips.enumerated() {
+            guard c.strips.contains(s) else { p.layer.isHidden = true; continue }
+            let f = frame(c, s), w = min(0.034 * context.unit, (c.vertical ? f.width : f.height) * 0.6)
+            p.layer.isHidden = false
+            p.layer.frame = f
+            // The shadow its neighbour (to the left, or above) casts on it.
+            p.shade.contents = c.vertical ? sideShade : topShade
+            p.shade.frame = c.vertical ? CGRect(x: 0, y: 0, width: w, height: f.height) : CGRect(x: 0, y: f.height - w, width: f.width, height: w)
+        }
+    }
 
     /// 1, falling to 0 as the next line comes: everything is whole by then, even if the words ran
     /// right up to it, so the cuts can change direction unseen.
@@ -933,21 +945,31 @@ final class SlicesLyricScene: LyricScene {
         return 1 - LyricsEase.smooth((t - (end - close)) / close)
     }
 
-    /// How far out of true strip `s` is at `t`, in line `i`: −1…1.
-    private func shift(_ c: Cuts, _ s: Int, _ t: Double, line i: Int, _ block: CutBlock) -> CGFloat {
+    /// How far a held note has pulled its strips apart: slowly for as long as it lasts, shut with a snap.
+    private func pull(_ v: LyricsFeel.Voice, _ t: Double) -> Double {
+        let end = v.end - 0.06
+        return t < end ? v.swell(t) : v.swell(end) * (1 - LyricsEase.spring(t - end, response: 0.26, damping: 0.62))
+    }
+
+    /// How far out of true strip `s` is at `t`, in line `i`: −1…1 (and past it in the chorus).
+    private func shift(_ c: Cuts, _ s: Int, _ t: Double, line i: Int, _ block: CutBlock, held: CutNote?, pull: Double) -> CGFloat {
         let words = track.lines[i].words, n = Double(words.count), end = i + 1 < clock.appear.count ? clock.appear[i + 1] : .infinity
-        let room = end - clock.appear[i]
+        let room = end - clock.appear[i], more = inChorus(i)
         var apart = LyricsEase.smooth((t - clock.appear[i]) / min(0.30, max(room * 0.4, 0.01))), wave = 0.0
         for (k, w) in words.enumerated() where t > w.start {
-            let o = block.origins[k], width = block.words[k].width * block.size / CutBlock.ref
-            let from = c.vertical ? o.x + width / 2 : o.y + block.size * 0.36
+            let from = c.vertical ? block.origins[k].x + block.width(k) / 2 : block.origins[k].y + block.size * 0.36
             let far = Double(abs(c.mid(s) - from) / context.unit)
             let x = (t - w.start - far * 0.28) / 0.62
             guard x > 0 else { continue }
             apart -= LyricsEase.outCubic(x) / n
-            if x < 1 { wave += sin(.pi * x) * (1 - x) * exp(-1.6 * far) }
+            if x < 1 { wave += sin(.pi * x) * (1 - x) * exp((more ? -0.5 : -1.6) * far) }
         }
-        return c.throwing[s] * CGFloat((max(apart, 0) + 0.45 * min(wave, 1)) * open(i, t))
+        var off = max(apart, 0) + (more ? 0.75 : 0.45) * min(wave, 1)
+        if let held, held.line == i {
+            let at = c.vertical ? block.origins[held.word].x + block.width(held.word) / 2 : block.origins[held.word].y + block.size * 0.30
+            off += 0.55 * pull * exp(-3 * Double(abs(c.mid(s) - at) / context.unit))
+        }
+        return c.throwing[s] * CGFloat(off * open(i, t)) * (more ? 1.35 : 1)
     }
 
     override func render(at t: Double) {
@@ -956,89 +978,174 @@ final class SlicesLyricScene: LyricScene {
         Cut.set(whole, desk ? 1 - intro : 1)
         let now = clock.current(t)
         for i in rows.keys where now == nil || i > now! || i < now! - 1 { rows.removeValue(forKey: i)!.layer.removeFromSuperlayer() }
+        let held = now.flatMap { note(at: t, line: $0) }, pull = held.map { still ? 0 : self.pull($0.voice, t) } ?? 0
 
         // The picture
-        let v = isVertical(now ?? 0), c: Cuts = v ? down : across, other: Cuts = v ? across : down
-        if c.layer.isHidden { c.layer.isHidden = false }
-        if !other.layer.isHidden { other.layer.isHidden = true }
-        let here = clock.presence(t), block = now.map { row($0).block }
+        let line = now ?? 0, r = row(line), c = r.cuts, v = c.vertical
+        lay(c)
         let p = side * (still || desk ? 1 : 1 + 0.018 * CGFloat(sin(t * 2 * .pi / 47)))
-        var before: CGFloat = 0
-        for (j, s) in c.strips.enumerated() {
-            var off: CGFloat = 0
-            if !still, let now, let block { off = shift(c, c.picture.lowerBound + j, t, line: now, block) }
-            let move = off * reach, dx = v ? 0 : move, dy = v ? move : 0
+        /// The part of the picture behind `f`, slid `off` along its strip.
+        func part(_ f: CGRect, _ off: CGFloat) -> CGRect {
+            let x = f.minX - (area.midX - p / 2) - (v ? 0 : off), y = f.minY - (area.midY - p / 2) - (v ? off : 0)
+            return CGRect(x: min(max(x / p, 0), 1 - f.width / p), y: min(max(y / p, 0), 1 - f.height / p), width: f.width / p, height: f.height / p)
+        }
+        var offs = [CGFloat](repeating: 0, count: c.edges.count - 1)
+        if !still, now != nil { for s in c.strips { offs[s] = shift(c, s, t, line: line, r.block, held: held, pull: pull) } }
+        for s in c.strips {
+            let q = strips[s], f = frame(c, s), move = offs[s] * reach
             if desk {
-                let at = CGPoint(x: s.frame.midX + dx, y: s.frame.midY + dy)
-                if s.layer.position != at { s.layer.position = at }
+                let at = CGPoint(x: f.midX + (v ? 0 : move), y: f.midY + (v ? move : 0))
+                if q.layer.position != at { q.layer.position = at }
             }
             // Over the whole screen the strips stay put and the picture slides inside them.
-            let x = s.frame.minX - (area.midX - p / 2) - (desk ? 0 : dx), y = s.frame.minY - (area.midY - p / 2) - (desk ? 0 : dy)
-            let part = CGRect(x: min(max(x / p, 0), 1 - s.frame.width / p), y: min(max(y / p, 0), 1 - s.frame.height / p),
-                              width: s.frame.width / p, height: s.frame.height / p)
-            if s.layer.contentsRect != part { s.layer.contentsRect = part; s.centre.contentsRect = part }
-            if !desk { Cut.set(s.centre, 0.95 * here) } else if !s.centre.isHidden { s.centre.isHidden = true }
-            Cut.set(s.shade, j == 0 ? 0 : Double(min(abs(off - before) * 1.4, 1)))
-            before = off
+            let k = part(f, desk ? 0 : move)
+            if q.layer.contentsRect != k { q.layer.contentsRect = k }
+            // The strip to the left is before it, the one above after it.
+            let beside = v ? (s > 0 ? offs[s - 1] : offs[s]) : (s + 1 < offs.count ? offs[s + 1] : offs[s])
+            Cut.set(q.shade, Double(min(abs(offs[s] - beside) * 1.4, 1)))
         }
+        cutOpen(t, now)
 
         // The words
         guard let now else { return }
         for i in max(now - 1, 0)...now {
             let gone = LyricsEase.ramp(t, from: clock.leave[i], 0.28)
-            if gone >= 1 { rows[i]?.layer.removeFromSuperlayer(); if i < now { rows.removeValue(forKey: i) }; continue }
+            if gone >= 1 { if i < now { rows.removeValue(forKey: i)?.layer.removeFromSuperlayer() } else { rows[i]?.layer.removeFromSuperlayer() }; continue }
             let r = row(i)
             if r.layer.superlayer == nil { front.insertSublayer(r.layer, at: 0) }
-            // Whole for a moment, the old line is cut again the way the next one's strips run.
-            recut(r, vertical: gone > 0 ? v : isVertical(i))
-            pose(r, i, t, gone: gone)
+            pose(r, i, t, gone: gone, held: held?.line == i ? held : nil, pull: pull, offs: i == now ? offs : nil)
+            for b in r.bars where !b.layer.isHidden {
+                let k = part(b.layer.frame, i == now ? offs[b.strip] * reach : 0)
+                if b.layer.contentsRect != k { b.layer.contentsRect = k }
+            }
         }
+    }
+
+    /// The count-in: over a break a blade crosses the whole cover where the next line will open it, and is through as it does.
+    private func cutOpen(_ t: Double, _ now: Int?) {
+        guard let rest = feel.rest(at: t) ?? feel.rests.last(where: { $0.end <= t && t < $0.end + 0.1 }), let next = rest.next else { Cut.set(blade, 0); return }
+        let from = rest.start + 1.2, to = clock.appear[next], x = LyricsEase.clamp((t - from) / max(to - from, 0.1))
+        let a = LyricsEase.smooth(LyricsEase.ramp(t, from: from, 0.5)) * (1 - LyricsEase.smooth(LyricsEase.ramp(t, from: to, 0.25)))
+        Cut.set(blade, a)
+        guard a > 0.004 else { return }
+        let c = coming(next), u = context.unit, w = 0.006 * u, done = area.width * CGFloat(x), down = area.height * CGFloat(x), rtl = !c.vertical && Cut.isRTL(track.lines[next].words)
+        let line = c.vertical ? CGRect(x: c.blade - w / 2, y: area.maxY - down, width: w, height: down) : CGRect(x: rtl ? area.maxX - done : area.minX, y: c.blade - w / 2, width: done, height: w)
+        if bladeLine.frame != line {
+            bladeLine.frame = line
+            bladeShade.frame = c.vertical ? line.offsetBy(dx: w, dy: 0).insetBy(dx: -w / 2, dy: 0) : line.offsetBy(dx: 0, dy: -w).insetBy(dx: 0, dy: -w / 2)
+            glint.position = c.vertical ? CGPoint(x: c.blade, y: line.minY) : CGPoint(x: rtl ? line.minX : line.maxX, y: c.blade)
+        }
+    }
+    private var ahead: (line: Int, cuts: Cuts)?
+    private func coming(_ i: Int) -> Cuts {
+        if let a = ahead, a.line == i { return a.cuts }
+        let c = cuts(i, block(i))
+        ahead = (i, c)
+        return c
+    }
+
+    private func block(_ i: Int) -> CutBlock {
+        let u = context.unit, safe = context.safe
+        if context.overDesktop {
+            return CutBlock(lines, i, context, base: 0.125 * u, weight: .heavy, box: CGSize(width: min(0.84 * u, safe.width), height: min(0.56 * u, safe.height)))
+        }
+        return CutBlock(lines, i, context, base: (inChorus(i) ? 0.196 : 0.168) * u, weight: .heavy,
+                        box: CGSize(width: safe.width * (isVertical(i) ? 0.94 : 0.90), height: safe.height * 0.72), place: isVertical(i) ? .foot : .side, rows: 2)
     }
 
     private func row(_ i: Int) -> Row {
         if let r = rows[i] { return r }
-        let u = context.unit, safe = context.safe, desk = context.overDesktop
-        let b = CutBlock(lines, i, context, base: (desk ? 0.125 : 0.176) * u, weight: .heavy,
-                         box: CGSize(width: desk ? min(0.84 * u, safe.width) : safe.width * 0.85, height: desk ? min(0.56 * u, safe.height) : safe.height * 0.70))
-        let r = Row(b, pool: Cut.shade(CGRect(x: b.rows[0].lo, y: b.rows.last!.base, width: b.rows[0].hi - b.rows[0].lo, height: b.rows[0].base - b.rows.last!.base + b.size), pad: (desk ? 0.19 : 0.34) * u, color: CutCover.of(context).deep.mixed(.black, 0.5)))
+        let b = block(i), c = cuts(i, b), r = Row(b, c), desk = context.overDesktop
         r.layer.frame = CGRect(origin: .zero, size: context.size)
-        r.layer.addSublayer(r.pool)
-        if desk {                       // the words are in pieces: one shade for them together
-            r.layer.shadowColor = CGColor(gray: 0, alpha: 1)
-            r.layer.shadowOpacity = 0.9
-            r.layer.shadowRadius = 0.016 * u
-            r.layer.shadowOffset = .zero
-        }
+        if desk {
+            for (o, at) in zip(b.words, b.origins) {
+                let k = b.size / CutBlock.ref, box = CGRect(x: 0, y: -o.descent, width: o.width, height: o.height), h = Cut.halo(o.path, box: box, em: CutBlock.ref, color: cover.shadow)
+                h.position = CGPoint(x: at.x + o.width * k / 2, y: at.y + (o.ascent - o.descent) * k / 2)
+                h.setAffineTransform(CGAffineTransform(scaleX: k, y: k))
+                r.layer.addSublayer(h); r.halos.append(h)
+            }
+        } else { r.bars = bars(i, r) }
+        r.pieces = zip(b.words, b.origins).map { o, at in halves(o, at, r) }
         rows[i] = r
         return r
     }
 
-    private func recut(_ r: Row, vertical v: Bool) {
-        guard r.vertical != v else { return }
-        r.vertical = v
-        for p in r.pieces { for q in p { q.layer.removeFromSuperlayer() } }
-        let edges = (v ? down : across).edges
-        r.pieces = r.polygons.map { word in
-            var lo = CGFloat.infinity, hi = -CGFloat.infinity
-            for g in word { for q in g { let x = v ? q.x : q.y; lo = min(lo, x); hi = max(hi, x) } }
-            var out: [(strip: Int, layer: CAShapeLayer)] = []
-            for s in 0..<edges.count - 1 where edges[s + 1] > lo && edges[s] < hi {
-                let path = CGMutablePath()
-                for g in word {
-                    let a = Self.clip(g, at: edges[s], keepAbove: true, vertical: v), b = Self.clip(a, at: edges[s + 1], keepAbove: false, vertical: v)
-                    if b.count > 2 { path.addLines(between: b); path.closeSubpath() }
-                }
-                guard !path.isEmpty else { continue }
-                let l = CAShapeLayer()
-                l.path = path
-                l.fillColor = cNow
-                l.contentsScale = context.scale
-                l.isHidden = true
-                r.layer.addSublayer(l)
-                out.append((s, l))
+    /// The dark strips under a line's words.
+    private func bars(_ i: Int, _ r: Row) -> [Bar] {
+        let b = r.block, c = r.cuts, f = b.size, words = track.lines[i].words, u = context.unit
+        var out: [Bar] = []
+        for s in c.strips {
+            var on: [Int], reach: [(at: Double, to: CGFloat)] = [], jag = abs(c.throwing[s])
+            if c.vertical {
+                on = words.indices.filter { b.origins[$0].x + b.width($0) + 0.05 * f > c.edges[s] && b.origins[$0].x - 0.05 * f < c.edges[s + 1] }
+                for k in on { reach.append((words[k].start, b.origins[k].y + 0.90 * f - area.minY)) }
+                jag *= 0.13 * u
+            } else {
+                on = words.indices.filter { b.rows[b.row[$0]].base + 0.7 * f > c.edges[s] && b.rows[b.row[$0]].base < c.edges[s + 1] }
+                for k in on { reach.append((words[k].start, (b.rtl ? area.maxX - b.origins[k].x : b.origins[k].x + b.width(k) - area.minX) + 0.30 * f)) }
+                jag *= 0.16 * u
             }
-            return out
+            guard !on.isEmpty else { continue }
+            let l = Cut.picture(cover.dim(inChorus(i)), .zero, scale: context.scale), e = CALayer()
+            e.backgroundColor = (inChorus(i) ? accent : cover.rim).cg.copy(alpha: 0.9)
+            l.isHidden = true; l.opacity = 1
+            l.addSublayer(e); r.layer.addSublayer(l)
+            out.append(Bar(layer: l, edge: e, strip: s, reach: reach, jag: jag, words: on))
         }
+        return out
+    }
+
+    /// A word in two along the strip edge nearest its middle: one clean cut.
+    private func halves(_ o: LyricsText.Outline, _ at: CGPoint, _ r: Row) -> [(layer: CAShapeLayer, way: CGFloat, above: Bool)] {
+        let k = r.block.size / CutBlock.ref, v = r.cuts.vertical, polygons = Self.flat(o.path, CGAffineTransform(a: k, b: 0, c: 0, d: k, tx: at.x, ty: at.y))
+        var lo = CGFloat.infinity, hi = -CGFloat.infinity
+        for g in polygons { for q in g { let x = v ? q.x : q.y; lo = min(lo, x); hi = max(hi, x) } }
+        guard lo < hi else { return [] }
+        let mid = v ? (lo + hi) / 2 : at.y + 0.30 * r.block.size, near = r.cuts.edges.dropFirst().dropLast().min { abs($0 - mid) < abs($1 - mid) } ?? mid
+        // No strip edge near enough: it's cut where it would look best.
+        let e = near > lo + 0.22 * (hi - lo) && near < hi - 0.22 * (hi - lo) ? near : (v ? mid : min(max(mid, lo + 0.3 * (hi - lo)), hi - 0.3 * (hi - lo)))
+        let s = r.cuts.edges.lastIndex { $0 <= e + 0.01 } ?? 0, way: CGFloat = r.cuts.throwing[min(s, r.cuts.throwing.count - 1)] < 0 ? -1 : 1
+        return [true, false].compactMap { above in
+            let path = CGMutablePath()
+            for g in polygons {
+                let a = Self.clip(g, at: e, keepAbove: above, vertical: v)
+                if a.count > 2 { path.addLines(between: a); path.closeSubpath() }
+            }
+            guard !path.isEmpty else { return nil }
+            let l = CAShapeLayer()
+            l.path = path
+            l.contentsScale = context.scale
+            l.isHidden = true
+            r.layer.addSublayer(l)
+            return (l, above ? way : -way, above)
+        }
+    }
+
+    /// A path as polygons.
+    private static func flat(_ p: CGPath, _ m: CGAffineTransform) -> [[CGPoint]] {
+        var out: [[CGPoint]] = [], now: [CGPoint] = [], last = CGPoint.zero
+        p.applyWithBlock { e in
+            let q = e.pointee.points
+            func curve(_ f: (CGFloat) -> CGPoint, _ n: Int) { for i in 1...n { now.append(f(CGFloat(i) / CGFloat(n)).applying(m)) } }
+            switch e.pointee.type {
+            case .moveToPoint: if now.count > 2 { out.append(now) }; now = [q[0].applying(m)]; last = q[0]
+            case .addLineToPoint: now.append(q[0].applying(m)); last = q[0]
+            case .addQuadCurveToPoint:
+                let a = last, b = q[0], c = q[1]
+                curve({ t in let s = 1 - t; return CGPoint(x: s * s * a.x + 2 * s * t * b.x + t * t * c.x, y: s * s * a.y + 2 * s * t * b.y + t * t * c.y) }, 10)
+                last = c
+            case .addCurveToPoint:
+                let a = last, b = q[0], c = q[1], d = q[2]
+                curve({ t in
+                    let s = 1 - t, k0 = s * s * s, k1 = 3 * s * s * t, k2 = 3 * s * t * t, k3 = t * t * t
+                    return CGPoint(x: k0 * a.x + k1 * b.x + k2 * c.x + k3 * d.x, y: k0 * a.y + k1 * b.y + k2 * c.y + k3 * d.y)
+                }, 14)
+                last = d
+            default: if now.count > 2 { out.append(now) }; now = []
+            }
+        }
+        if now.count > 2 { out.append(now) }
+        return out
     }
 
     /// The part of a polygon on one side of a line across x (or y). Winding survives, so counters
@@ -1058,23 +1165,51 @@ final class SlicesLyricScene: LyricScene {
         return out
     }
 
-    private func pose(_ r: Row, _ i: Int, _ t: Double, gone: Double) {
-        let still = context.reduceMotion, c: Cuts = r.vertical == true ? down : across, line = track.lines[i]
-        let out = CGFloat(gone * gone) * 1.1 * r.block.size, here = 1 - LyricsEase.smooth(gone), open = CGFloat(open(i, t))
-        Cut.set(r.pool, pool * here * LyricsEase.smooth(LyricsEase.ramp(t, from: clock.appear[i], 0.3)))
+    private func pose(_ r: Row, _ i: Int, _ t: Double, gone: Double, held: CutNote?, pull: Double, offs: [CGFloat]?) {
+        let still = context.reduceMotion, line = track.lines[i], v = r.cuts.vertical, f = r.block.size, u = context.unit
+        let out = CGFloat(LyricsEase.smooth(gone)), here = 1 - LyricsEase.smooth(gone * 1.5), bright = inChorus(i) ? accent : colors.highlight
+
+        // The dark strips come up under the words, a moment ahead of them.
+        let hair = max(0.0035 * u, 1), most = v ? area.height : area.width
+        for b in r.bars {
+            var x: CGFloat = 0, seen = 0.0
+            for q in b.reach {
+                let since = t - q.at + 0.09
+                guard since > 0 else { continue }
+                seen = max(seen, LyricsEase.smooth(since / 0.25))
+                let to = q.to + b.jag
+                if to > x { x += (to - x) * (still ? 1 : CGFloat(LyricsEase.spring(since, response: 0.40, damping: 0.80))) }
+            }
+            if !still {
+                if let held, b.words.contains(held.word) { x += (v ? 0.15 : 0.34) * u * CGFloat(pull) * (0.45 + 0.55 * b.jag / ((v ? 0.13 : 0.16) * u)) }
+                // They beat with the picture's strips.
+                if let offs, x > 0 { x += min(abs(offs[b.strip]), 1.4) * (inChorus(i) ? 0.085 : 0.04) * u }
+                x *= 1 - out
+            }
+            x = min(x, most)
+            Cut.set(b.layer, still ? seen * here : x > 0.5 ? 1 : 0)
+            guard x > 0.5 else { continue }
+            let s = frame(r.cuts, b.strip)
+            b.layer.frame = v ? CGRect(x: s.minX, y: s.minY, width: s.width, height: x) : CGRect(x: r.block.rtl ? s.maxX - x : s.minX, y: s.minY, width: x, height: s.height)
+            b.edge.frame = v ? CGRect(x: 0, y: x - hair, width: s.width, height: hair) : CGRect(x: r.block.rtl ? 0 : x - hair, y: 0, width: hair, height: s.height)
+        }
+
         for (k, word) in line.words.enumerated() {
-            let done = k + 1 < line.words.count ? LyricsEase.ramp(t, from: line.words[k + 1].start, 0.28) : LyricsEase.ramp(t, from: word.end + 0.25, 0.5)
-            let color = done <= 0 ? cNow : done >= 1 ? cText : colors.highlight.mixed(colors.text, done).cg
-            for (j, q) in r.pieces[k].enumerated() {
-                let since = t - word.start - (still ? 0 : 0.028 * Double(min(j, 6)))
-                Cut.set(q.layer, LyricsEase.smooth(since / (still ? 0.25 : 0.13)) * here)
+            let done = k + 1 < line.words.count ? LyricsEase.ramp(t, from: line.words[k + 1].start, 0.28) : LyricsEase.ramp(t, from: feel.voice(i, k).end + 0.25, 0.5)
+            let color = (done <= 0 ? bright : done >= 1 ? colors.text : bright.mixed(colors.text, done)).cg
+            let since = t - word.start, a = LyricsEase.smooth(since / (still ? 0.25 : 0.09)) * here
+            if !r.halos.isEmpty { Cut.set(r.halos[k], a) }
+            for q in r.pieces[k] {
+                Cut.set(q.layer, a)
                 guard since > 0 else { continue }
                 Cut.fill(q.layer, color)
-                let way: CGFloat = c.throwing[q.strip] < 0 ? -1 : 1
-                var off = still ? 0 : way * (0.62 + 0.38 * abs(c.throwing[q.strip])) * 0.62 * r.block.size * open * CGFloat(1 - LyricsEase.spring(since, response: 0.40, damping: 0.74))
-                if !still { off += c.throwing[q.strip] * out }
+                var off: CGFloat = 0, apart: CGFloat = 0
+                if !still {
+                    off = q.way * f * (0.34 * CGFloat(1 - LyricsEase.spring(since, response: 0.30, damping: 0.86)) + 0.30 * out)
+                    if held?.word == k { if v { off += 0.09 * f * q.way * CGFloat(pull) } else { apart = 0.055 * f * (q.above ? 1 : -1) * CGFloat(pull) } }
+                }
                 if abs(off) < 0.05 { off = 0 }
-                let at = r.vertical == true ? CGPoint(x: 0, y: off) : CGPoint(x: off, y: 0)
+                let at = v ? CGPoint(x: 0, y: off) : CGPoint(x: off, y: apart)
                 if q.layer.position != at { q.layer.position = at }
             }
         }
