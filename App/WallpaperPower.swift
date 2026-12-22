@@ -432,23 +432,42 @@ final class WallpaperPowerMonitor {
             sampler = ActivitySampler()
             governor = LoadGovernor()
             if samplesActivity {
-                let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.sample() }
-                t.tolerance = 0.3
-                RunLoop.main.add(t, forMode: .common)
-                sampleTimer = t
-                sample()
+                if !activityRests { startSampling() }
             } else {
                 update { $0.load = .quiet; $0.userActive = false }
             }
         }
     }
+    /// No frame follows the readings now — the desktop covered, asleep or locked, a held picture,
+    /// this power source's mode Forced (the controller says) — so none are taken: `load` and
+    /// `userActive` keep what they last were, and the readings start again with the frames.
+    var activityRests = false {
+        didSet {
+            guard activityRests != oldValue, samplesActivity else { return }
+            if activityRests { sampleTimer?.invalidate(); sampleTimer = nil }
+            else { startSampling() }
+        }
+    }
     private var sampleTimer: Timer?
+    /// Readings are being taken (tests).
+    var isSampling: Bool { sampleTimer != nil }
     private var sampler = ActivitySampler()
     private var governor = LoadGovernor()
 
+    private func startSampling() {
+        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.sample() }
+        t.tolerance = 0.3
+        RunLoop.main.add(t, forMode: .common)
+        sampleTimer = t
+        // (the CPU reading is since the last one: never over the time without readings)
+        sampler = ActivitySampler()
+        governor.resume()
+        sample()
+    }
+
     private func sample() {
         let reading = sampler.read()
-        var load = governor.feed(cpu: reading.cpu, gpu: reading.gpu, now: Date())
+        var load = reading.cpu.map { governor.feed(cpu: $0, gpu: reading.gpu, now: Date()) } ?? governor.level
         if forced.contains("busy") { load = .busy } else if forced.contains("moderate") { load = max(load, .moderate) }
         let active = forced.contains("active") || (reading.idleSeconds < ActivitySampler.activeWindow && state.otherAppFront)
         update { $0.load = load; $0.userActive = active }
@@ -792,11 +811,12 @@ struct ActivitySampler {
 
     private var lastTicks: (busy: UInt64, total: UInt64)?
 
-    mutating func read() -> (cpu: Double, gpu: Double, idleSeconds: Double) {
+    /// (cpu: nil on the first reading — it is measured from one to the next.)
+    mutating func read() -> (cpu: Double?, gpu: Double, idleSeconds: Double) {
         (cpuBusy(), Self.gpuBusy(), Self.idleSeconds())
     }
 
-    private mutating func cpuBusy() -> Double {
+    private mutating func cpuBusy() -> Double? {
         var info = host_cpu_load_info()
         var count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info>.stride / MemoryLayout<integer_t>.stride)
         let kr = withUnsafeMutablePointer(to: &info) {
@@ -809,7 +829,8 @@ struct ActivitySampler {
         let user = UInt64(t.0), system = UInt64(t.1), idle = UInt64(t.2), nice = UInt64(t.3)
         let busy = user + system + nice, total = busy + idle
         defer { lastTicks = (busy, total) }
-        guard let last = lastTicks, total > last.total else { return 0 }
+        guard let last = lastTicks else { return nil }
+        guard total > last.total else { return 0 }
         return Double(busy &- last.busy) / Double(total - last.total)
     }
 
@@ -872,6 +893,10 @@ struct LoadGovernor {
         }
         return level
     }
+
+    /// After a while without readings: the level stays until new ones say otherwise, the old ones
+    /// no longer count.
+    mutating func resume() { primed = false; over = 0; under = 0 }
 
     /// The level these readings call for; `slack` lowers the thresholds (stepping back up has
     /// to clear them by that much).
