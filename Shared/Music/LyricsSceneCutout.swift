@@ -438,6 +438,8 @@ private struct CutClock {
         return lo > 0 ? lo - 1 : nil
     }
     func title(_ t: Double) -> Double { first < 2 ? 0 : 1 - LyricsEase.smooth(LyricsEase.ramp(t, from: first - 0.9, 0.6)) }
+    /// How long into a break its count-in starts: when the line before it has gone.
+    func quiet(_ r: LyricsFeel.Rest, _ least: Double) -> Double { max(least, leave[max((r.next ?? leave.count) - 1, 0)] + 0.1 - r.start) }
     /// How much there is to read: 1 under words, 0 in the long gaps.
     func presence(_ t: Double) -> Double {
         guard let i = current(t) else { return first < 2 ? 0 : 1 }
@@ -753,7 +755,7 @@ final class TilesLyricScene: LyricScene {
         if let light { Cut.set(light, (1 - 0.25 * here) * (1 - shut)) }
 
         // The count-in hangs under the end of the corridor, and stops at the foot of the screen.
-        count.pose(rest, at: t)
+        count.pose(rest, at: t, after: rest.map { clock.quiet($0, 1.2) } ?? 1.2)
         if Double(count.layer.opacity) > 0.002 {
             let foot = context.safe.minY + 0.05 * u, y = last.map { $0.foot - 0.05 * u } ?? foot, x = last?.x ?? mid.x
             let low = LyricsEase.smooth(Double((y - foot) / (0.12 * u)))
@@ -902,7 +904,7 @@ final class SlicesLyricScene: LyricScene {
         root.addSublayer(whole)
         bladeLine.backgroundColor = cover.rim.mixed(.white, 0.5).cg
         bladeShade.backgroundColor = cover.shadow.cg.copy(alpha: 0.55)
-        for l in [bladeShade, bladeLine, glint] { blade.addSublayer(l) }
+        for l in context.reduceMotion ? [bladeShade, bladeLine] : [bladeShade, bladeLine, glint] { blade.addSublayer(l) }
         blade.isHidden = true; blade.opacity = 0
         root.addSublayer(blade)
         root.addSublayer(front)
@@ -1058,9 +1060,11 @@ final class SlicesLyricScene: LyricScene {
     /// The count-in: over a break a blade crosses the whole cover where the next line will open it, and is through as it does.
     private func cutOpen(_ t: Double, _ now: Int?) {
         guard let rest = feel.rest(at: t) ?? feel.rests.last(where: { $0.end <= t && t < $0.end + 0.1 }), let next = rest.next else { Cut.set(blade, 0); return }
-        let from = rest.start + 1.2, to = clock.appear[next], x = LyricsEase.clamp((t - from) / max(to - from, 0.1))
+        let from = rest.start + clock.quiet(rest, 1.2), to = clock.appear[next], part = LyricsEase.clamp((t - from) / max(to - from, 0.1)), still = context.reduceMotion
+        // (With Reduce Motion the cut lies there from the start, and only brightens.)
+        let x = still ? 1 : part
         let a = LyricsEase.smooth(LyricsEase.ramp(t, from: from, 0.5)) * (1 - LyricsEase.smooth(LyricsEase.ramp(t, from: to, 0.25)))
-        Cut.set(blade, a)
+        Cut.set(blade, a * (still ? 0.15 + 0.85 * part : 1))
         guard a > 0.004 else { return }
         let c = coming(next), u = context.unit, w = 0.006 * u, done = area.width * CGFloat(x), down = area.height * CGFloat(x), rtl = !c.vertical && Cut.isRTL(track.lines[next].words)
         let line = c.vertical ? CGRect(x: c.blade - w / 2, y: area.maxY - down, width: w, height: down) : CGRect(x: rtl ? area.maxX - done : area.minX, y: c.blade - w / 2, width: done, height: w)
@@ -1533,7 +1537,7 @@ final class OrbitLyricScene: LyricScene {
 
         // The view: close on the record's edge while there are words, back to all of it when there are none.
         if !fixed {
-            let back = CGFloat(feel.calm(at: t, after: 0.7, rise: 1.9, fall: 1.3, lead: 0.12)), first = CGFloat(LyricsEase.smooth(clock.title(t - 0.35)))
+            let back = CGFloat(back(t)), first = CGFloat(LyricsEase.smooth(clock.title(t - 0.35)))
             var at = mid, k: CGFloat = 1
             for (pose, q) in [(whole, back), (opening, first)] { at.x += (pose.at.x - at.x) * q; at.y += (pose.at.y - at.y) * q; k += (pose.k - k) * q }
             stage.position = at
@@ -1567,6 +1571,9 @@ final class OrbitLyricScene: LyricScene {
         for i in first...now { pose(i, now: now, t, held: held?.line == i ? held : nil) }
     }
 
+    /// How far the view has drawn back, in a break: 0…1. The last line fades as it goes, or it would leave the screen.
+    private func back(_ t: Double) -> Double { fixed ? 0 : feel.calm(at: t, after: 1.0, rise: 1.9, fall: 1.3, lead: 0.12) }
+
     /// A held note, running out through the grooves for as long as it lasts.
     private func groove(_ t: Double, _ held: CutNote?, _ lift: Double) {
         let picture = lift > 0.5 ? waveChorus : waveNow, still = context.reduceMotion, every = 0.72
@@ -1594,10 +1601,11 @@ final class OrbitLyricScene: LyricScene {
     private func countDown(_ t: Double) {
         var a = 0.0, x = 0.0
         if let r = feel.rest(at: t), r.end.isFinite {
-            a = LyricsEase.smooth(LyricsEase.ramp(t, from: r.start + 1.4, 0.8)) * (1 - LyricsEase.smooth(LyricsEase.ramp(t, from: r.end - 0.30, 0.3)))
-            x = LyricsEase.ramp(t, from: r.start + 1.4, max(r.end - 0.35 - r.start - 1.4, 0.1))
+            let from = r.start + (fixed ? clock.quiet(r, 1.4) + 0.5 : 1.7)
+            a = LyricsEase.smooth(LyricsEase.ramp(t, from: from, 0.8)) * (1 - LyricsEase.smooth(LyricsEase.ramp(t, from: r.end - 0.30, 0.3)))
+            x = LyricsEase.ramp(t, from: from, max(r.end - 0.35 - from, 0.1))
         }
-        Cut.set(rail, a); Cut.set(run, x > 0.001 ? a : 0); Cut.set(head, a)
+        Cut.set(rail, a); Cut.set(run, x > 0.001 ? a : 0); Cut.set(head, context.reduceMotion ? 0 : a)
         guard a > 0.004 else { return }
         run.strokeEnd = CGFloat(x)
         let at = CGFloat(sweep == .pi ? 2 * .pi * x : sweep * (2 * x - 1)), r = disc * 1.045
@@ -1614,7 +1622,7 @@ final class OrbitLyricScene: LyricScene {
         }
         var a = out < 0 ? LyricsEase.smooth((out + 1) * 1.6 - 0.35) : 0
         if out >= 0 { a = still || !roomy ? 1 - LyricsEase.smooth(out * (desk || still ? 1.6 : 1.15)) : out < 1 ? 1 - 0.58 * out : out < 2 ? 0.42 - 0.24 * (out - 1) : 0.18 * (3 - out) }
-        let ends = 1 - LyricsEase.smooth((t - quiet[i]) / 1.2)
+        let ends = (1 - LyricsEase.smooth((t - quiet[i]) / 1.2)) * (1 - LyricsEase.smooth(back(t) * 2.7))
         a *= ends
         guard a > 0.004 else { if let r = rings[i] { Cut.set(r.layer, 0); for e in r.echoes { Cut.set(e.layer, 0) } }; return }
         let r = ring(i), words = track.lines[i].words, bright = inChorus(i) ? accent : colors.highlight, cBright = inChorus(i) ? cAccent : cNow
