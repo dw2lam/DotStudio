@@ -1,5 +1,5 @@
 """dotstudio-mcp end-to-end self-test (see run.sh). Exit 0 = PASS."""
-import base64, glob, json, os, re, shutil, signal, struct, subprocess, sys, tempfile, threading, time, zlib
+import base64, glob, json, os, re, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time, zlib
 
 BIN, ROOT, OUT = sys.argv[1], sys.argv[2], sys.argv[3]
 FAILS = []
@@ -199,10 +199,24 @@ check(next(t for t in tools if t["name"] == "set_screensaver")["description"].st
 check(all(next(t for t in tools if t["name"] == n)["description"].startswith("CHANGES WHAT PLAYS") for n in ("set_rule", "delete_rule")),
       "set_rule / delete_rule say they change what plays")
 check(next(t for t in tools if t["name"] == "test_signal")["annotations"]["openWorldHint"] is True, "test_signal is openWorld (it fetches)")
+for n in ("render_film_stills", "render_film_loop"):
+    t = next(t for t in tools if t["name"] == n)
+    a = t["annotations"]
+    check(a.get("readOnlyHint") is not True and a.get("destructiveHint") is True and a.get("openWorldHint") is True
+          and t["description"].startswith("RUNS CODE ON THE USER'S MAC") and "ask before running it" in t["description"],
+          f"{n} says it runs code on the user's Mac, and asks for permission")
 check(not any("secret" in json.dumps(t["inputSchema"]).lower() or '"value": {"type": "string"' in json.dumps(t["inputSchema"])
               for t in tools if "signal" in t["name"]), "no signal tool takes a key's value")
 err(c.call("read_guide", {"id": "style/dotstudio", "bogus": 1}), "extra argument → invalid_arguments", "unknown property")
 err(c.call("read_guide", {}), "missing required argument", "missing required")
+
+# ---------------------------------------------------------------- the app's own rules
+print("== the app's rules on made-up time and keys (--self-checks)")
+r = subprocess.run([BIN, "--self-checks"], capture_output=True, text=True, env=env_for(S), timeout=60)
+lines_ = [l for l in r.stdout.splitlines() if l.startswith(("ok ", "FAIL "))]
+for l in lines_:
+    check(l.startswith("ok "), l.split(" ", 1)[1])
+check(r.returncode == 0 and len(lines_) > 30, f"all {len(lines_)} ran")
 
 # ---------------------------------------------------------------- guides, catalog
 print("== guides, resources, prompts, catalog")
@@ -293,6 +307,20 @@ ok(res, "update_style patch + rename")
 p = next(p for p in library(S)["presets"] if p["id"] == dusk_id)
 check(p["name"] == "Harbour Night" and p["effects"][0]["params"]["waves"] == 0.6 and p["effects"][0]["params"]["sun"] == 1.5, "patch merges params")
 err(c.call("update_style", {"style": dusk_id, "patch": [{"index": 5, "params": {}}]}), "patch bad index", "effect(s)")
+# an edit changes only what was asked: a style on Auto frame rate stays on Auto until fps is given
+lib = library(S)
+next(p for p in lib["presets"] if p["id"] == dusk_id)["fpsAuto"] = True
+json.dump(lib, open(os.path.join(S, "library.json"), "w"))
+before = next(p for p in library(S)["presets"] if p["id"] == dusk_id)
+ok(c.call("update_style", {"style": dusk_id, "name": "Harbour Late"}), "rename a style on Auto frame rate")
+p = next(p for p in library(S)["presets"] if p["id"] == dusk_id)
+check(p == dict(before, name="Harbour Late"), "  → only its name changed (still Auto)")
+ok(c.call("update_style", {"style": dusk_id, "patch": [{"index": 0, "params": {"waves": 0.5}}, {"index": 0, "params": {"sun": 1.2}}]}), "two patches to one effect")
+p = next(p for p in library(S)["presets"] if p["id"] == dusk_id)
+check(p.get("fpsAuto") is True and p["effects"][0]["params"]["waves"] == 0.5 and p["effects"][0]["params"]["sun"] == 1.2, "  → both land, still Auto")
+ok(c.call("update_style", {"style": dusk_id, "fps": 24, "name": "Harbour Night"}), "a frame rate asked for")
+p = next(p for p in library(S)["presets"] if p["id"] == dusk_id)
+check(p["fps"] == 24 and not p.get("fpsAuto"), "  → replaces Auto")
 err(c.call("update_style", {"style": dusk_id, "effects": [{"kind": "silk"}], "patch": [{"index": 0}]}), "effects + patch", "not both")
 res = c.call("duplicate_style", {"style": "Golden Hour", "name": "Golden Hour Variation"})
 ok(res, "duplicate_style a built-in")
@@ -957,6 +985,9 @@ err(c.call("create_custom_scene", {"manifest": dict(manifest, params=[{"key": "s
     "manifest rule: min < max", "min must be below max")
 err(c.call("create_custom_scene", {"manifest": dict(manifest, engine={"id": "film9"}), "source": src}), "unknown engine", "isn't installed")
 err(c.call("create_custom_scene", {"manifest": manifest, "source": src, "files": {"../evil": "x"}}), "path traversal refused", "allowed file name")
+for name in ("scene.json", "./scene.json", "Scene.JSON", "a/../scene.json", "/tmp/evil"):
+    err(c.call("create_custom_scene", {"manifest": manifest, "source": src, "files": {name: "{}"}}), f"an extra file can't be {name}", "allowed file name")
+err(c.call("create_custom_scene", {"manifest": dict(manifest, entry="scene.json"), "source": src}), "the entry can't be the manifest", "source file inside the package")
 res = c.call("create_custom_scene", {"manifest": manifest, "source": bad})
 err(res, "create with errors installs nothing", "doesn't compile")
 check(not os.path.isdir(os.path.join(F, "scenes")) or os.listdir(os.path.join(F, "scenes")) == [], "nothing installed")
@@ -972,6 +1003,36 @@ err(c.call("update_custom_scene", {"id": sid, "source": bad}), "bad update keeps
 check("0.3" in open(os.path.join(F, "scenes", sid, "scene.metal")).read(), "…old source still installed")
 ok(c.call("validate_custom_scene", {"id": sid}), "validate installed scene")
 check([s["id"] for s in c.call("list_custom_scenes")["structuredContent"]["scenes"]] == [sid], "list_custom_scenes")
+# an update works on an installed scene only, and writes nothing outside its staging folder
+victim = os.path.join(F, "victim.txt")
+open(victim, "w").write("untouched")
+outside = os.path.join(F, "downloads", "crafted-12345678")
+os.makedirs(outside)
+crafted = dict(manifest, id="crafted-12345678", format=1, entry="../../victim.txt")
+json.dump(crafted, open(os.path.join(outside, "scene.json"), "w"))
+for bad_id in ("../downloads/crafted-12345678", outside, "..", "", "."):
+    err(c.call("update_custom_scene", {"id": bad_id, "source": src}), f"update by a path is refused ({os.path.basename(bad_id) or repr(bad_id)})", "no installed scene")
+    err(c.call("validate_custom_scene", {"id": bad_id}), "  … and so is checking it", "no installed scene")
+planted = os.path.join(F, "scenes", "crafted-12345678")
+for entry in ("../../victim.txt", victim, "scene.json", "./scene.json", "SCENE.json"):
+    shutil.rmtree(planted, ignore_errors=True)
+    os.makedirs(planted)
+    json.dump(dict(crafted, entry=entry), open(os.path.join(planted, "scene.json"), "w"))
+    err(c.call("update_custom_scene", {"id": "crafted-12345678", "source": src}), f"an installed scene whose entry is {os.path.basename(entry)} ({entry[:3]}…)", "source file inside the package")
+shutil.rmtree(planted)
+os.makedirs(planted)
+json.dump(dict(crafted, entry="scene.metal"), open(os.path.join(planted, "scene.json"), "w"))
+os.symlink(victim, os.path.join(planted, "scene.metal"))
+err(c.call("update_custom_scene", {"id": "crafted-12345678", "source": src}), "a scene folder with a link in it", "links to other files")
+shutil.rmtree(planted)
+real = os.path.join(F, "elsewhere")
+os.makedirs(real)
+json.dump(dict(crafted, entry="scene.metal"), open(os.path.join(real, "scene.json"), "w"))
+os.symlink(real, planted)
+err(c.call("update_custom_scene", {"id": "crafted-12345678", "source": src}), "a scene folder that is a link", "links to other files")
+check(os.listdir(real) == ["scene.json"] and open(victim).read() == "untouched", "  → nothing outside was written")
+check(not os.listdir(os.path.join(F, ".staging")), "  → staging cleaned up")
+os.remove(planted)
 res = c.call("create_style", {"name": "Lake", "effects": [{"kind": "custom", "scene": sid, "params": {"speed": 0.2, "mood": "Vivid"}}]})
 ok(res, "create_style with a custom scene")
 raw = next(p for p in library(F)["presets"] if p["name"] == "Lake")
@@ -1511,6 +1572,8 @@ class _Fixture(http.server.BaseHTTPRequestHandler):
             self._send(429, "{}", headers={"Retry-After": "120"})
         elif p == "/redir-private":
             self._send(302, "", headers={"Location": "https://10.0.0.1/x"})
+        elif p == "/redir-other":
+            self._send(302, "", headers={"Location": FIXTURE_REDIRECT["to"]})
         elif p == "/redir-rebind":
             self._send(302, "", headers={"Location": "https://rebind.test/x"})
         else:
@@ -1518,6 +1581,7 @@ class _Fixture(http.server.BaseHTTPRequestHandler):
 
 
 FIXTURE_HITS = []
+FIXTURE_REDIRECT = {}
 fx = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Fixture)
 threading.Thread(target=fx.serve_forever, daemon=True).start()
 FX = f"http://127.0.0.1:{fx.server_address[1]}"
@@ -1707,7 +1771,7 @@ ok(c.call("delete_rule", {"rule": "Low battery"}), "delete_rule")
 check(not library(G).get("rules"), "  → gone")
 c.close()
 
-# through the stand-in app (the same executors, the app's in-memory library; it has no Keychain)
+# through the stand-in app (the same executors, the app's in-memory library; made-up keys in memory)
 print("== signals and When rules (through a stand-in app)")
 H = new_store()
 happ = subprocess.Popen([BIN, "--fake-app", "--clobber-ms", "150"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -1737,6 +1801,112 @@ t = time.time()
 with open(os.path.join(H, "signal-values.json"), "w") as f:
     json.dump({"version": 1, "writtenAt": t, "values": {}, "rule": {"id": res["structuredContent"]["id"], "since": t, "validUntil": t + 600}}, f)
 check(c.call("list_rules")["structuredContent"]["rules"][0]["activeNow"] is True, "list_rules activeNow with the app running")
+
+# A saved key goes only to the address it was entered for (SignalKeys, the app's own rules).
+print("== signals: a saved key stays with its address")
+fx2 = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Fixture)       # another server: same host, another port
+threading.Thread(target=fx2.serve_forever, daemon=True).start()
+FX2 = f"http://127.0.0.1:{fx2.server_address[1]}"
+FIXTURE_REDIRECT["to"] = FX2 + "/keyed.json"
+
+
+def user(line):
+    n = len([l for l in happlied if l.startswith("user ")])
+    happ.stdin.write((line + "\n").encode())
+    happ.stdin.flush()
+    for _ in range(100):
+        if len([l for l in happlied if l.startswith("user ")]) > n:
+            return
+        time.sleep(0.05)
+    check(False, "the stand-in app took the user's change")
+
+
+def keyed_test():
+    del FIXTURE_HITS[:]
+    st_ = c.call("test_signal", {"signal": "Keyed"})["structuredContent"]
+    return st_, any("k-123" in json.dumps(h) for h in FIXTURE_HITS)
+
+
+res = c.call("create_signal", {"name": "Keyed", "url": FX + "/keyed.json", "pointer": "/v", "auth": {"in": "header", "name": "X-API-Key"}})
+kid = res["structuredContent"]["id"]
+st, sent = keyed_test()
+check(st.get("needsSecret") is True and not sent, "no key yet: needsSecret")
+user(f"key {kid} k-123")
+st, sent = keyed_test()
+check(st.get("value") == 7 and sent, "the user enters the key: it's sent to its address")
+err(c.call("update_signal", {"signal": "Keyed", "url": FX2 + "/keyed.json"}), "the AI can't point it at another port either", "only the user")
+ok(c.call("update_signal", {"signal": "Keyed", "url": FX + "/redir-other"}), "a page on the same server that redirects elsewhere")
+st, sent = keyed_test()
+hop = [h for h in FIXTURE_HITS if h[0] == "/keyed.json"]
+check(len(hop) == 1 and "k-123" not in json.dumps(hop) and "k-123" in json.dumps(FIXTURE_HITS[0]) and st["ok"] is False,
+      "  → the key doesn't follow the redirect to another port")
+ok(c.call("update_signal", {"signal": "Keyed", "remove_auth": True}), "the AI takes the key off")
+ok(c.call("update_signal", {"signal": "Keyed", "url": FX2 + "/keyed.json"}), "  … then changes the address")
+ok(c.call("update_signal", {"signal": "Keyed", "auth": {"in": "header", "name": "X-API-Key"}}), "  … then puts the key back on")
+st, sent = keyed_test()
+check(st.get("needsSecret") is True and not sent and not FIXTURE_HITS, "  → the saved key isn't sent there: the user has to enter it")
+ok(c.call("update_signal", {"signal": "Keyed", "auth": {"in": "query", "name": "k"}}), "  … nor as a query parameter")
+st, sent = keyed_test()
+check(st.get("needsSecret") is True and not sent and not FIXTURE_HITS, "  → not sent either")
+ok(c.call("delete_signal", {"signal": "Keyed"}), "the AI deletes the signal")
+
+
+def bridge(req, read=True):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(os.path.join(H, ".ai-bridge.sock"))
+    s.sendall(json.dumps(req).encode() + b"\n")
+    if not read:
+        return s
+    s.settimeout(10)
+    buf = b""
+    while not buf.endswith(b"\n"):
+        d = s.recv(65536)
+        if not d:
+            break
+        buf += d
+    s.close()
+    return json.loads(buf)
+
+
+sig = {"id": kid, "name": "Keyed", "kind": "web", "url": FX2 + "/keyed.json", "pointer": "/v", "valueType": "number", "enabled": True,
+       "auth": {"in": "header", "name": "X-API-Key"}}
+check(bridge({"op": "upsertSignal", "signal": sig})["ok"] is True, "  … and one with the same id is made for another address")
+st, sent = keyed_test()
+check(st.get("needsSecret") is True and not sent and not FIXTURE_HITS, "  → it doesn't get the old one's key")
+del FIXTURE_HITS[:]
+r = bridge({"op": "testSignal", "signal": dict(sig, url=FX + "/keyed.json")})
+check(r["test"].get("needsSecret") is True and not FIXTURE_HITS, "a draft with a saved signal's id doesn't get its key")
+user(f"key {kid} k-123")
+st, sent = keyed_test()
+check(st.get("value") == 7 and sent, "the user enters the key again: it works at the new address")
+user(f"url {kid} {FX}/keyed.json")
+st, sent = keyed_test()
+check(st.get("value") == 7 and sent, "the user changes the address in Settings: the key comes along, as before")
+check("k-123" not in " ".join(happlied) and "k-123" not in open(os.path.join(H, "library.json")).read(), "no key in the library or the log")
+fx2.shutdown()
+
+# A client that asks for a long answer and doesn't read it must not hold up the app.
+print("== a slow reader of the bridge")
+with open(os.path.join(H, "signal-files", "long.json") if os.path.isdir(os.path.join(H, "signal-files")) else
+          (os.makedirs(os.path.join(H, "signal-files")) or os.path.join(H, "signal-files", "long.json")), "w") as f:
+    json.dump({f"{i:02d}" + "k" * 1000: i for i in range(60)}, f)
+slow = bridge({"op": "testSignal", "signal": {"id": kid, "name": "Long", "kind": "file", "file": "long.json", "pointer": "", "valueType": "string", "enabled": True}}, read=False)
+for _ in range(100):
+    if any("applied testSignal" in l for l in happlied[-1:]):
+        break
+    time.sleep(0.05)
+t0 = time.time()
+r = bridge({"op": "ping"})
+check(r["ok"] is True and time.time() - t0 < 2, f"the next request is answered at once ({time.time() - t0:.2f} s)")
+slow.settimeout(10)
+got = b""
+while True:
+    d = slow.recv(65536)
+    if not d:
+        break
+    got += d
+check(len(got) > 60_000 and len(json.loads(got)["test"]["outline"]) == 60, "and the slow one still gets all of its answer")
+slow.close()
 c.close()
 happ.stdin.close()
 happ.wait(5)
@@ -2022,6 +2192,64 @@ ok(res, "app_action via the app")
 time.sleep(0.2)
 check(res["structuredContent"]["liveInApp"] is True and any("applied appAction ok=true" in l for l in applied), "  → the app did it")
 
+# Two assistants (or one and the user in the editor) change the same style: neither edit is lost.
+def patch_many(cl, key, vals, out):
+    for v in vals:
+        out.append(cl.call("update_style", {"style": "Via App", "patch": [{"index": 0, "params": {key: v}}]}))
+
+
+def both_patch(where):
+    keys_ = [p["key"] for p in c.call("describe_scene", {"kind": "silk"})["structuredContent"]["params"] if p.get("max", 0) and p["max"] <= 100 and "options" not in p][:2]
+    specs = {p["key"]: p for p in c.call("describe_scene", {"kind": "silk"})["structuredContent"]["params"]}
+    other = Client(A)
+    other.init()
+    outs, ends = [], {}
+    ts_ = []
+    for cl, k in ((c, keys_[0]), (other, keys_[1])):
+        lo, hi = specs[k]["min"], specs[k]["max"]
+        vals = [lo + (hi - lo) * (i + 1) / 13 for i in range(12)]
+        ends[k] = vals[-1]
+        ts_.append(threading.Thread(target=patch_many, args=(cl, k, vals, outs)))
+    [t.start() for t in ts_]
+    [t.join() for t in ts_]
+    other.close()
+    time.sleep(0.4)
+    got_ = next(p for p in library(A)["presets"] if p["name"] == "Via App")["effects"][0]["params"]
+    check(all(not o.get("isError") for o in outs) and all(abs(got_[k] - v) < 1e-9 for k, v in ends.items()),
+          f"{where}: two assistants patch {' and '.join(ends)} of one style at once: both land")
+
+
+both_patch("via the app")
+
+
+def raw_bridge(req):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(os.path.join(A, ".ai-bridge.sock"))
+    s.sendall(json.dumps(req).encode() + b"\n")
+    buf = b""
+    while not buf.endswith(b"\n"):
+        buf += s.recv(65536)
+    s.close()
+    return json.loads(buf)
+
+
+old = next(p for p in library(A)["presets"] if p["name"] == "Via App")
+ok(c.call("update_style", {"style": "Via App", "fps": 24}), "a style changes after another assistant read it")
+r = raw_bridge({"op": "upsertStyle", "preset": dict(old, name="Stale"), "base": old})
+check(r["ok"] is False and r["style"]["fps"] == 24 and "Stale" not in names(A), "  → an edit made from the old one is refused, with the style as it is now")
+gone = c.call("create_style", {"name": "Gone", "effects": [{"kind": "silk"}]})["structuredContent"]["style"]
+ok(c.call("delete_style", {"style": "Gone"}), "a style is deleted after another assistant read it")
+r = raw_bridge({"op": "upsertStyle", "preset": dict(gone, name="Back"), "base": gone})
+time.sleep(0.3)
+check(r["ok"] is False and "isn't in the library" in r["error"] and not {"Gone", "Back"} & set(names(A)), "  → an edit doesn't bring it back")
+
+# keys made of dots, direct and through the tool: a message, never a crash
+for k in (".", "..", "...", "display.", "display..", "display...", "displays.", "displays.span.", "displays.span..", "", " ", ".music"):
+    r = raw_bridge({"op": "updateSettings", "settings": {k: 1}})
+    r2 = c.call("update_settings", {"settings": {k: 1}})
+    check(r["ok"] is False and r2.get("isError") is True, f"update_settings with the key {k!r} is refused")
+check(raw_bridge({"op": "ping"})["ok"] is True, "the app and the server are still there")
+
 # A direct write behind the app's back is what the bridge prevents: prove the stand-in clobbers.
 lib = library(A)
 lib["presets"][0]["name"] = "Sneaky Direct Write"
@@ -2036,6 +2264,7 @@ check(os.path.exists(os.path.join(A, ".ai-bridge.sock")), "stale socket left by 
 res = c.call("create_style", {"name": "After Crash", "effects": [{"kind": "silk"}]})
 ok(res, "create_style after the app crashed")
 check(res["structuredContent"]["liveInApp"] is False and "After Crash" in names(A), "stale socket → direct write")
+both_patch("on the files")
 # app launching (holding the lock while it loads): the server waits, then routes through it
 app = subprocess.Popen([BIN, "--fake-app", "--hold-lock-ms", "1500", "--clobber-ms", "100"], stdin=subprocess.PIPE,
                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env_for(A))

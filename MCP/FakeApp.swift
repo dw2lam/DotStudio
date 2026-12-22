@@ -9,6 +9,9 @@
 //  Settings requests run SettingsExecutor on its memory (prefs in <store>/app-prefs.json, as the
 //  app keeps them under DOTSTUDIO_STORE_DIR); actions are acknowledged, never performed.
 //  Prints "ready" when the bridge is up and "applied <op>" per request; exits at stdin EOF.
+//  stdin lines are the user in Settings ▸ Signals (keys are made up and kept in memory, by the
+//  app's own rules: SignalKeys): "key <signal id> <key>" enters a key, "url <signal id> <url>"
+//  changes the address without entering it again. Each prints "user <what>".
 
 import Foundation
 
@@ -31,6 +34,7 @@ enum FakeApp {
         let liveSystem: [String: JSONValue] = ["general.openAtLogin": .bool(false), "system.loginItemApproval": .string("off"),
                                                "system.screensaverInstalled": .bool(true), "system.screensaverChosen": .string("on 1 of 2 displays"),
                                                "system.startScreenSaverAfter": .number(20), "system.accessibilityForGuideMe": .bool(false)]
+        let keys = SelfChecks.FakeKeys()
         let q = DispatchQueue(label: "fake-app")
         let server = AIBridge.Server(store: dir) { req, reply in
             q.async {
@@ -43,11 +47,13 @@ enum FakeApp {
                     if r.ok { PrefsStore.save(prefs, changed: prefs.keys.filter { prefs[$0] != before[$0] }, dir) }
                     if r.ok, req.op == .appAction { r.message = "Did \(req.mode ?? "") (stand-in app)." }
                 } else if req.op == .testSignal {
-                    // As the app tests one: a draft, or a saved signal (no Keychain here: a keyed
-                    // signal answers needsSecret, as the app does before the user enters the key).
-                    if let s = req.signal ?? req.id.flatMap({ lib.signal($0) }) {
+                    // As the app tests one: a draft, or a saved signal with its key (without one a
+                    // keyed signal answers needsSecret, as the app does until the user enters it).
+                    if let (s, forAI) = req.signalToTest(in: lib) {
+                        var secret: String?
+                        if s.auth != nil, case .found(let k) = SignalKeys.key(for: s, in: keys) { secret = k }
                         let t = s.kind == .file ? SignalFileReader.read(s, store: dir)
-                            : SignalFetcher.fetchSync(s, secret: nil, location: lib.signalLocation, forAI: req.signal != nil || s.createdByAI)
+                            : SignalFetcher.fetchSync(s, secret: secret, location: lib.signalLocation, forAI: forAI)
                         r = BridgeResponse(ok: true, test: t)
                     } else { r = .fail("No such signal. Call list_signals.") }
                 } else if req.op == .ping {
@@ -80,7 +86,18 @@ enum FakeApp {
             t.resume()
             _clobber = t
         }
-        while !FileHandle.standardInput.availableData.isEmpty {}
+        while let line = readLine() {
+            let w = line.split(separator: " ", maxSplits: 2).map(String.init)
+            q.sync {
+                guard w.count == 3, let id = UUID(uuidString: w[1]), let before = lib.signal(id) else { return }
+                var s = before
+                if w[0] == "key" { keys.save(w[2], for: id, address: "") } else { s.url = w[2]; _ = lib.upsertSignal(s, forAI: false) }
+                SignalKeys.savedInSettings(s, before: before, in: keys)
+                store.save(lib)
+                print("user \(w[0])")
+                fflush(stdout)
+            }
+        }
         server.stop()
         exit(0)
     }
