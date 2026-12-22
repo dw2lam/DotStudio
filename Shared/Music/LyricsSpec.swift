@@ -82,7 +82,7 @@ enum LyricsStyle: String, Codable, CaseIterable, Identifiable {
     /// Draws the song's cover over the whole screen itself: "Behind the lyrics" has no effect.
     var usesArtwork: Bool { family == .cover }
     /// Gets the cover to draw with, if only as a small picture on its screen.
-    var takesArtwork: Bool { usesArtwork || self == .thread || self == .notices }
+    var takesArtwork: Bool { usesArtwork || self == .thread || self == .payments || self == .notices }
 }
 
 enum LyricsFont: String, Codable, CaseIterable, Identifiable {
