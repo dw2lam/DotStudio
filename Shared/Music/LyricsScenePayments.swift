@@ -58,7 +58,7 @@ final class PaymentsLyricScene: LyricScene {
     override init(track: LyricsTrack, context c: LyricSceneContext) {
         super.init(track: track, context: c)
         guard !track.lines.isEmpty else { return }
-        let u = c.unit, s = c.safe, still = c.reduceMotion
+        let s = c.safe, still = c.reduceMotion
         small = min(max(c.typeScale, 0.8), 1.25)
         // A phone's page, in its own points: a card 1.586 : 1, two tiles and the list. Side by side they are a half-width column
         // and a full-width list; upright they stand as they do on a phone; over two displays the card's page is on one, the list on the other.
@@ -226,7 +226,8 @@ final class PaymentsLyricScene: LyricScene {
         let node = Node(text: p.text, words: words, hue: hue, amount: amount, pending: pending, paid: paid, rule: rule)
         node.tile.position = CGPoint(x: 16 * u + tile / 2, y: top - tile / 2)
         for l in [dark, hue, mark(p.kind)] { l.position = .zero; node.tile.addSublayer(l) }
-        for l in [pending, paid, rule] { node.foot.addSublayer(l) }
+        for l in [pending, paid] { node.foot.addSublayer(l) }
+        (pages == nil ? node.foot : node.row).addSublayer(rule)
         for l in [node.tile, words, amount.layer, node.foot] { node.row.addSublayer(l) }
         // The chorus is a standing payment, and marked as one.
         if p.loud, !under {
@@ -397,7 +398,7 @@ private final class SongCard {
         layer.cornerRadius = radius; layer.cornerCurve = .continuous; layer.masksToBounds = true
         let base = CALayer()
         base.frame = layer.bounds
-        base.contents = Self.bake(192, 121) { x, y in mesh(x, y) }
+        base.contents = Self.bake(224, 141) { x, y in mesh(x, y) }
         layer.addSublayer(base)
         // The light the card throws on what's behind it, in its own colours.
         let reach = 0.13, tall = reach * shape
@@ -411,7 +412,7 @@ private final class SongCard {
         blooms = (0..<6).map { _ in let l = CALayer(); l.bounds = CGRect(x: 0, y: 0, width: r.width * 1.05, height: r.width * 1.05); l.isHidden = true; return l }
         shown = [Int](repeating: -1, count: 6); turns = [Double](repeating: 0, count: 6)
         // Paler outwards, so two colours meet in light and not in mud.
-        marks = hues.map { hue in Self.bake(96, 96) { x, y in
+        marks = hues.map { hue in Self.bake(144, 144) { x, y in
             let d = min(((x - 0.5) * (x - 0.5) + (y - 0.5) * (y - 0.5)).squareRoot() * 2, 1), c = hue.mixed(.white, 0.55 * LyricsEase.smooth(d * 1.1)), f = 1 - d
             return RGBA(c.r, c.g, c.b, f * f * (3 - 2 * f))
         } }
@@ -493,12 +494,14 @@ private final class SongCard {
         return RGBA(f(c.r), f(c.g), f(c.b))
     }
 
-    /// A small picture from a function of its place (0…1, y up).
+    /// A small picture from a function of its place (0…1, y up), with a grain finer than one step of colour so that it shows no bands.
     private static func bake(_ w: Int, _ h: Int, _ f: (Double, Double) -> RGBA) -> CGImage? {
         var px = [UInt8](repeating: 0, count: w * h * 4)
         for y in 0..<h { for x in 0..<w {
             let c = f((Double(x) + 0.5) / Double(w), 1 - (Double(y) + 0.5) / Double(h)), i = (y * w + x) * 4
-            px[i] = UInt8(min(max(c.r * c.a, 0), 1) * 255); px[i + 1] = UInt8(min(max(c.g * c.a, 0), 1) * 255); px[i + 2] = UInt8(min(max(c.b * c.a, 0), 1) * 255); px[i + 3] = UInt8(c.a * 255)
+            let grain = Double((UInt32(truncatingIfNeeded: x &* 73_856_093 ^ y &* 19_349_663) &* 2_654_435_761) >> 24) / 256, a = min(UInt8(min(max(c.a, 0), 1) * 254.99 + (c.a >= 1 ? 0.01 : grain * min(c.a * 40, 1))), 255)
+            func step(_ v: Double) -> UInt8 { min(UInt8(min(max(v * c.a, 0), 1) * 254 + grain * min(c.a * 40, 1)), a) }
+            px[i] = step(c.r); px[i + 1] = step(c.g); px[i + 2] = step(c.b); px[i + 3] = c.a >= 1 ? 255 : a
         } }
         return px.withUnsafeMutableBytes { CGContext(data: $0.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage() }
     }
