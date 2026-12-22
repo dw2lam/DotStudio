@@ -17,7 +17,17 @@ struct SetupWalkthrough: View {
         let detail: String
     }
 
-    static let steps: [Step] = [
+    /// macOS 14 and 15: Screen Saver is a page of its own, with no Done.
+    static let steps: [Step] = Installer.hasScreenSaverPage ? [
+        Step(title: "Open Screen Saver",
+             detail: "Click **Screen Saver** in the sidebar."),
+        Step(title: "Find the list",
+             detail: "The screen savers are listed on that page."),
+        Step(title: "Scroll to Other",
+             detail: "Scroll down to **Other**."),
+        Step(title: "Choose DotStudio",
+             detail: "Click **DotStudio**. More displays? Do each."),
+    ] : [
         Step(title: "Open Wallpaper",
              detail: "Click **Wallpaper** in the sidebar."),
         Step(title: "Click Screen Saver\u{2026}",

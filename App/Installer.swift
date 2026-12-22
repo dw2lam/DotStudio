@@ -112,6 +112,15 @@ enum Installer {
             try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
             if fm.fileExists(atPath: dst.path) { try fm.removeItem(at: dst) }
             try fm.copyItem(at: src, to: dst)
+            // The copy keeps a downloaded app's quarantine mark; the user already approved the app
+            // it came out of (as MoveToApplications does for the app itself).
+            if getxattr(dst.path, "com.apple.quarantine", nil, 0, 0, XATTR_NOFOLLOW) >= 0 {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
+                p.arguments = ["-dr", "com.apple.quarantine", dst.path]
+                try? p.run()
+                p.waitUntilExit()
+            }
             refreshPipelineArchive()
             return .success(dst)
         } catch {
@@ -133,14 +142,18 @@ enum Installer {
         }
     }
 
+    /// macOS 14 and 15: System Settings has a Screen Saver page of its own.
+    static let hasScreenSaverPage = ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 26
+
     static func openScreenSaverSettings() {
-        // macOS 14+: the screen-saver picker is the Wallpaper page's "Screen Saver…" button
-        // (macOS 26/27 have no separate Screen Saver page; verified: the Wallpaper settings
-        // extension is com.apple.Wallpaper-Settings.extension and allows this URL scheme).
-        let candidates = [
+        // macOS 26/27: the picker is the Wallpaper page's "Screen Saver…" button (no separate
+        // page; verified on 27.3). macOS 14/15: Screen Saver has its own page in the sidebar
+        // (Apple's guides for those versions), so that one first.
+        var candidates = [
             "x-apple.systempreferences:com.apple.Wallpaper-Settings.extension",
             "x-apple.systempreferences:com.apple.ScreenSaver-Settings.extension"
         ]
+        if hasScreenSaverPage { candidates.reverse() }
         for s in candidates {
             if let url = URL(string: s), NSWorkspace.shared.open(url) { return }
         }

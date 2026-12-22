@@ -130,6 +130,8 @@ struct CoachCard: View {
     @ObservedObject var guide: SetupGuideModel
     /// Console: the waiting light's blink.
     @State private var blink = true
+    /// The permission's name and steps on this macOS (UI shots pin it).
+    var permission = CoachPermission.current
 
     var body: some View {
         if console {
@@ -165,13 +167,12 @@ struct CoachCard: View {
         case .waitingForPermission:
             ConsoleModule {
                 consoleHead(symbol: "lock.shield", fill: ConsoleInk.amber, title: "Waiting for Permission",
-                            lines: ["Turn on DotStudio in Privacy & Security \u{203A} Accessibility. The guide starts by itself.",
-                                    "Already listed? Remove it with \u{2212}, then add it again."],
+                            lines: [permission.steps.main, permission.steps.fine],
                             waitingLight: true)
                 ReflowStack(rowAlignment: .center, columnAlignment: .leading, spacing: layout.controlGap) {
-                    Button { coach.openAccessibilitySettings() } label: { keyLegend("Accessibility Settings\u{2026}") }
+                    Button { coach.openAccessibilitySettings() } label: { keyLegend(permission.settingsButton) }
                         .buttonStyle(.keycap)   // the card's Open System Settings is the orange key
-                        .accessibilityHint("Opens System Settings at Privacy & Security, Accessibility")
+                        .accessibilityHint(permission.settingsHint)
                     Button { coach.useIllustratedGuide() } label: { keyLegend("Just Show Pictures") }
                         .buttonStyle(.keycap)
                         .accessibilityHint("Skips the pointer; step through the pictures instead")
@@ -232,9 +233,9 @@ struct CoachCard: View {
 
     @ViewBuilder private var consolePrimaryButton: some View {
         if coach.accessibilityOff {
-            Button { coach.openAccessibilitySettings() } label: { keyLegend("Accessibility Settings\u{2026}") }
+            Button { coach.openAccessibilitySettings() } label: { keyLegend(permission.settingsButton) }
                 .buttonStyle(.keycap(.signal))
-                .accessibilityHint("Opens System Settings at Privacy & Security, Accessibility")
+                .accessibilityHint(permission.settingsHint)
         } else if !manual && coach.decision.situation == .settingsClosed && step != .finished {
             Button { coach.reopenWallpaper() } label: { keyLegend("Open System Settings") }
                 .buttonStyle(.keycap(.signal))
@@ -257,20 +258,20 @@ struct CoachCard: View {
                         Text("Waiting for Permission").textRole(.headline).wrapping()
                         ProgressView().controlSize(.small)
                     }
-                    Text("Turn on DotStudio in Privacy & Security \u{203A} Accessibility. The guide starts by itself.")
+                    Text(permission.steps.main)
                         .textRole(.callout)
                         .foregroundStyle(.secondary)
                         .wrapping()
-                    Text("Already listed? Remove it with \u{2212}, then add it again.")
+                    Text(permission.steps.fine)
                         .textRole(.caption)
                         .foregroundStyle(.secondary)
                         .wrapping()
                 }
             }
             ReflowStack(rowAlignment: .center, columnAlignment: .leading, spacing: layout.controlGap) {
-                Button { coach.openAccessibilitySettings() } label: { Text("Accessibility Settings\u{2026}").textRole(.body) }
+                Button { coach.openAccessibilitySettings() } label: { Text(permission.settingsButton).textRole(.body) }
                     .buttonStyle(.link)
-                    .accessibilityHint("Opens System Settings at Privacy & Security, Accessibility")
+                    .accessibilityHint(permission.settingsHint)
                 Spacer(minLength: 0)
                 Button { coach.useIllustratedGuide() } label: { Text("Just Show Pictures").textRole(.body) }
                     .buttonStyle(.bordered)
@@ -312,7 +313,7 @@ struct CoachCard: View {
     private var headline: String {
         if step == .finished { return "All Set" }
         if manual { return "Guide Paused" }
-        if coach.accessibilityOff { return "Accessibility Is Off" }
+        if coach.accessibilityOff { return permission.refusedTitle }
         switch coach.decision.situation {
         case .settingsClosed: return "System Settings Is Closed"
         case .elsewhere: return "Go Back to Wallpaper"
@@ -327,7 +328,7 @@ struct CoachCard: View {
         if step == .finished { return "DotStudio stops reading System Settings now." }
         if manual { return "You moved ahead. The ring follows your next click." }
         if coach.accessibilityOff {
-            return "So there\u{2019}s no ring. Turn DotStudio on in Privacy & Security \u{203A} Accessibility (listed already? Remove it with \u{2212} and add it again)."
+            return permission.refused
         }
         switch coach.decision.situation {
         case .settingsClosed: return "Open it and the guide picks up where you are."
@@ -362,10 +363,10 @@ struct CoachCard: View {
 
     @ViewBuilder private var primaryButton: some View {
         if coach.accessibilityOff {
-            Button { coach.openAccessibilitySettings() } label: { Text("Accessibility Settings\u{2026}").textRole(.body) }
+            Button { coach.openAccessibilitySettings() } label: { Text(permission.settingsButton).textRole(.body) }
                 .buttonStyle(.borderedProminent)
                 .adaptiveControlSize()
-                .accessibilityHint("Opens System Settings at Privacy & Security, Accessibility")
+                .accessibilityHint(permission.settingsHint)
         } else if !manual && coach.decision.situation == .settingsClosed && step != .finished {
             Button { coach.reopenWallpaper() } label: { Text("Open System Settings").textRole(.body) }
                 .buttonStyle(.borderedProminent)

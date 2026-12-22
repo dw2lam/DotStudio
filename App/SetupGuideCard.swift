@@ -22,8 +22,9 @@ enum SetupSteps {
     }
 
     static let all: [Step] = [
-        Step(line: "Click **Wallpaper**", hint: "In the sidebar."),
-        Step(line: "Click **Screen Saver\u{2026}**", hint: "At the bottom of the page."),
+        Step(line: Installer.hasScreenSaverPage ? "Click **Screen Saver**" : "Click **Wallpaper**", hint: "In the sidebar."),
+        Step(line: Installer.hasScreenSaverPage ? "Stay on **Screen Saver**" : "Click **Screen Saver\u{2026}**",
+             hint: Installer.hasScreenSaverPage ? "The list is on this page." : "At the bottom of the page."),
         Step(line: "Scroll down to **Other**", hint: "Near the end of the list."),
         Step(line: "Click **DotStudio**", hint: "Under Other."),
         Step(line: "Click **Done**", hint: "That\u{2019}s it."),
@@ -342,9 +343,9 @@ struct SetupCard: View {
                     Spacer(minLength: 0)
                 }
                 if context == .panel && coach.mode == .off {
-                    Text(coach.trusted
-                         ? "**Guide Me** rings each button in System Settings."
-                         : "**Guide Me** rings each button in System Settings. It asks for Accessibility and only reads System Settings while this is open.")
+                    Text(.init(coach.trusted
+                               ? "**Guide Me** rings each button in System Settings."
+                               : CoachPermission.current.offer))
                         .textRole(console ? .consoleBodySmall : .caption)
                         .foregroundStyle(console ? AnyShapeStyle(ConsoleInk.legend) : AnyShapeStyle(.secondary))
                         .wrapping()

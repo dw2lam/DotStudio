@@ -49,7 +49,7 @@ extension AIBridgeHost {
             if let a = t.ac { d["powerAdapter"] = .integer(Int64(a)) }
             o["system.displayOffMinutes"] = .object(d)
         }
-        o["system.accessibilityForGuideMe"] = .bool(AXIsProcessTrusted())
+        o["system.accessibilityForGuideMe"] = .bool(SetupCoach.allowed())
         let w = WeatherService.shared
         if let r = w.reading {
             o["weather.now"] = .string(([r.place.map { "\($0) area" }, r.summary] as [String?]).compactMap { $0 }.joined(separator: " · "))
@@ -232,9 +232,9 @@ extension AIBridgeHost {
                 SetupGuidePanel.shared.show(model: model)
                 SetupCoach.shared.guideMe()
             }
-            return done(AXIsProcessTrusted()
+            return done(SetupCoach.allowed()
                         ? "Opened the setup guide and started Guide Me: it rings the next control to click in System Settings."
-                        : "Opened the setup guide and started Guide Me: macOS asks the user to allow Accessibility first (once).")
+                        : "Opened the setup guide and started Guide Me: macOS asks the user to allow it first (on macOS 27.3+, to control System Settings until tomorrow; before that, Accessibility).")
         case "open_lock_screen_settings":
             SystemSettingsLink.openLockScreen()
             return done("Opened System Settings ▸ Lock Screen.")

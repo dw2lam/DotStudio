@@ -159,40 +159,77 @@ final class SetupCoach: ObservableObject {
     /// Re-reads whether Accessibility is allowed (no prompt).
     func refreshTrust() {
         guard !isDemo, !OffscreenCapture.isActive else { return }
-        trusted = AXIsProcessTrusted()
+        trusted = Self.allowed()
     }
 
     /// "Guide Me": coach now if allowed; else macOS's one-time prompt, then wait for it.
     func guideMe() {
         guard !isDemo, !OffscreenCapture.isActive, mode == .off else { return }
-        if AXIsProcessTrusted() {
+        if Self.allowed() {
             trusted = true
             startCoaching()
             return
         }
-        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        if AXIsProcessTrustedWithOptions(options) {
+        if Self.allowed(prompt: true) {
             trusted = true
             startCoaching()
             return
         }
         mode = .waitingForPermission
-        say("asked for Accessibility; waiting")
+        let scoped = CoachPermission.current.era == .protectionOverride
+        say("asked for \(CoachPermission.current.pane); waiting (macOS \(ProcessInfo.processInfo.operatingSystemVersionString))")
         // macOS doesn't notify when it's granted: look once a second.
         permissionPoll?.invalidate()
+        var ticks = 0
         permissionPoll = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.mode == .waitingForPermission else { return }
-                if AXIsProcessTrusted() {
+                ticks += 1
+                if Self.allowed() {
                     self.trusted = true
                     self.say("Accessibility granted")
                     self.startCoaching()
+                } else if scoped, ticks % 5 == 0, ticks <= 600 {
+                    // macOS 27.3: allowed for System Settings alone isn't "trusted"; ask System
+                    // Settings itself (off the main thread: the call can stall).
+                    DispatchQueue.global(qos: .utility).async {
+                        guard Self.canReadSettings() else { return }
+                        DispatchQueue.main.async { MainActor.assumeIsolated {
+                            guard self.mode == .waitingForPermission else { return }
+                            self.say("System Settings answers: allowed for it alone")
+                            self.startCoaching()
+                        } }
+                    }
                 }
             }
         }
     }
 
-    /// Privacy & Security › Accessibility, for a "Don't Allow" that the user takes back.
+    /// Whether macOS lets DotStudio read System Settings; `prompt` asks the user when it doesn't.
+    /// macOS 27.3 and later are asked about System Settings alone (one question, "Allow Until
+    /// Tomorrow") instead of every app. The option is looked up by name: older systems, and the
+    /// SDK the release is built with, don't have it.
+    nonisolated static func allowed(prompt: Bool = false) -> Bool {
+        var options: [String: Any] = [:]
+        if prompt { options[kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String] = true }
+        if let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "kAXTrustedCheckOptionTargetBundleIdentifier") {
+            let key = symbol.load(as: Unmanaged<CFString>.self).takeUnretainedValue()
+            options[key as String] = settingsBundleID
+        }
+        return options.isEmpty ? AXIsProcessTrusted() : AXIsProcessTrustedWithOptions(options as CFDictionary)
+    }
+
+    /// System Settings answers an Accessibility read from DotStudio (it's running and macOS allows it).
+    nonisolated static func canReadSettings() -> Bool {
+        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: settingsBundleID).first else { return false }
+        let el = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(el, 0.5)
+        var role: CFTypeRef?
+        return AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &role) == .success
+    }
+
+    /// Privacy & Security › Accessibility (System & App Protection Override on macOS 27.3: the same
+    /// link), for a "Don't Allow" that the user takes back.
     func openAccessibilitySettings() {
         guard !isDemo, !OffscreenCapture.isActive,
               let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") else { return }
@@ -369,7 +406,9 @@ final class SetupCoach: ObservableObject {
             obs.scene = CoachScene(page: .none)
         }
         let scene = obs.scene
-        let denied = (obs.axError != nil && obs.axDenied) || (!harness && !AXIsProcessTrusted())
+        // On macOS 27.3 DotStudio may be allowed for System Settings alone: go by what it answers.
+        let denied = (obs.axError != nil && obs.axDenied)
+            || (!harness && CoachPermission.current.era != .protectionOverride && !Self.allowed())
         if denied != accessibilityOff { accessibilityOff = denied }
 
         if scene.page == .chooser && lastPage != .chooser {

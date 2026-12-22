@@ -86,6 +86,16 @@ do {
 // MARK: Labels
 
 check(CoachStrings.norm("Screen Saver…") == "screen saver", "norm drops the ellipsis")
+// The permission's name and steps by macOS version
+for (v, era, pane) in [((14, 0), CoachPermission.Era.accessibility, "Accessibility"), ((15, 6), .accessibility, "Accessibility"),
+                       ((26, 2), .accessibility, "Accessibility"), ((27, 0), .deviceControl, "Device Control and Data Access"),
+                       ((27, 2), .deviceControl, "Device Control and Data Access"), ((27, 3), .protectionOverride, "System & App Protection Override"),
+                       ((28, 0), .protectionOverride, "System & App Protection Override")] {
+    let p = CoachPermission(major: v.0, minor: v.1)
+    check(p.era == era && p.pane == pane && (p.steps.main + p.steps.fine).contains(pane) && p.refused.contains(pane), "macOS \(v.0).\(v.1): the permission is \(pane)")
+}
+check(CoachPermission(major: 27, minor: 3).steps.main.contains("Allow Until Tomorrow") && !CoachPermission(major: 27, minor: 2).steps.main.contains("Tomorrow")
+      && CoachPermission(major: 27, minor: 3).steps.fine.contains("Choose Apps"), "only macOS 27.3+ is told about Allow Until Tomorrow and Choose Apps")
 check(CoachStrings.norm("  Bildschirmschoner\u{00A0}… ") == "bildschirmschoner", "norm: NBSP + ellipsis")
 check(CoachStrings.norm("Options...") == "options", "norm: three dots")
 let avail: Set<String> = ["en", "en_CA", "de", "zh_CN", "zh_TW", "zh_HK", "pt_BR", "pt_PT", "es", "es_419", "fr", "fr_CA"]

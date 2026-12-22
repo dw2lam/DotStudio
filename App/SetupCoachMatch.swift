@@ -26,6 +26,78 @@
 import Foundation
 import CoreGraphics
 
+// MARK: - The permission, by macOS version
+
+/// What macOS calls the permission Guide Me needs and how it's given. The same permission
+/// (TCC's Accessibility) throughout; its name and the steps changed twice:
+///   macOS 14–26   Privacy & Security › Accessibility: a switch beside DotStudio.
+///   macOS 27.0–2  the same list, renamed Device Control and Data Access.
+///   macOS 27.3+   System & App Protection Override, and an app can ask about ONE other app:
+///                 macOS then asks "Allow DotStudio to temporarily control System Settings?" with
+///                 Allow Until Tomorrow, which is all a setup guide needs. Lasting access is set by
+///                 hand: +, DotStudio, Choose Apps, System Settings. macOS shows an indicator in
+///                 the menu bar while it's used.
+struct CoachPermission: Equatable {
+    enum Era: Equatable { case accessibility, deviceControl, protectionOverride }
+    let era: Era
+
+    init(major: Int, minor: Int) {
+        era = major > 27 || (major == 27 && minor >= 3) ? .protectionOverride : major == 27 ? .deviceControl : .accessibility
+    }
+
+    static let current: CoachPermission = {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        return CoachPermission(major: v.majorVersion, minor: v.minorVersion)
+    }()
+
+    /// The list's name in Privacy & Security.
+    var pane: String {
+        switch era {
+        case .accessibility: return "Accessibility"
+        case .deviceControl: return "Device Control and Data Access"
+        case .protectionOverride: return "System & App Protection Override"
+        }
+    }
+
+    /// The button that opens it.
+    var settingsButton: String { era == .accessibility ? "Accessibility Settings\u{2026}" : "Open Privacy Settings\u{2026}" }
+
+    /// Under the Guide Me button, before it's allowed.
+    var offer: String {
+        switch era {
+        case .accessibility, .deviceControl:
+            return "**Guide Me** rings each button in System Settings. It asks for \(pane) and only reads System Settings while this is open."
+        case .protectionOverride:
+            return "**Guide Me** rings each button in System Settings. macOS asks once to let DotStudio see System Settings until tomorrow, and nothing else."
+        }
+    }
+
+    /// While waiting for it: what to do, then a smaller line.
+    var steps: (main: String, fine: String) {
+        switch era {
+        case .accessibility, .deviceControl:
+            return ("Turn on DotStudio in Privacy & Security \u{203A} \(pane). The guide starts by itself.",
+                    "Already listed? Remove it with \u{2212}, then add it again.")
+        case .protectionOverride:
+            return ("When macOS asks, click Allow Until Tomorrow. DotStudio only reads System Settings, and the guide starts by itself.",
+                    "No question from macOS? In Privacy & Security \u{203A} \(pane), click +, pick DotStudio, then Choose Apps and add System Settings.")
+        }
+    }
+
+    /// The coach was running and macOS refuses now.
+    var refused: String {
+        switch era {
+        case .accessibility, .deviceControl:
+            return "So there\u{2019}s no ring. Turn DotStudio on in Privacy & Security \u{203A} \(pane) (listed already? Remove it with \u{2212} and add it again)."
+        case .protectionOverride:
+            return "So there\u{2019}s no ring. macOS allows it a day at a time: click Guide Me again, or in Privacy & Security \u{203A} \(pane) add System Settings under DotStudio."
+        }
+    }
+
+    var refusedTitle: String { era == .accessibility ? "Accessibility Is Off" : "macOS Isn\u{2019}t Allowing It" }
+    var settingsHint: String { "Opens System Settings at Privacy & Security, \(pane)" }
+}
+
 // MARK: - Captured tree
 
 /// One accessibility element as captured (SetupCoach) or written in a fixture. Strings are

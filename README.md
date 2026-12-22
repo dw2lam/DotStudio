@@ -115,15 +115,15 @@ scene, tune it with **Adjust**, or start from nothing with **Create Your Own**.
    explains music and the menu bar. It's always under **Help › Welcome to DotStudio…**.
    **Guide Me** points at each button in System Settings and moves on as you click. It asks
    once for **Accessibility** permission so it can see where those buttons are; it only reads
-   System Settings, and only while the guide is open. Without it, the guide shows the same
-   steps as pictures.
+   System Settings, and only while the guide is open. On macOS 27.3 and later macOS asks instead
+   whether DotStudio may control System Settings: click **Allow Until Tomorrow**. Without it, the guide shows the same steps as pictures.
 
 You only do this once. Updates are automatic: DotStudio checks GitHub Releases, downloads new
 versions in the background and installs them when you quit (or **Settings › Updates › Restart
 to Update**). The screensaver updates along with the app. Releases are signed with a stable
 identity, so privacy permissions (like Automation for Spotify and Music) survive updates.
 
-Requires macOS 14 or later. Made and tested on Apple Silicon.
+Requires a Mac with Apple silicon and macOS 14 or later.
 
 ## Using DotStudio
 
@@ -259,7 +259,7 @@ If the first build asks for the Metal toolchain: `xcodebuild -downloadComponent 
 
 ## How it works
 
-- **One screensaver.** The app embeds a single universal `DotStudio.saver`. It reads the shared
+- **One screensaver.** The app embeds a single `DotStudio.saver`. It reads the shared
   library in `~/Library/Application Support/DotStudio` (read-only, from the sandboxed screensaver
   host) and plays whatever the library says. The app writes the library, plus the music and
   weather state the screensaver shows. Switching styles never touches System Settings.

@@ -2,7 +2,7 @@ How to Install DotStudio
 ========================
 
 DotStudio isn't from the App Store, so macOS asks you to approve it once.
-It takes about a minute (macOS 14 or later).
+It takes about a minute (Apple silicon, macOS 14 or later).
 
 1. Drag DotStudio into Applications.
 
