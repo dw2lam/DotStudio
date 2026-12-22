@@ -1536,7 +1536,7 @@ shutil.rmtree(R, ignore_errors=True)
 
 # ---------------------------------------------------------------- signals and When rules
 # A local fixture over plain HTTP on 127.0.0.1 — reachable only through the DEBUG-only test hook
-# DOTSTUDIO_SIGNAL_ALLOW_LOCAL=1 (Shared/Signals/Fetch/SignalFetch.swift); no third-party network.
+# DOTSTUDIO_SIGNAL_ALLOW_LOCAL=1 (Shared/Signals/Fetch/SignalPolicy.swift); no third-party network.
 print("== signals and When rules (offline; a local fixture)")
 import http.server
 
