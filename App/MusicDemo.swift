@@ -2,7 +2,6 @@
 
 import CoreGraphics
 import Foundation
-import ImageIO
 
 /// Fixture-driven music for renders without a player:
 ///   • UI shots (Shots.swift) call `apply(_:)` per screen;
@@ -52,7 +51,7 @@ enum MusicDemo {
         if let url = fixtureURL, let data = try? Data(contentsOf: url),
            let s = try? JSONDecoder().decode(MusicState.self, from: data), s.hasTrack {
             state = s
-            if let name = s.artwork { art = decode(url.deletingLastPathComponent().appendingPathComponent(name)) }
+            if let name = s.artwork { art = MusicArtImage.thumbnail(url: url.deletingLastPathComponent().appendingPathComponent(name), maxPixels: 1400) }
         } else {
             state = MusicState(source: .spotify, title: "Weightless", artist: "Marconi Union",
                                album: "Ambient Transmissions", duration: 488, position: 131,
@@ -92,15 +91,5 @@ enum MusicDemo {
             let d = MusicNow.Demo(state: state, artwork: art, spotify: spotify, music: music)
             return (d, MusicSnapshot(state: state, artwork: art))
         }
-    }
-
-    private static func decode(_ url: URL) -> CGImage? {
-        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-        let opts: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 1400,
-        ]
-        return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
     }
 }

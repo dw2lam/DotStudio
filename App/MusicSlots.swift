@@ -37,7 +37,7 @@ struct MenuBarMusicSlot: View {
             Label {
                 Text(menuTrackLine(title: now.title, artist: now.artist))
             } icon: {
-                if let art = MenuArt.image(now.artwork, palette: now.state.palette ?? []) {
+                if let art = MenuArt.image(now.artwork) {
                     Image(nsImage: art)
                 } else {
                     Image(systemName: "music.note")
@@ -88,7 +88,7 @@ enum MenuArt {
     static let side: CGFloat = 18
     private static var last: (art: CGImage, image: NSImage)?
 
-    static func image(_ art: CGImage?, palette: [RGBA]) -> NSImage? {
+    static func image(_ art: CGImage?) -> NSImage? {
         guard let art else { return nil }
         if let last, last.art === art { return last.image }
         let img = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in

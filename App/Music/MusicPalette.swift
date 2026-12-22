@@ -82,20 +82,13 @@ enum MusicPalette {
 
     /// Weighted k-means (k-means++ seeding): returns the centres and each point's cluster.
     private static func kMeans(_ pts: [Lab], weights: [Double], k: Int, seed: UInt64) -> ([Lab], [Int]) {
-        var rng = seed == 0 ? 1 : seed
-        func next() -> Double {   // SplitMix64
-            rng &+= 0x9E37_79B9_7F4A_7C15
-            var z = rng
-            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
-            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
-            return Double((z ^ (z >> 31)) >> 11) / Double(1 << 53)
-        }
-        var centers = [pts[Int(next() * Double(pts.count)) % pts.count]]
+        var rng = LyricsSeed(seed == 0 ? 1 : seed)
+        var centers = [pts[Int(rng.next() * Double(pts.count)) % pts.count]]
         var d2 = pts.indices.map { distance2(pts[$0], centers[0]) * weights[$0] }
         while centers.count < k {
             let sum = d2.reduce(0, +)
             guard sum > 1e-9 else { break }   // fewer distinct colours than k
-            var target = next() * sum, idx = 0
+            var target = rng.next() * sum, idx = 0
             for (i, d) in d2.enumerated() { target -= d; if target <= 0 { idx = i; break } }
             centers.append(pts[idx])
             for i in pts.indices { d2[i] = min(d2[i], distance2(pts[i], pts[idx]) * weights[i]) }
@@ -128,7 +121,6 @@ enum MusicPalette {
 
     /// Oklab chroma (0 = grey; vivid sRGB colours reach ~0.3).
     static func chroma(_ c: Lab) -> Double { (c.a * c.a + c.b * c.b).squareRoot() }
-    static func chroma(_ c: RGBA) -> Double { chroma(oklab(r: c.r, g: c.g, b: c.b)) }
 
     private static func distance2(_ x: Lab, _ y: Lab) -> Double {
         let dl = x.l - y.l, da = x.a - y.a, db = x.b - y.b

@@ -239,16 +239,8 @@ actor MusicLyricsResolver {
         k.rules = Kept.rules
         try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
         if let data = try? JSONEncoder().encode(k) { try? data.write(to: url(key), options: .atomic) }
-        prune()
+        MusicLookupCache.trim(cacheDir, to: config.cacheLimit)
         return outcome
-    }
-
-    private func prune() {
-        let fm = FileManager.default
-        guard let files = try? fm.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: [.contentModificationDateKey]),
-              files.count > config.cacheLimit else { return }
-        let dated = files.map { ($0, (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) }
-        for (url, _) in dated.sorted(by: { $0.1 < $1.1 }).prefix(files.count - config.cacheLimit) { try? fm.removeItem(at: url) }
     }
 
     // MARK: Network

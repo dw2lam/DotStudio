@@ -72,7 +72,6 @@ struct MusicArtStats {
     var spotifyRequests: [Date] = []
     var appleRequestTotal = 0
     var spotifyRequestTotal = 0
-    var downloads = 0
     var cacheHits = 0
     var appleEventFetches = 0
     /// Apple Events artwork reads abandoned for taking longer than `appleEventsTimeout` (a
@@ -403,19 +402,9 @@ actor MusicArtworkResolver {
             do { try jpeg.write(to: url, options: .atomic) } catch { continue }
             if first == nil { first = (h, url) }
         }
-        pruneCache()
+        MusicLookupCache.trim(cacheDir, to: config.cacheLimit)
         guard let (h, url) = first else { return nil }
         return result(hashKey: h, url: url, origin: origin)
-    }
-
-    private func pruneCache() {
-        let fm = FileManager.default
-        guard let files = try? fm.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: [.contentModificationDateKey]),
-              files.count > config.cacheLimit else { return }
-        let dated = files.map { ($0, (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) }
-        for (url, _) in dated.sorted(by: { $0.1 < $1.1 }).prefix(files.count - config.cacheLimit) {
-            try? fm.removeItem(at: url)
-        }
     }
 
     // MARK: Network
@@ -470,7 +459,6 @@ actor MusicArtworkResolver {
     private func download(_ url: URL) async -> Data? {
         guard url.scheme == "https" || url.scheme == "http" else { return nil }
         guard !config.simulateOffline else { return nil }
-        stats.downloads += 1
         guard let (data, response) = try? await session.data(from: url),
               (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? false,
               !data.isEmpty else {

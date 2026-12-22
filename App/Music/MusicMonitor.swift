@@ -17,7 +17,7 @@
 //      MusicMonitor.shared.start(store:)          // no-op unless needsMonitoring || neededByStyles
 //      MusicMonitor.shared.apply(settings:)       // on every library change (starts/stops, source pin)
 //      MusicMonitor.shared.stop()                 // clears music.json (also on app quit)
-//  Controls: playPause() / next() / previous() / skip(seconds:) — optimistic, with a 1.5 s
+//  Controls: playPause() / next() / previous() — optimistic, with a 1.5 s
 //  window in which a stale echo can't flip the play state back. A new track always wins,
 //  and when the window closes without the player agreeing, its last word (or an exact
 //  Apple Events read) is applied — the click never outvotes the player for long. A click
@@ -127,7 +127,6 @@ final class MusicMonitor: ObservableObject {
     @Published private(set) var activeSource: MusicSource?
     @Published private(set) var isMonitoring = false
 
-    var players: [MusicPlayerStatus] { [spotify, music] }
     func status(for source: MusicSource) -> MusicPlayerStatus { source == .music ? music : spotify }
     /// The player whose song is on show, the one the controls are for. (`activeSource` is already
     /// the next one while a new song waits for its cover.)

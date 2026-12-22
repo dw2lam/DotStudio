@@ -57,7 +57,7 @@ extension MusicMonitor {
         }
         let overruled = r.overruled
         let seen = r.reports
-        r.pending = nil; r.overruled = nil; r.pendingClickAt = nil
+        r.forgetClick()
         records[source] = r
         logger.write("\(source.rawValue): play/pause window closed without the player agreeing — re-syncing")
         readPosition(source) { [weak self] gotState in
@@ -78,27 +78,11 @@ extension MusicMonitor {
     @discardableResult
     func previous(_ source: MusicSource? = nil) -> Bool { command(.previous, source) }
 
-    /// Podcasts: jump by ± seconds (the UI's 15 s buttons).
-    @discardableResult
-    func skip(seconds: Double, _ source: MusicSource? = nil) -> Bool {
-        guard let src = source ?? shownSource, var r = records[src], r.track != nil, sendable(src),
-              let pid = pid(for: src), let adapter = adapters[src] else { return false }
-        let now = Date().timeIntervalSince1970
-        let target = max(0, min(r.elapsed(at: now) + seconds, (r.track?.duration ?? .infinity) - 1))
-        r.position = target; r.positionAt = now; r.jumpedAt = now
-        records[src] = r
-        afterChange(userAction: true)
-        settlePosition()
-        let ae = appleEvents
-        ae.queue.async { _ = ae.performOnQueue(src, pid: pid, timeout: ae.config.commandTimeout) { adapter.seek(to: target, in: $0) } }
-        return true
-    }
-
     private func command(_ cmd: MusicCommand, _ source: MusicSource?) -> Bool {
         guard let src = source ?? shownSource, records[src]?.track != nil, sendable(src) else { return false }
         logger.write("control \(src.rawValue): \(cmd.rawValue)")
         // Whatever the player reports next is about the new track: no click to honour.
-        records[src]?.pending = nil; records[src]?.overruled = nil; records[src]?.pendingClickAt = nil
+        records[src]?.forgetClick()
         pendingItems.removeValue(forKey: src)?.cancel()
         send(cmd, to: src)
         return true
@@ -170,7 +154,7 @@ extension MusicMonitor {
     func revertOptimistic(_ source: MusicSource) {
         guard var r = records[source], r.track != nil else { return }
         let hadPending = r.pending != nil
-        r.pending = nil; r.overruled = nil; r.pendingClickAt = nil
+        r.forgetClick()
         pendingItems.removeValue(forKey: source)?.cancel()
         let now = Date().timeIntervalSince1970
         if let said = r.reported {

@@ -121,8 +121,4 @@ struct MusicAppleMusicAdapter: MusicPlayerAdapter {
         case .previous: a.backTrack?()
         }
     }
-
-    func seek(to seconds: Double, in app: SBApplication) {
-        (app as MusicAppleMusicScriptable).setPlayerPosition?(max(0, seconds))
-    }
 }

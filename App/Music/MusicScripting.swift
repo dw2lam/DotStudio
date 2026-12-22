@@ -30,7 +30,6 @@ import ScriptingBridge
     @objc optional func playpause()
     @objc optional func nextTrack()
     @objc optional func previousTrack()
-    @objc optional func setPlayerPosition(_ seconds: Double)
 }
 
 /// Spotify's `track` class. `duration` is in milliseconds despite the dictionary's wording.
@@ -51,7 +50,6 @@ import ScriptingBridge
     @objc optional func playpause()
     @objc optional func nextTrack()
     @objc optional func backTrack()
-    @objc optional func setPlayerPosition(_ seconds: Double)
 }
 
 /// Music's `track` class (`duration` in seconds; `persistentID` is a 16-digit hex string).

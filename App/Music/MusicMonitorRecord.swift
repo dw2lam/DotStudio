@@ -104,6 +104,9 @@ extension MusicMonitor {
 
         init(source: MusicSource) { self.source = source }
 
+        /// No click waits for the player any more (and no report was held back for it).
+        mutating func forgetClick() { pending = nil; overruled = nil; pendingClickAt = nil }
+
         func elapsed(at t: Double) -> Double {
             var p = position
             if isPlaying { p += max(0, t - positionAt) }

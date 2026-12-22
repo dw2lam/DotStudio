@@ -114,9 +114,6 @@ final class MusicNow: ObservableObject {
     /// Re-check permissions without prompting (Settings › Music appearing).
     func refreshAutomation() { if demo == nil { monitor.refreshAutomationStatus() } }
 
-    func beginPositionUpdates() { if demo == nil { monitor.beginPositionUpdates() } }
-    func endPositionUpdates() { if demo == nil { monitor.endPositionUpdates() } }
-
     // MARK: Paused linger
 
     private func scheduleExpiry() {

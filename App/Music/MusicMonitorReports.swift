@@ -40,8 +40,8 @@ extension MusicMonitor {
         artGeneration[source, default: 0] += 1
         guard var r = records[source] else { return }
         r.track = nil; r.art = nil; r.artKey = nil; r.artRetries = 0
-        r.isPlaying = false; r.pausedAt = nil; r.pending = nil; r.overruled = nil
-        r.pendingClickAt = nil; r.reported = nil
+        r.isPlaying = false; r.pausedAt = nil; r.reported = nil
+        r.forgetClick()
         r.reports += 1
         r.position = 0; r.positionAt = 0; r.approximate = false
         records[source] = r
@@ -119,7 +119,7 @@ extension MusicMonitor {
         var playing = report.state.map { $0 == .playing } ?? wasPlaying
         var heldBack = false
         if trackChanged, r.pending != nil {
-            r.pending = nil; r.overruled = nil; r.pendingClickAt = nil
+            r.forgetClick()
             pendingItems.removeValue(forKey: source)?.cancel()
         }
         if let p = r.pending, let said = report.state {
@@ -129,7 +129,7 @@ extension MusicMonitor {
                 r.overruled = (report, now)
                 logger.write("\(source.rawValue): '\(said.rawValue)' held back (play/pause click pending)")
             } else {
-                r.pending = nil; r.overruled = nil; r.pendingClickAt = nil
+                r.forgetClick()
                 pendingItems.removeValue(forKey: source)?.cancel()
             }
         }

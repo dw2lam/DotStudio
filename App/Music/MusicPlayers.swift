@@ -146,7 +146,6 @@ protocol MusicPlayerAdapter: Sendable {
     /// guards against reading the NEXT track's art after a skip.
     func readArtwork(_ app: SBApplication, expectedTrackID: String?) -> MusicArtPayload?
     func send(_ command: MusicCommand, to app: SBApplication)
-    func seek(to seconds: Double, in app: SBApplication)
 }
 
 /// Play state + position, and when the position was true: the middle of the event's round trip —

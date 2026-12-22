@@ -25,3 +25,14 @@ struct MusicRateLimiter {
         return at.timeIntervalSince(now)
     }
 }
+
+enum MusicLookupCache {
+    /// Keeps the `limit` files of `dir` changed last.
+    static func trim(_ dir: URL, to limit: Int) {
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]),
+              files.count > limit else { return }
+        let dated = files.map { ($0, (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) }
+        for (url, _) in dated.sorted(by: { $0.1 < $1.1 }).prefix(files.count - limit) { try? fm.removeItem(at: url) }
+    }
+}

@@ -83,8 +83,4 @@ struct MusicSpotifyAdapter: MusicPlayerAdapter {
         case .previous: a.previousTrack?()
         }
     }
-
-    func seek(to seconds: Double, in app: SBApplication) {
-        (app as MusicSpotifyScriptable).setPlayerPosition?(max(0, seconds))
-    }
 }
