@@ -49,9 +49,9 @@ A review of the whole app, and the bugs it found:
 - **When rules** keep going past 30 minutes, and editing one keeps the parts you didn't change.
 - **Your library** is never replaced when it can't be read, and an update that runs out of disk space
   leaves the screensaver you have.
-- **Shared styles** can't bring in files or settings that stop DotStudio from opening.
-- **Privacy:** a signal's API key is only sent to the address you entered it for. Report a Problem opens
-  an empty GitHub page, and you paste the report yourself.
+- **Shared styles** are checked more closely when you import them.
+- **Privacy:** an API key you save for a signal stays with the address you entered it for. Report a
+  Problem opens a blank GitHub page, and you paste the report in yourself.
 - **Undo** after an assistant's change keeps what you've changed since.
 
 ## 1.8.2 — Lighter, and easier to set up
