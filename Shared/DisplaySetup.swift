@@ -1150,6 +1150,7 @@ extension DisplaySetup {
         }
         rekeyGroups(&spans)
         if var off = spansOff { rekeyGroups(&off); spansOff = off }
+        if case .one(let key?)? = music?.target { music?.target = .one(k(key)) }
     }
 }
 
@@ -1325,6 +1326,16 @@ enum DisplaySetups {
                         known[i].own.wallpaperStyle = wp
                     }
                 }
+                // …and the displays that aren't connected now: remembered with their pins, which
+                // then come back with them.
+                let away = Set((lib.displayStyles ?? [:]).keys).union(wallpaperPins.keys)
+                for key in away.sorted() where !known.contains(where: { $0.key == key }) {
+                    let ss = lib.displayStyles?[key], wp = wallpaperPins[key]
+                    var d = KnownDisplay(key: key, name: ss?.name ?? wp?.name, seen: ss?.seen ?? wp?.seen)
+                    d.own.screensaverStyle = ss?.presetID
+                    d.own.wallpaperStyle = wp?.presetID
+                    known.append(d)
+                }
             } else {
                 if let from = setups.first(where: { $0.displays == last }) ?? mostRecent(setups) {
                     s.mode = from.mode
@@ -1360,11 +1371,15 @@ enum DisplaySetups {
         // the display's own style for that surface — also on a surface a span covers, where it
         // waits (stored) until the span doesn't; a pin taken away puts a style of its own back
         // to the default (a colour, an image or off has no pin, and stays).
+        // (A pin of a style that's gone isn't taken up: saving drops it from the display again,
+        // which would start the next round. Mirroring clears it.)
         if precedence == .pins || (precedence == .auto && !report.switched) {
+            let styles = Set(lib.presets.map(\.id) + lib.unknownPresets.map(\.preset.id))
             for k in keys {
                 for surface in DisplaySurface.allCases {
                     let pin = surface == .screensaver ? lib.displayStyles?[k]?.presetID : wallpaperPins[k]?.presetID
                     guard pin != mirroredStyle(lib, setup, k, surface) else { continue }
+                    if let pin, !styles.contains(pin) { continue }
                     if let pin {
                         takeOwn(&lib, &setup, k) { $0.setContent(.style(pin), for: surface) }
                     } else if case .style(.some) = lib.ownSettings(k).content(surface) {
