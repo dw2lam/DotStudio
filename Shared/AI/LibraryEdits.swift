@@ -147,12 +147,15 @@ extension Library {
         if let i {
             let old = list[i]
             let urlChanged = old.url != s.url
-            // A key is tied to its signal, not to a host: an assistant must never be able to point a
+            // A key is sent to its signal's address: an assistant must never be able to point a
             // signal that holds the user's key at a host of its choosing (the key would be sent there
-            // on the next fetch or test_signal). Same host: fine. Another host: only the user, in Settings.
-            if forAI, urlChanged, old.auth != nil, Self.signalHost(old.url) != Self.signalHost(s.url) {
-                return "“\(old.name)” sends an API key to \(Self.signalHost(old.url) ?? "its server"). Pointing it at "
-                    + "\(Self.signalHost(s.url) ?? "another address") would send the key there too, so only the user can do that, "
+            // on the next fetch or test_signal). Same address: fine. Another one: only the user, in
+            // Settings. (SignalKeys holds a key back at any other address, however it got there.)
+            let address = SignalKeys.address(ofURL: old.url)
+            if forAI, urlChanged, old.auth != nil, address == nil || address != SignalKeys.address(ofURL: s.url) {
+                let from = Self.signalHost(old.url), to = Self.signalHost(s.url)
+                return "“\(old.name)” sends an API key to \(from ?? "its server"). Pointing it at "
+                    + "\(to == from ? "another port there" : to ?? "another address") would send the key there too, so only the user can do that, "
                     + "in DotStudio ▸ Settings ▸ Signals. Or create a new signal for the new address."
             }
             // Whoever chose the address decides the fetch policy: an address an assistant picked is

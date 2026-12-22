@@ -52,6 +52,7 @@ final class SignalService: ObservableObject {
     @Published private(set) var statuses: [UUID: Status] = [:]
 
     private weak var model: AppModel?
+    private let keys: SignalKeyStore = SignalKeychain.Store()
     private var subs: [AnyCancellable] = []
     private var started = false
     private var demo = false
@@ -90,6 +91,7 @@ final class SignalService: ObservableObject {
         guard !demo, !DemoHooks.isActive else { return }
         started = true
         SignalKeychain.pruneOrphans(keep: Set((model?.library.signals ?? []).map(\.id)))
+        SignalKeys.adopt(model?.library.signals ?? [], in: keys)
         libraryChanged()
     }
 
@@ -220,7 +222,7 @@ final class SignalService: ObservableObject {
         var secret: String?
         var st = statuses[id] ?? Status()
         if s.auth != nil {
-            let k = SignalKeychain.read(id)
+            let k = SignalKeys.key(for: s, in: keys)
             st.key = k
             guard case .found(let v) = k else {
                 st.error = Self.keyStatusText(k)
@@ -298,14 +300,18 @@ final class SignalService: ObservableObject {
         evaluate()
     }
 
-    /// Settings' Retry / a key just saved: fetch now.
+    /// Settings just saved this signal (and maybe its key): the key belongs to its address, and
+    /// it's fetched now. (`lastInputs` still has the library from before: it follows a turn later.)
     func refresh(_ id: UUID) {
+        if started, !demo, let s = library?.signal(id) {
+            SignalKeys.savedInSettings(s, before: lastInputs?.signals?.first { $0.id == id }, in: keys)
+        }
         failures[id] = 0
         if isNeeded(library?.signal(id) ?? Signal(name: "")) { schedule(id, after: 0) }
     }
 
-    /// One fetch for Settings' Test or the AI's test_signal: a draft or a saved signal, with its
-    /// key (never prompting unless `interactive`). Completion on the main queue.
+    /// One fetch for Settings' Test or the AI's test_signal (saved signals; a draft has no key),
+    /// with its key (never prompting unless `interactive`). Completion on the main queue.
     func test(_ s: Signal, forAI: Bool, interactive: Bool = false, completion: @escaping (SignalFetchResult) -> Void) {
         if s.kind == .file {
             let r = store.map { SignalFileReader.read(s, store: $0) } ?? SignalFetchResult(error: "No store")
@@ -314,7 +320,8 @@ final class SignalService: ObservableObject {
         }
         var secret: String?
         if s.auth != nil {
-            switch SignalKeychain.read(s.id, interactive: interactive) {
+            // Settings (`interactive`) may test an address the user typed but hasn't saved yet.
+            switch SignalKeys.key(for: s, current: interactive ? library?.signal(s.id) : nil, in: keys, interactive: interactive) {
             case .found(let v): secret = v
             case let k:
                 completion(SignalFetchResult(error: Self.keyStatusText(k), needsSecret: true))

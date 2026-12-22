@@ -61,6 +61,17 @@ struct BridgeRequest: Codable, Equatable {
     var force: Bool?
     /// Who asks ("Claude", "Cursor"…), for the notice.
     var client: String?
+
+    /// testSignal: what to fetch, and whether the AI host policy applies. A draft gets an id of
+    /// its own, so it's never taken for a saved signal: a saved key isn't its key.
+    func signalToTest(in lib: Library) -> (signal: Signal, forAI: Bool)? {
+        if var draft = signal {
+            draft.id = UUID()
+            draft.createdBy = "ai"
+            return (draft, true)
+        }
+        return id.flatMap { lib.signal($0) }.map { ($0, $0.createdByAI) }
+    }
 }
 
 struct BridgeResponse: Codable, Equatable {

@@ -89,20 +89,12 @@ final class AIBridgeHost {
         return r
     }
 
-    /// test_signal: a draft (the AI host policy) or a saved signal with its Keychain key (never
-    /// prompting). Only the outcome goes back — value, status, an outline — never the key.
+    /// test_signal: a draft (the AI host policy; it has no key of its own) or a saved signal with its
+    /// Keychain key (never prompting). Only the outcome goes back — value, status, an outline — never the key.
     private func testSignal(_ req: BridgeRequest, reply: @escaping (BridgeResponse) -> Void) {
         guard let model else { reply(.fail("DotStudio isn't ready yet")); return }
         Breadcrumbs.note("AI bridge: testSignal from \(req.client ?? "AI")")
-        let target: Signal
-        let forAI: Bool
-        if let draft = req.signal {
-            target = draft
-            forAI = true
-        } else if let id = req.id, let s = model.library.signal(id) {
-            target = s
-            forAI = s.createdByAI
-        } else { reply(.fail("No such signal. Call list_signals.")); return }
+        guard let (target, forAI) = req.signalToTest(in: model.library) else { reply(.fail("No such signal. Call list_signals.")); return }
         SignalService.shared.test(target, forAI: forAI) { [appVersion] r in
             reply(BridgeResponse(ok: true, appVersion: appVersion, test: r))
         }
