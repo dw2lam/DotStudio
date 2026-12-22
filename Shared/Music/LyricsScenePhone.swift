@@ -1434,7 +1434,7 @@ final class WalkLyricScene: LyricScene {
     /// Where the map is: the whole screen, or a card on the owner's desktop.
     private let map: CGRect, safe: CGRect, unit: CGFloat
     private let world = CALayer(), screen = CALayer(), head = CALayer(), halo = CALayer(), lamp: CALayer, odometer = CALayer()
-    private var tiles: [CALayer] = [], evening: [CALayer] = [], blaze: [CAShapeLayer] = [], dusk = CALayer(), dawn = CALayer()
+    private var tiles: [CALayer] = [], dry: [CALayer] = [], evening: [CALayer] = [], blaze: [CAShapeLayer] = [], dusk = CALayer(), dawn = CALayer()
     /// Which tiles are on screen.
     private var seen: [Bool] = []
     private var spread: Spread?, atlas: Atlas?, shadow: CGImage?
@@ -1536,6 +1536,14 @@ final class WalkLyricScene: LyricScene {
             return l
         }
         tiles = (0..<20).map { _ in tile(city.picture, opaque: true) }
+        if let d = city.dry {
+            dry = tiles.map { t in
+                let l = CALayer()
+                l.frame = d.frame; l.contents = d.picture; l.isOpaque = true; l.minificationFilter = .trilinear; l.fade(0)
+                t.addSublayer(l)
+                return l
+            }
+        }
         seen = tiles.map { _ in true }
         // The chorus: everybody's home. Drawn only for a song that has one.
         if !feel.choruses.isEmpty { city.lightUp(); evening = (0..<4).map { _ in tile(city.lights, opaque: false) } }
@@ -1873,13 +1881,17 @@ final class WalkLyricScene: LyricScene {
         let m = CGAffineTransform(scaleX: zoom, y: zoom)
         if world.affineTransform() != m { world.setAffineTransform(m) }
         let ox = ((eye.x - map.width / 2 / zoom) / city.size.width).rounded(.down), oy = ((eye.y - map.height / 2 / zoom) / city.size.height).rounded(.down)
+        // From up there it has one river, the one nearest the walk: the tile's others go as the camera rises.
+        let wet = atlas.map { Int((($0.eye.y - city.bank) / city.size.height).rounded()) } ?? 0
         // From far up another drawing of the city takes over from its tiles.
         let high = atlas?.map == nil ? 0 : LyricsEase.smooth(Double((nearest * 1.45 - zoom) / (nearest * 0.42)))
         for (i, l) in tiles.enumerated() {
             let i0 = i % 5, j0 = i / 5
             let need = high < 1 && (CGFloat(i0) + ox) * city.size.width < eye.x + map.width / 2 / zoom && (CGFloat(j0) + oy) * city.size.height < eye.y + map.height / 2 / zoom
             if seen[i] != need { seen[i] = need; l.isHidden = !need }
-            if need { l.put(CGPoint(x: (ox + CGFloat(i0)) * city.size.width, y: (oy + CGFloat(j0)) * city.size.height)) }
+            guard need else { continue }
+            l.put(CGPoint(x: (ox + CGFloat(i0)) * city.size.width, y: (oy + CGFloat(j0)) * city.size.height))
+            if i < dry.count { dry[i].fade(Int(oy) + j0 == wet ? 0 : far) }
         }
         for (i, l) in evening.enumerated() {
             l.fade(lift * (1 - far))
@@ -2043,6 +2055,11 @@ private final class PhoneCity {
     private(set) var picture: CGImage?
     /// Every window lit and the light it throws, to lay over the picture (`lightUp`).
     private(set) var lights: CGImage?
+    /// The part of the tile the river runs through, as it is without it: laid over all but one row of tiles when
+    /// the whole walk is seen, or the same river would run through it over and over.
+    private(set) var dry: (picture: CGImage, frame: CGRect)?
+    /// The river's middle.
+    var bank: CGFloat { river.y }
     enum Street { case lane, street, avenue }
     /// Where the windows are, block by block; and the parks.
     private var windows: [[CGPoint]] = [], parks: [CGRect] = []
@@ -2080,6 +2097,9 @@ private final class PhoneCity {
         let sharp = min(scale, (8_000_000 / (size.width * size.height)).squareRoot())
         drawn = CGSize(width: size.width + 2 / sharp, height: size.height + 2 / sharp)
         picture = PhoneKit.picture(drawn, sharp) { self.draw($0, seed) }
+        let reach = river.a + river.b + river.half + 0.03 * u, low = ((river.y - reach) * sharp).rounded(.down) / sharp
+        let band = CGRect(x: 0, y: low, width: drawn.width, height: (2 * reach * sharp).rounded(.up) / sharp)
+        dry = PhoneKit.picture(band.size, sharp) { $0.translateBy(x: 0, y: -low); self.draw($0, seed, dry: true) }.map { ($0, band) }
     }
 
     func point(_ i: Int, _ j: Int) -> CGPoint {
@@ -2136,7 +2156,7 @@ private final class PhoneCity {
         return false
     }
 
-    private func draw(_ c: CGContext, _ seed: UInt64) {
+    private func draw(_ c: CGContext, _ seed: UInt64, dry: Bool = false) {
         let u = unit, w = size.width, h = size.height, all = CGRect(x: 0, y: 0, width: w + u, height: h + u)
         let gutter = RGBA(0.043, 0.054, 0.090), land = RGBA(0.068, 0.083, 0.130), roof = RGBA(0.235, 0.275, 0.405)
         let lane = RGBA(0.105, 0.127, 0.190), street = RGBA(0.143, 0.171, 0.250), road = RGBA(0.215, 0.253, 0.355), boulevard = RGBA(0.262, 0.305, 0.418)
@@ -2218,9 +2238,9 @@ private final class PhoneCity {
                 }
             }
             // Not where the river and the boulevard will run.
-            windows.append(block.filter { p in
+            if !dry { windows.append(block.filter { p in
                 abs(p.y - water(p.x)) > river.half + 0.022 * u && abs(p.x * h - p.y * w) / hypot(w, h) > 0.026 * u
-            })
+            }) }
         } }
         func lines(_ v: [(CGPoint, CGPoint)], _ width: CGFloat, _ color: RGBA) {
             c.setStrokeColor(color.cg); c.setLineWidth(width); c.setLineCap(.butt)
@@ -2237,7 +2257,7 @@ private final class PhoneCity {
             let i = min(Int(r.next() * Double(xs.count)), xs.count - 2), j = min(Int((Double(k) + r.next()) / 4 * Double(ys.count)), ys.count - 2)
             let i2 = min(i + 1 + Int(r.next() * 2), xs.count), j2 = min(j + 1 + Int(r.next() * 3), ys.count)
             let b = CGRect(x: gx[i], y: gy[j], width: gx[i2] - gx[i], height: gy[j2] - gy[j]).insetBy(dx: 0.012 * u, dy: 0.012 * u)
-            parks.append(b)
+            if !dry { parks.append(b) }
             for q in i..<i2 { for p in j..<j2 { windows[q * ys.count + p] = [] } }
             round(b.insetBy(dx: -0.003 * u, dy: -0.003 * u), 0.020 * u, park.mixed(.black, 0.35))
             round(b, 0.018 * u, park)
@@ -2275,10 +2295,10 @@ private final class PhoneCity {
         // The river: an embankment, deep at its sides, a little light down its middle; and the bridges over it.
         let flow = river(from: -0.1 * w, to: 1.1 * w)
         c.setLineJoin(.round)
-        for (extra, color) in [(0.020, land.mixed(roof, 0.42)), (0.012, RGBA(0.03, 0.05, 0.09)), (0.004, sea.mixed(.black, 0.22)), (-0.030, sea), (-0.075, sea.mixed(RGBA(0.12, 0.30, 0.46), 0.30))] {
+        if !dry { for (extra, color) in [(0.020, land.mixed(roof, 0.42)), (0.012, RGBA(0.03, 0.05, 0.09)), (0.004, sea.mixed(.black, 0.22)), (-0.030, sea), (-0.075, sea.mixed(RGBA(0.12, 0.30, 0.46), 0.30))] {
             c.addPath(flow); c.setStrokeColor(color.cg); c.setLineWidth(2 * river.half + CGFloat(extra) * u); c.strokePath()
-        }
-        for _ in 0..<Int(w / (0.035 * u)) {      // ripples
+        } }
+        for _ in 0..<(dry ? 0 : Int(w / (0.035 * u))) {      // ripples
             let x = w * CGFloat(r.next()), y = water(x) + river.half * CGFloat(r.range(-0.75, 0.75)), d = CGFloat(r.range(0.010, 0.032)) * u
             c.setStrokeColor(RGBA(0.45, 0.68, 0.88, r.range(0.06, 0.16)).cg); c.setLineWidth(0.0016 * u)
             c.move(to: CGPoint(x: x, y: y)); c.addLine(to: CGPoint(x: x + d, y: y + water(x + d) - water(x))); c.strokePath()
