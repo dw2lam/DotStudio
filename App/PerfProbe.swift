@@ -257,18 +257,6 @@ enum PerfProbe {
 
     // MARK: Gallery scroll (offscreen)
 
-    /// The gallery's own scroll view inside the hosting view (the tallest document).
-    private static func scrollView(in v: NSView) -> NSScrollView? {
-        var best: NSScrollView?
-        func walk(_ v: NSView) {
-            if let s = v as? NSScrollView,
-               (s.documentView?.frame.height ?? 0) > (best?.documentView?.frame.height ?? 0) { best = s }
-            v.subviews.forEach(walk)
-        }
-        walk(v)
-        return best
-    }
-
     /// One scripted scroll pass: `step` points per frame (≈ a brisk trackpad scroll at 60 Hz)
     /// from `from` to `to`. Each step = move the clip view, then do what a frame does on the
     /// main thread (SwiftUI's update, layout, display, the transaction commit). Reports the
@@ -352,7 +340,7 @@ enum PerfProbe {
         report("main-thread", first)
         guard let (host, win) = made else { return }
         phase("settle", minutes: false) { spin(3); return 3 }
-        guard let scroll = scrollView(in: host), let doc = scroll.documentView else {
+        guard let scroll = ClickProbe.scrollView(in: host), let doc = scroll.documentView else {
             say("perf probe: no scroll view found"); return
         }
         let maxY = max(0, doc.frame.height - scroll.contentView.bounds.height)

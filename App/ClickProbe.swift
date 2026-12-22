@@ -78,7 +78,6 @@ struct TileProbeReporter: View {
 /// tap gesture's action runs when SwiftUI resolves the gesture during a view-graph update
 /// (a single click on a tile waits for the double-click to fail, then fires in an update).
 final class ProbeHost<Content: View>: NSHostingView<Content> {
-    static var duringLayout: (() -> Void)? { get { ProbeLayoutAction.pending } set { ProbeLayoutAction.pending = newValue } }
     override func layout() {
         super.layout()
         if let a = ProbeLayoutAction.pending {
@@ -528,7 +527,8 @@ enum ClickProbe {
 
     // MARK: Scrolling
 
-    private static func scrollView(in v: NSView) -> NSScrollView? {
+    /// The gallery's own scroll view inside the hosting view (the tallest document).
+    static func scrollView(in v: NSView) -> NSScrollView? {
         var best: NSScrollView?
         func walk(_ v: NSView) {
             if let s = v as? NSScrollView,
