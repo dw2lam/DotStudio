@@ -1506,17 +1506,16 @@ final class OrbitLyricScene: LyricScene {
         let tilt = context.isWide ? 0.95 : 0.34
         r.turns = r.words.map { still ? rest : min(max(rest, $0.angle - tilt), $0.angle + tilt) }
         if chorus {
-            let size = 0.072 * (disc / 0.6), text = track.lines[i].text
-            for (n, (at, speed, c)) in [(0.815, 0.17, accent.mixed(.white, 0.35)), (0.60, -0.12, colors.text)].enumerated() {
-                let l = CAShapeLayer(), rr = disc * CGFloat(at), g = size * (n == 0 ? 1 : 0.80), one = outline(text, g, .bold).width
-                // As many times as fit, spaced to close the circle exactly.
-                let times = max(Int(2 * .pi * rr / (one + 0.7 * g)), 1), step = 2 * .pi * rr / CGFloat(times), p = CGMutablePath()
-                guard one < 2 * .pi * rr - 0.3 * g else { continue }
-                let bent = bend(text, g, .bold, radius: rr, from: -one / 2)
+            let size = 0.058 * (disc / 0.6), text = track.lines[i].text
+            let l = CAShapeLayer(), rr = disc * 0.845, one = outline(text, size, .bold).width
+            // One ring of it, pressed into the disc: as many times as fit, spaced to close the circle exactly.
+            let times = max(Int(2 * .pi * rr / (one + 0.7 * size)), 1), step = 2 * .pi * rr / CGFloat(times), p = CGMutablePath()
+            if one < 2 * .pi * rr - 0.3 * size {
+                let bent = bend(text, size, .bold, radius: rr, from: -one / 2)
                 for q in 0..<times { p.addPath(bent, transform: CGAffineTransform(rotationAngle: CGFloat(q) * step / rr)) }
-                l.path = p; l.fillColor = c.cg; l.contentsScale = context.scale
+                l.path = p; l.fillColor = accent.mixed(.white, 0.45).cg; l.contentsScale = context.scale
                 echoHost.addSublayer(l)
-                r.echoes.append((l, still ? 0 : speed))
+                r.echoes.append((l, still ? 0 : 0.17))
             }
         }
         ringsHost.addSublayer(r.layer)
@@ -1630,7 +1629,7 @@ final class OrbitLyricScene: LyricScene {
         Cut.set(r.layer, a)
         // The rings on the disc come with their line, and hand over to the next line's.
         for (n, e) in r.echoes.enumerated() {
-            Cut.set(e.layer, (1 - abs(min(out, 1))) * ends * (n == 1 ? 0.78 : 0.92))
+            Cut.set(e.layer, (1 - abs(min(out, 1))) * ends * 0.66)
             if !e.layer.isHidden { e.layer.setAffineTransform(CGAffineTransform(rotationAngle: -CGFloat((e.speed * t + 0.8 * Double(n)).truncatingRemainder(dividingBy: 2 * .pi)))) }
         }
         // Without room for it further out, a finished line only starts on its way, fading as one.
