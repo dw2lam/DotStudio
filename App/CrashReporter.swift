@@ -14,8 +14,9 @@
 //  On the next launch, a non-empty crash.marker means the last session crashed: the report
 //  (what happened, the breadcrumbs, this Mac, and the newest DotStudio .ips from
 //  ~/Library/Logs/DiagnosticReports) is offered once in a small window — "Send Report…" copies
-//  the full report and opens a pre-filled GitHub issue in the browser; nothing is ever uploaded
-//  automatically. Help ▸ Report a Problem… offers the same on demand.
+//  the report and opens a new GitHub issue in the browser to paste it into; the link itself
+//  carries nothing from it, so nothing is sent until the user submits. Help ▸ Report a Problem…
+//  offers the same on demand.
 //
 //  Safe mode: two crashes in a row, each within 60 s of its launch, and the next launch starts
 //  with live previews and the live wallpaper paused (stills instead) and offers "Start Normally".
@@ -90,10 +91,10 @@ struct CrashReport: Identifiable {
     var safeMode: Bool
 
     static let issueRepo = "dw2lam/DotStudio"
-    /// GitHub's new-issue URL: kept well under the length browsers and GitHub accept.
-    static let maxURLLength = 7500
+    /// GitHub takes 65,536 characters in an issue; the rest is for the user's own words.
+    static let maxPasteLength = 60_000
 
-    /// Everything, for the clipboard.
+    /// Everything.
     var fullText: String {
         var s = "DotStudio \(isCrash ? "crash" : "problem") report\n\n"
         s += system + "\n"
@@ -110,41 +111,26 @@ struct CrashReport: Identifiable {
         return s
     }
 
-    /// A pre-filled GitHub issue. The body is the short form; the full report is on the clipboard.
-    var issueURL: URL {
-        let title = isCrash ? "Crash: \(summary)" : "Problem report"
-        func body(crumbs: Int, exceptionLines: Int) -> String {
-            var b = "<!-- The full report, including the macOS crash log, is on your clipboard: paste it below. -->\n\n"
-            b += "**What were you doing?**\n\n\n"
-            b += "**System**\n```\n\(system)\n```\n"
-            if isCrash { b += "**What happened**: \(summary)\n\n" }
-            if let exception, exceptionLines > 0 {
-                b += "**Exception**\n```\n" + exception.split(separator: "\n", omittingEmptySubsequences: false)
-                    .prefix(exceptionLines).joined(separator: "\n") + "\n```\n"
-            }
-            if crumbs > 0, !breadcrumbs.isEmpty {
-                b += "**Last actions**\n```\n" + breadcrumbs.suffix(crumbs).joined(separator: "\n") + "\n```\n"
-            }
-            b += "\n**Full report**\n\n(paste here)\n"
-            return b
-        }
-        // Shrink the body until the URL fits.
-        for (crumbs, ex) in [(50, 40), (30, 20), (15, 10), (8, 4), (4, 2), (0, 0)] {
-            if let url = Self.url(title: title, body: body(crumbs: crumbs, exceptionLines: ex)),
-               url.absoluteString.count <= Self.maxURLLength { return url }
-        }
-        return Self.url(title: String(title.prefix(120)), body: "(The full report is on your clipboard: paste it here.)")
-            ?? URL(string: "https://github.com/\(Self.issueRepo)/issues/new")!
+    /// For the clipboard: everything, with the end of a long macOS crash report (its list of
+    /// loaded libraries) cut so the paste fits in an issue.
+    var pasteText: String {
+        let over = fullText.count - Self.maxPasteLength
+        guard over > 0, let ips else { return fullText }
+        var short = self
+        let note = "\n… (cut to fit; the whole report is in ~/Library/Logs/DotStudio/Crashes)"
+        short.ips = String(ips.prefix(max(ips.count - over - note.count, 0))) + note
+        return short.fullText
     }
 
-    private static func url(title: String, body: String) -> URL? {
-        var c = URLComponents(string: "https://github.com/\(issueRepo)/issues/new")
-        c?.queryItems = [URLQueryItem(name: "title", value: String(title.prefix(200))),
-                         URLQueryItem(name: "body", value: body)]
-        // URLComponents leaves "+" and "&"-safe characters alone; GitHub reads "+" as a space.
-        let q = c?.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
-        c?.percentEncodedQuery = q
-        return c?.url
+    /// A new GitHub issue to paste the report into. Opening it already sends GitHub what's in the
+    /// link, so that is a title and instructions only: nothing about this Mac or what happened.
+    var issueURL: URL {
+        var c = URLComponents(string: "https://github.com/\(Self.issueRepo)/issues/new")!
+        c.queryItems = [
+            URLQueryItem(name: "title", value: isCrash ? "Crash report" : "Problem report"),
+            URLQueryItem(name: "body", value: "**What were you doing?**\n\n\n\n**Report**\n\n```\n(It's on your clipboard: paste it here.)\n```\n")
+        ]
+        return c.url!
     }
 }
 
@@ -310,11 +296,11 @@ final class CrashReporter {
         return pending
     }
 
-    /// Copies the full report and opens the pre-filled issue. Never uploads anything itself.
+    /// Copies the report and opens a new issue to paste it into. Never uploads anything itself.
     static func send(_ report: CrashReport) {
         let pb = NSPasteboard.general
         pb.clearContents()
-        pb.setString(report.fullText, forType: .string)
+        pb.setString(report.pasteText, forType: .string)
         Breadcrumbs.note("report: copied, issue page opened")
         if ProcessInfo.processInfo.environment["DOTSTUDIO_CRASH_NO_OPEN"] == nil {
             NSWorkspace.shared.open(report.issueURL)
@@ -486,8 +472,8 @@ enum DebugCrash {
 #if DEBUG
 /// DOTSTUDIO_CRASH_SELFTEST=<out dir> (Debug builds only, with DOTSTUDIO_STORE_DIR): prints what
 /// the reporter found from the previous run (tools/crash-selftest) — the summary, safe mode,
-/// the breadcrumbs, whether an .ips was matched — writes the full report and the issue URL to
-/// <out dir>, and exits.
+/// the breadcrumbs, whether an .ips was matched — writes the full report, what goes on the
+/// clipboard and the issue URL to <out dir>, and exits.
 enum CrashSelfTest {
     static func runIfRequested() {
         let env = ProcessInfo.processInfo.environment
@@ -500,7 +486,9 @@ enum CrashSelfTest {
             s += "breadcrumbs: \(r.breadcrumbs.count)\nlastBreadcrumb: \(r.breadcrumbs.last ?? "-")\n"
             s += "exception: \(r.exception == nil ? "no" : "yes")\nips: \(r.ipsName ?? "none")\n"
             s += "issueURLLength: \(r.issueURL.absoluteString.count)\n"
+            s += "pasteLength: \(r.pasteText.count)\n"
             try? r.fullText.write(to: dir.appendingPathComponent("report.txt"), atomically: true, encoding: .utf8)
+            try? r.pasteText.write(to: dir.appendingPathComponent("paste.txt"), atomically: true, encoding: .utf8)
             try? r.issueURL.absoluteString.write(to: dir.appendingPathComponent("issue-url.txt"), atomically: true, encoding: .utf8)
         } else {
             s += "pending: no\nsafeMode: \(CrashReporter.shared.safeMode)\n"
