@@ -20,8 +20,6 @@ private final class CutCover {
     private let haze: RGBA
     /// How bright the brightest parts of `square` are, a little blurred (luma, 0…1).
     private let peak: Double
-    /// And on the whole.
-    let mean: Double
     /// What things darken towards: the cover's own deepest colour, not a dead black.
     let deep: RGBA
     /// What words cast on the picture: darker still.
@@ -57,7 +55,6 @@ private final class CutCover {
         let raw = lumas.reduce(0, +) / 256
         let calm = 0.24 * LyricsEase.smooth((raw - 0.52) / 0.4)
         peak = lumas.sorted()[250] * (1 - calm)
-        mean = raw * (1 - calm)
         square = Cut.draw(n, n) { g in
             let box = CGRect(x: 0, y: 0, width: n, height: n)
             g.setFillColor(CGColor(gray: 0, alpha: 1)); g.fill(box)
@@ -1110,15 +1107,16 @@ final class SlicesLyricScene: LyricScene {
     /// The dark strips under a line's words.
     private func bars(_ i: Int, _ r: Row) -> [Bar] {
         let b = r.block, c = r.cuts, f = b.size, words = track.lines[i].words, u = context.unit
+        let drawn = words.indices.filter { !b.words[$0].path.isEmpty }      // (an emoji has no outline: no dark strip with nothing on it)
         var out: [Bar] = []
         for s in c.strips {
             var on: [Int], reach: [(at: Double, to: CGFloat)] = [], jag = abs(c.throwing[s])
             if c.vertical {
-                on = words.indices.filter { b.origins[$0].x + b.width($0) + 0.05 * f > c.edges[s] && b.origins[$0].x - 0.05 * f < c.edges[s + 1] }
+                on = drawn.filter { b.origins[$0].x + b.width($0) + 0.05 * f > c.edges[s] && b.origins[$0].x - 0.05 * f < c.edges[s + 1] }
                 for k in on { reach.append((words[k].start, b.origins[k].y + 0.90 * f - area.minY)) }
                 jag *= 0.13 * u
             } else {
-                on = words.indices.filter { b.rows[b.row[$0]].base + 0.7 * f > c.edges[s] && b.rows[b.row[$0]].base < c.edges[s + 1] }
+                on = drawn.filter { b.rows[b.row[$0]].base + 0.7 * f > c.edges[s] && b.rows[b.row[$0]].base < c.edges[s + 1] }
                 for k in on { reach.append((words[k].start, (b.rtl ? area.maxX - b.origins[k].x : b.origins[k].x + b.width(k) - area.minX) + 0.30 * f)) }
                 jag *= 0.16 * u
             }
@@ -1373,7 +1371,8 @@ final class OrbitLyricScene: LyricScene {
             p.addArc(center: .zero, radius: r, startAngle: .pi / 2 + CGFloat(half), endAngle: .pi / 2 - CGFloat(half), clockwise: true)
             l.path = p; l.fillColor = nil; l.strokeColor = c; l.lineWidth = width; l.contentsScale = context.scale
         }
-        for (k, a) in [(1.10, 0.75), (1.24, 0.5), (1.42, 0.32)] {
+        // (Between the lines already sung, where those have room.)
+        for (k, a) in roomy ? [(1.045, 0.75), (1.36, 0.5), (1.77, 0.32)] : [(1.10, 0.75), (1.24, 0.5), (1.42, 0.32)] {
             let l = CAShapeLayer()
             ring(l, outer * CGFloat(k), 0.0035 * u, accent.cg.copy(alpha: a)!, .pi)
             orbits.addSublayer(l)
@@ -1613,7 +1612,7 @@ final class OrbitLyricScene: LyricScene {
             let room = j + 1 < clock.appear.count ? clock.appear[j + 1] - clock.appear[j] : 1
             out += LyricsEase.smooth((t - clock.appear[j]) / min(0.62, max(room, 0.05)))
         }
-        var a = out < 0 ? LyricsEase.smooth((out + 1) * 1.5 - 0.5) : 0
+        var a = out < 0 ? LyricsEase.smooth((out + 1) * 1.6 - 0.35) : 0
         if out >= 0 { a = still || !roomy ? 1 - LyricsEase.smooth(out * (desk || still ? 1.6 : 1.15)) : out < 1 ? 1 - 0.58 * out : out < 2 ? 0.42 - 0.24 * (out - 1) : 0.18 * (3 - out) }
         let ends = 1 - LyricsEase.smooth((t - quiet[i]) / 1.2)
         a *= ends
@@ -1651,13 +1650,15 @@ final class OrbitLyricScene: LyricScene {
             // To come: quiet. Sung: bright.
             var o = 0.74 + 0.26 * lit - 0.06 * done
             // Nothing leaves the safe area: words fade where they would.
-            let p = CGPoint(x: mid.x - context.safe.midX + CGFloat(sin(at)) * r.radius * k, y: mid.y - context.safe.midY + CGFloat(cos(at)) * r.radius * k), c = CGFloat(abs(cos(at))), s = CGFloat(abs(sin(at)))
-            let ex = (w.half.width * c + w.half.height * s) * k, ey = (w.half.width * s + w.half.height * c) * k
-            let room = min(context.safe.width / 2 - abs(p.x) - ex, context.safe.height / 2 - abs(p.y) - ey)
+            // (Measured along the arc: how far up, down and to the sides its ends or the top of the ring between them reach.)
+            let h = Double(w.half.width / r.radius), lo = at - h, hi = at + h, far = (r.radius + w.half.height) * k
+            let up = lo < 0 && hi > 0 ? 1 : max(cos(lo), cos(hi)), down = min(cos(lo), cos(hi)), side = lo < -.pi / 2 && hi > -.pi / 2 || lo < .pi / 2 && hi > .pi / 2 ? 1 : max(abs(sin(lo)), abs(sin(hi)))
+            let safe = context.safe, dx = abs(mid.x - safe.midX)
+            let room = min(safe.width / 2 - dx - far * CGFloat(side), safe.maxY - mid.y - far * CGFloat(up), mid.y + far * CGFloat(down) - safe.minY)
             o *= LyricsEase.smooth(Double(room / (0.05 * context.unit)) + 0.9 - 0.7 * min(max(out, 0) * 4, 1))
-            // Round the back, a long line never meets itself.
-            if !still { o *= 1 - LyricsEase.smooth((abs(at) - 2.35) / 0.5) }
-            let pop = still ? 1 : 1 + 0.06 * CGFloat(lit * (1 - done))
+            // Round the back, a long line never meets itself; a finished one keeps only what can be read.
+            if !still { o *= 1 - LyricsEase.smooth((abs(at) - 2.35 + 1.1 * min(max(out, 0) * 2, 1)) / 0.5) }
+            let pop = still ? 1 : 1 + min(0.06, 0.055 * w.half.height / w.half.width) * CGFloat(lit * (1 - done))      // (never into its neighbour)
             func color(_ lit: Double) -> CGColor {
                 lit <= 0 ? cWait : done >= 1 ? cText : lit < 1 ? colors.secondary.mixed(bright, lit).cg : done <= 0 ? cBright : bright.mixed(colors.text, done).cg
             }
