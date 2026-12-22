@@ -290,6 +290,34 @@ extension MusicSelfTest {
         check(near3?.otherLength == nil && near3?.lines.first?.start == 10 && near3?.reach == 1, "one of the right length ⇒ that one, however many others there are")
         check(only([record(1, "Paper Song", duration: 291)]) == nil && only([record(1, "Paper Song", duration: 189)]) == nil && only([record(1, "Paper Song", duration: 285)]) != nil, "…but not any length")
 
+        // Lines only at this length: the words come from another release whose lines are the same.
+        let lines = record(1, "Paper Song", words: false)
+        let long = only([lines, record(2, "Paper Song", album: "Long", duration: 212)])
+        check(long?.timing == .word && long?.otherLength == nil && long?.reach == 1 && long?.lines.map(\.start) == [10, 15, 20, 25, 30, 35]
+              && near(long?.lines[1].words[2].start, 16, 0.01), "lines only ⇒ word times from another length with the same lines")
+        let late = only([lines, record(2, "Paper Song", album: "Intro", duration: 212, first: 17.5)])
+        check(late?.timing == .word && late?.lines.first?.start == 10 && near(late?.lines[1].words[2].start, 16, 0.01), "…moved onto ours when it starts later")
+        check(only([lines, record(2, "Paper Song", album: "Other", duration: 212, lines: 3)])?.timing == .line, "…not from one with half the lines")
+        var slow = record(2, "Paper Song", album: "Slow", duration: 212)
+        slow["lyricsfile"] = "version: '1.0'\nlines:\n" + (0..<6).map { i in
+            "- text: 'papersong paper kites number\(i)'\n  start_ms: \(10_000 + i * 6_000)\n  words:\n" + ["papersong ", "paper ", "kites ", "number\(i)"].enumerated()
+                .map { "  - text: '\($1)'\n    start_ms: \(10_000 + i * 6_000 + $0 * 500)\n" }.joined() }.joined()
+        check(LyricsRecord(slow)?.track?.timing == .word && only([lines, slow])?.timing == .line, "…nor from one sung at another pace")
+        check(only([lines, record(2, "Paper Song - Guest Remix", duration: 212)])?.timing == .line, "…nor from another version")
+        // Kept by an older build: lines are looked up again, and still used when they can't be.
+        let again = FakeLyricsService { e, _ in e == "get" ? notFound() : .init(body: [lines, record(2, "Paper Song", album: "Long", duration: 212)]) }
+        let (old, dirOld) = make(again)
+        check(found(ask(old, request()))?.timing == .word && again.asked.count == 2, "looked up")
+        let keptAt = dirOld.appendingPathComponent(MusicLyricsResolver.key(request()) + ".json")
+        func plant() {
+            guard let t = LyricsRecord(lines)?.track, let e = try? JSONEncoder().encode(t), let o = try? JSONSerialization.jsonObject(with: e) else { return check(false, "an older answer") }
+            try? JSONSerialization.data(withJSONObject: ["kind": "lyrics", "until": Date().timeIntervalSince1970 + 9_999, "track": o] as [String: Any]).write(to: keptAt)
+        }
+        plant()
+        check(found(ask(old, request()))?.timing == .word && again.asked.count == 4, "an older build's line times are looked up again")
+        plant(); again.set { _, _ in .init(status: 500) }
+        check(found(ask(old, request()))?.timing == .line, "…and still used while the service can't be asked")
+
         let busy = FakeLyricsService { _, _ in .init(status: 429, headers: ["Retry-After": "1"]) }
         let (d, _) = make(busy)
         if case .failed(let after?)? = ask(d, request()) { check(near(after, 1, 0.1) && busy.asked.count == 1, "429 ⇒ failed, try after \(after) s, and no second request") } else { check(false, "429 ⇒ failed with a time") }

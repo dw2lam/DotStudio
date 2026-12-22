@@ -131,7 +131,7 @@ actor MusicLyricsResolver {
     func resolve(_ req: MusicLyricsRequest) async -> MusicLyricsOutcome {
         let key = Self.key(req)
         let kept = cached(key)
-        if !req.force, let kept, kept.until > Date().timeIntervalSince1970, let o = kept.outcome {
+        if !req.force, let kept, kept.current, kept.until > Date().timeIntervalSince1970, let o = kept.outcome {
             cacheHits += 1
             return o
         }
@@ -173,13 +173,20 @@ actor MusicLyricsResolver {
         case .json(let j):
             let all = (j as? [Any] ?? []).prefix(50).compactMap { LyricsRecord($0) }
             for r in all where Self.matches(r, req) && !records.contains(where: { $0.id == r.id }) { records.append(r) }
+            let anyLength = all.filter { Self.matches($0, req, anyLength: true) }
             // None of this length: the timing most of the song's records agree on.
-            if records.isEmpty, var t = Self.best(all.filter { Self.matches($0, req, anyLength: true) }, album: req.album) {
+            if records.isEmpty, var t = Self.best(anyLength, album: req.album) {
+                t = Self.withWords(t, from: anyLength)
                 t.otherLength = true
                 if let r = MusicLyricsResult(t) {
                     log("lyrics: none \(Int(req.duration.rounded())) s long — using another length's")
                     return keep(.found(r), key, lifetime: Self.lineLifetime)
                 }
+            }
+            // Lines only: another release of the song may have its words.
+            if case .found(let lines) = Self.outcome(records, album: req.album, duration: req.duration), lines.track.timing == .line,
+               let r = MusicLyricsResult(Self.withWords(lines.track, from: anyLength)) {
+                return keep(.found(r), key)
             }
         }
         return keep(Self.outcome(records, album: req.album, duration: req.duration), key)
@@ -243,6 +250,45 @@ actor MusicLyricsResolver {
         }
         return believed.min { (score($0), $0) < (score($1), $1) }.flatMap { timed[$0].track }
     }
+
+    /// `t`, timed by the line, with word times from another release of the song (a longer cut, a
+    /// compilation) when its lines are the same ones, sung at the same pace: nearly all of them a
+    /// steady distance from ours. Our lines stay where they are; one it hasn't got keeps the
+    /// estimate. Unchanged when no record fits.
+    static func withWords(_ t: LyricsTrack, from records: [LyricsRecord]) -> LyricsTrack {
+        guard t.timing == .line, t.lines.count >= 4 else { return t }
+        let texts = t.lines.map { MusicArtworkResolver.fold($0.text) }
+        var found: (count: Int, lines: [LyricsTrack.Line?])?
+        for r in records {
+            guard let other = r.track, other.timing == .word else { continue }
+            var at: [String: [LyricsTrack.Line]] = [:]
+            for l in other.lines { at[MusicArtworkResolver.fold(l.text), default: []].append(l) }
+            func near(_ i: Int, _ shift: Double) -> LyricsTrack.Line? {
+                texts[i].isEmpty ? nil : at[texts[i]]?.min { abs($0.start + shift - t.lines[i].start) < abs($1.start + shift - t.lines[i].start) }
+            }
+            let gaps = t.lines.indices.compactMap { i in near(i, 0).map { t.lines[i].start - $0.start } }.sorted()
+            guard !gaps.isEmpty else { continue }
+            let shift = gaps[gaps.count / 2]
+            let fits = t.lines.indices.map { i in near(i, shift).flatMap { abs($0.start + shift - t.lines[i].start) <= steady ? $0 : nil } }
+            let n = fits.lazy.filter { $0 != nil }.count
+            if Double(n) >= 0.8 * Double(t.lines.count), n > found?.count ?? 0 { found = (n, fits) }
+        }
+        guard let found else { return t }
+        var out = t
+        for (i, l) in found.lines.enumerated() {
+            guard let l else { continue }
+            let d = t.lines[i].start - l.start
+            out.lines[i].words = l.words.map { LyricsTrack.Word(text: $0.text, start: $0.start + d, end: $0.end + d) }
+            out.lines[i].end = l.end + d
+        }
+        out.timing = .word
+        out = out.normalized()
+        out.otherLength = t.otherLength
+        return out
+    }
+
+    /// Lines this close to a steady distance from another record's are the same performance.
+    static let steady = 0.35
 
     /// The median distance between two records' starts of the same lines.
     private static func distance(_ a: [(String, Double)], _ b: [(String, Double)]) -> Double? {
@@ -337,6 +383,12 @@ actor MusicLyricsResolver {
         /// Unix seconds it's good until.
         var until: Double
         var track: LyricsTrack?
+        /// `rules` when it was kept.
+        var rules: Int?
+        /// Lines kept before word times were taken from other releases are looked up again (and
+        /// used meanwhile if they can't be).
+        static let rules = 1
+        var current: Bool { track?.timing != .line || (rules ?? 0) >= Self.rules }
 
         var outcome: MusicLyricsOutcome? {
             switch kind {
@@ -374,6 +426,7 @@ actor MusicLyricsResolver {
         case .failed: return outcome
         }
         k.until = Date().timeIntervalSince1970 + (lifetime ?? k.until)
+        k.rules = Kept.rules
         try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
         if let data = try? JSONEncoder().encode(k) { try? data.write(to: url(key), options: .atomic) }
         prune()
