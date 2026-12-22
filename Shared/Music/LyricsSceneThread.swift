@@ -117,7 +117,7 @@ final class ThreadLyricScene: LyricScene {
             var stamp: Stamp?
             if i == 0 || quiet > 4 || (i - lastStamp > 7 && r.next() < 0.4) {
                 // The first one, and one after a break, say who's singing.
-                stamp = Stamp(over: c.artist.isEmpty || i > 0 && quiet < LyricsFeel.longEnough ? nil : c.artist, day: "Today", time: Self.clock(line.start, seed: c.seed))
+                stamp = Stamp(over: c.artist.isEmpty || i > 0 && quiet < LyricsFeel.longEnough ? nil : c.artist, day: "Today", time: PhoneKit.clock(line.start, seed: c.seed))
                 lastStamp = i
             }
             var reaction: String?, reactAt = line.end + 0.35
@@ -361,12 +361,6 @@ final class ThreadLyricScene: LyricScene {
         var x = b.midX - row / 2
         for t in type { t.position = CGPoint(x: x + t.bounds.width / 2, y: b.midY); l.addSublayer(t); x += t.bounds.width + space }
         return l
-    }
-
-    /// The scene's clock, as a message says it: the song begins on a late evening of its own.
-    private static func clock(_ t: Double, seed: UInt64) -> String {
-        let p = PhoneKit.clock(t, seed: seed).split(separator: ":"), h = Int(p[0]) ?? 0
-        return "\((h + 11) % 12 + 1):\(p[1])\u{202F}\(h < 12 ? "AM" : "PM")"
     }
 
     /// How things settle here: softly, and past where they stop by a hair.

@@ -448,11 +448,12 @@ enum PhoneKit {
         c.drawRadialGradient(g, startCenter: at, startRadius: 0, endCenter: at, endRadius: r, options: [])
     }
 
-    /// The scene's clock: the song begins on a late evening of its own.
+    /// The scene's clock: the song begins on a late evening of its own, told the way this Mac tells the time.
     static func clock(_ t: Double, seed: UInt64) -> String {
-        let m = 21 * 60 + 8 + Int(seed % 140) + Int(max(t, 0) / 60)
-        return String(format: "%d:%02d", m / 60 % 24, m % 60)
+        let m = 21 * 60 + 8 + Int(seed % 140) + Int(max(t, 0) / 60), h = m / 60 % 24
+        return twelveHours ? String(format: "%d:%02d\u{202F}%@", (h + 11) % 12 + 1, m % 60, h < 12 ? "AM" : "PM") : String(format: "%d:%02d", h, m % 60)
     }
+    private static let twelveHours = DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: .current)?.contains("a") ?? false
 
     /// What's around the words waits for the host's title card to leave.
     static func arrival(_ t: Double, first: Double) -> Double {
