@@ -420,7 +420,7 @@ struct SignalEditorSheet: View {
 
     private func keyLine(_ k: SignalKeychain.Lookup) -> String {
         switch k {
-        case .needsReentry: return "Key needs re-entry — this version of DotStudio can't read the one saved before. Paste it again."
+        case .needsReentry: return "Key needs re-entry. Paste it again."
         case .missing: return "No key saved yet."
         case .failed(let st): return "Keychain error \(st)."
         case .found: return "Key saved."

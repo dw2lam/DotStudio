@@ -19,7 +19,7 @@ enum SignalKeyLookup: Equatable {
 }
 
 /// Where the keys are. `address` nil = no key saved for this signal; "" = a key without an address
-/// (typed in Settings a moment ago, or saved by a version before 1.9.1).
+/// (typed in Settings a moment ago, or saved by an older version).
 protocol SignalKeyStore {
     func read(_ id: UUID, interactive: Bool) -> SignalKeyLookup
     func address(_ id: UUID) -> String?

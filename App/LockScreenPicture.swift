@@ -293,7 +293,7 @@ enum DesktopStills {
     // MARK: Records
 
     // A display's first picture is recorded under the display's own key (all that versions before
-    // 1.9.1 wrote, and read); each different one another Space of it shows, or the user picks
+    // this one wrote, and read); each different one another Space of it shows, or the user picks
     // later, under "<display>~s2", "~s3"… (in the order they came).
 
     /// The records of one display, the first one first.
