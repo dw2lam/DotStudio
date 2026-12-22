@@ -831,3 +831,48 @@ final class AppModel: ObservableObject {
         save()
     }
 }
+
+// MARK: - Music
+
+extension AppModel {
+    /// "Show music": Off / Compact / Full Screen / Lyrics (Library.music.display and its layout,
+    /// legacy fields in step).
+    func setMusicShow(_ s: MusicSpec.Show) {
+        var m = library.musicSettings
+        guard m.show != s || m.display == nil else { return }
+        if s == .lyrics { beforeLyrics = m }
+        m.setShow(s)
+        guard m != library.music else { return }
+        library.music = m
+        save()
+    }
+
+    /// Lyrics on the screensaver, on or off: off goes back to what music showed as before them.
+    func setLyricsOnScreensaver(_ on: Bool) {
+        guard on != (library.musicSettings.show == .lyrics) else { return }
+        if on { setMusicShow(.lyrics); return }
+        let back = beforeLyrics
+        updateMusic { m in
+            m.setShow(back?.show ?? .corner)
+            if back?.show == .fullScreen { m.fullLayout = back?.fullLayout }
+        }
+    }
+
+    /// One change to the Lyrics layout's settings, saved.
+    func updateLyrics(_ change: (inout LyricsSpec) -> Void) {
+        updateMusic { m in
+            var l = m.lyricsSettings
+            change(&l)
+            m.lyrics = l
+        }
+    }
+
+    /// One change to the music settings (a Full Screen layout, a corner…), saved.
+    func updateMusic(_ change: (inout MusicSpec) -> Void) {
+        var m = library.musicSettings
+        change(&m)
+        guard m != library.music else { return }
+        library.music = m
+        save()
+    }
+}
