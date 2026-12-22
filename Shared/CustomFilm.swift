@@ -744,9 +744,10 @@ final class FilmLayers {
             err("light layers need the film engine 1.1 or later (\"engine\": {\"id\": \"film\", \"version\": \">=1.1\"})")
         }
         let cols = l.columns, rows = l.rows
-        if let g = l.grid, g.count != 2 || g.contains(where: { $0 < 1 || $0 > 8 }) { err("\"grid\" must be [columns, rows], each 1…8") }
+        let badGrid = l.grid.map { $0.count != 2 || $0.contains { $0 < 1 || $0 > 8 } } ?? false
+        if badGrid { err("\"grid\" must be [columns, rows], each 1…8") }
         if l.tiles.isEmpty { err("\"tiles\" is empty: list the grid's tiles left→right, top→bottom") }
-        if l.tiles.count != cols * rows { err("\(l.tiles.count) tiles for a \(cols)×\(rows) grid: they must match") }
+        if !badGrid, l.tiles.count != cols * rows { err("\(l.tiles.count) tiles for a \(cols)×\(rows) grid: they must match") }
         if Set(l.tiles).count != l.tiles.count { err("a tile is listed twice") }
         for t in l.tiles where !CustomSceneManifest.Layers.knownTiles.contains(t) {
             w.append("layers: tile \"\(t)\" isn't one of \(CustomSceneManifest.Layers.lightTiles.joined(separator: ", ")), mask — it's ignored")

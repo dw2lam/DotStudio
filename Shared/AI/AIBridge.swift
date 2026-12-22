@@ -134,12 +134,16 @@ enum AIBridge {
         return nil
     }
 
-    static func writeAll(_ fd: Int32, _ data: Data) -> Bool {
+    /// `within`: seconds for all of it (a reader that takes a few bytes now and then doesn't keep
+    /// it going); each write also has the socket's own timeout.
+    static func writeAll(_ fd: Int32, _ data: Data, within: Int = 30) -> Bool {
         var d = data
         d.append(10)
+        let deadline = DispatchTime.now() + .seconds(within)
         return d.withUnsafeBytes { raw -> Bool in
             var off = 0
             while off < raw.count {
+                if DispatchTime.now() > deadline { return false }
                 let n = write(fd, raw.baseAddress! + off, raw.count - off)
                 if n <= 0 { return false }
                 off += n
@@ -248,9 +252,12 @@ enum AIBridge {
                         close(c)
                         return
                     }
+                    // The app answers on its main thread, which must never wait for a slow reader.
                     handler(req) { resp in
-                        _ = AIBridge.writeAll(c, (try? JSONEncoder().encode(resp)) ?? Data())
-                        close(c)
+                        DispatchQueue.global(qos: .utility).async {
+                            _ = AIBridge.writeAll(c, (try? JSONEncoder().encode(resp)) ?? Data())
+                            close(c)
+                        }
                     }
                 }
             }
