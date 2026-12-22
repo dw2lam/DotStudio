@@ -157,9 +157,10 @@ struct HubUpdateKey: View {
 }
 
 extension ToolbarContent {
-    /// No toolbar glass behind a Console header item: the keys are the surface (macOS 26).
+    /// Console: a toolbar item without the system's shared glass backing (macOS 26), so its
+    /// keycaps sit straight on the header strip.
     @ToolbarContentBuilder
-    func hubBareToolbarItem() -> some ToolbarContent {
+    func consoleBareToolbarItem() -> some ToolbarContent {
         if #available(macOS 26, *) {
             sharedBackgroundVisibility(.hidden)
         } else {

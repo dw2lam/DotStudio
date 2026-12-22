@@ -369,19 +369,6 @@ private struct ConsoleHidesWindowTitle: ViewModifier {
     }
 }
 
-extension ToolbarContent {
-    /// Console: a toolbar item without the system's shared glass backing (macOS 26), so its
-    /// keycaps sit straight on the header strip.
-    @ToolbarContentBuilder
-    func consoleBareToolbarItem() -> some ToolbarContent {
-        if #available(macOS 26, *) {
-            sharedBackgroundVisibility(.hidden)
-        } else {
-            self
-        }
-    }
-}
-
 /// A header keycap's glyph (back, ▶): a 34 pt square face (36 pt with its 2 pt skirt; 32 + 4, and 28 + 4, before).
 private struct HeaderKeyGlyph: View {
     let systemImage: String

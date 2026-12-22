@@ -83,13 +83,13 @@ struct LibraryView: View {
         ToolbarItem(placement: .navigation) {
             HubWordmark()
         }
-        .hubBareToolbarItem()
+        .consoleBareToolbarItem()
         // With the window's title hidden nothing pushes the keys right: a flexible space does.
         HubToolbarSpace()
         ToolbarItem(placement: .primaryAction) {
             HubUpdateKey()
         }
-        .hubBareToolbarItem()
+        .consoleBareToolbarItem()
         ToolbarItem(placement: .primaryAction) {
             // the same items as Classic's New menu, as the Retro dropdown
             ConsoleMenuButton(title: "New", edge: .trailing) { newEntries } label: {
@@ -98,12 +98,12 @@ struct LibraryView: View {
             .help("New Look or Scene, or import a style")
             .hubHeaderKey()
         }
-        .hubBareToolbarItem()
+        .consoleBareToolbarItem()
         ToolbarItem(placement: .primaryAction) {
             MCPToolbarButton()
                 .hubHeaderKey()
         }
-        .hubBareToolbarItem()
+        .consoleBareToolbarItem()
         ToolbarItem(placement: .primaryAction) {
             Button { model.openSettings() } label: {
                 Label("Settings", systemImage: "gearshape")
@@ -111,7 +111,7 @@ struct LibraryView: View {
             .help("Settings (⌘,)")
             .hubHeaderKey()
         }
-        .hubBareToolbarItem()
+        .consoleBareToolbarItem()
     }
 
     private var newMenu: some View {

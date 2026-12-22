@@ -14,8 +14,6 @@ enum SettingsMetrics {
     /// Every segmented picker is this wide, so their leading edges line up in the value
     /// column (fits "Balanced · 30 fps | Smooth · display rate").
     static let segmentWidth = Space.grid(76)      // 304
-    /// A regular stock segmented control's height (the scaled segmented control's track).
-    static let segmentHeight = Space.grid(6)      // 24
     /// How much more a grouped Form insets custom row content (top and bottom) than a
     /// LabeledContent row — measured: 44.5 vs 40.5 pt rows around a 24-pt control.
     static let customRowInsetExcess = Space.xxs / 2   // 2
@@ -163,10 +161,10 @@ struct ScaledSegmentedPicker<Value: Hashable>: View {
                 picker   // a stock segmented control hugs its titles by itself
             }
         } else if fills {
-            ScaledSegments(title: title, selection: $selection, options: options)
+            SegmentTrack(title: title, selection: $selection, options: options)
                 .frame(maxWidth: .infinity)
         } else {
-            ScaledSegments(title: title, selection: $selection, options: options)
+            SegmentTrack(title: title, selection: $selection, options: options)
                 .fixedSize()
         }
     }
@@ -243,98 +241,6 @@ private struct LabelValueLayout: Layout {
             subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading, proposal: .unspecified)
             subviews[1].place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing,
                               proposal: ProposedViewSize(width: valueWidth, height: nil))
-        }
-    }
-}
-
-/// The role-sized segmented control (see `ScaledSegmentedPicker`). Segments sit side by side
-/// at one shared width while every title fits on one line; when they don't (long titles,
-/// accessibility sizes in a narrow window) the same segments stack into a column, so a title
-/// never breaks mid-word.
-private struct ScaledSegments<Value: Hashable>: View {
-    let title: String
-    @Binding var selection: Value
-    let options: [(title: String, value: Value)]
-    /// A regular stock segmented control is this tall at the default text size; the track
-    /// keeps that proportion to its title as the text grows.
-    @ScaledLength(relativeTo: .body) private var height: CGFloat = SettingsMetrics.segmentHeight
-
-    /// Same fills as the stock control (light: 228 on a 247 row, 200 selected; dark: 54 on 37,
-    /// 80 selected) — `primary` keeps them right in both appearances.
-    private static var trackFill: Color { Color.primary.opacity(0.078) }
-    private static var selectedFill: Color { Color.primary.opacity(0.13) }
-    private static var separatorFill: Color { Color.primary.opacity(0.15) }
-
-    /// A capsule for a one-line segment; a rounded rectangle for a column of them.
-    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: height / 2, style: .continuous) }
-
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            EqualSegmentsLayout {
-                ForEach(options.indices, id: \.self) { i in segment(i, axis: .horizontal) }
-            }
-            VStack(spacing: 0) {
-                ForEach(options.indices, id: \.self) { i in segment(i, axis: .vertical) }
-            }
-        }
-        .background(shape.fill(Self.trackFill))
-        .animation(.easeOut(duration: 0.18), value: selection)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(title)
-    }
-
-    private func segment(_ i: Int, axis: Axis) -> some View {
-        let isOn = options[i].value == selection
-        // The stock control draws a hairline between two unselected neighbours.
-        let separates = i > 0 && !isOn && options[i - 1].value != selection
-        return Button { selection = options[i].value } label: {
-            Text(options[i].title)
-                .textRole(.body)
-                .foregroundStyle(.primary)   // a Form styles a row's value secondary; stock segments ignore that
-                .lineLimit(axis == .horizontal ? 1 : nil)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, height / 2)
-                .padding(.vertical, Space.xxs)
-                .frame(maxWidth: .infinity, minHeight: height)
-                .background(shape.fill(Self.selectedFill).opacity(isOn ? 1 : 0))
-                .contentShape(shape)
-        }
-        .buttonStyle(.plain)
-        .overlay(alignment: axis == .horizontal ? .leading : .top) {
-            if separates {
-                Rectangle()
-                    .fill(Self.separatorFill)
-                    .frame(width: axis == .horizontal ? 1 : nil, height: axis == .horizontal ? height / 2 : 1)
-                    .padding(.horizontal, axis == .vertical ? height / 2 : 0)
-                    .accessibilityHidden(true)
-            }
-        }
-        .accessibilityAddTraits(isOn ? .isSelected : [])
-    }
-}
-
-/// Equal-width segments in a row: each is as wide as the widest one's single-line title
-/// needs (its ideal width), and they share any extra room. Ideally `count × widest`, which is
-/// what `ViewThatFits` compares with the room it has — so the row is only chosen when no title
-/// would wrap or truncate.
-private struct EqualSegmentsLayout: Layout {
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard !subviews.isEmpty else { return .zero }
-        let widest = subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
-        let ideal = widest * CGFloat(subviews.count)
-        let width = max(ideal, proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? ideal)
-        let each = ProposedViewSize(width: width / CGFloat(subviews.count), height: nil)
-        let height = subviews.map { $0.sizeThatFits(each).height }.max() ?? 0
-        return CGSize(width: width, height: height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        guard !subviews.isEmpty else { return }
-        let each = bounds.width / CGFloat(subviews.count)
-        for (i, subview) in subviews.enumerated() {
-            subview.place(at: CGPoint(x: bounds.minX + CGFloat(i) * each, y: bounds.minY),
-                          proposal: ProposedViewSize(width: each, height: bounds.height))
         }
     }
 }
