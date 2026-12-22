@@ -433,7 +433,7 @@ final class ThreadLyricScene: LyricScene {
             } else {
                 foot = floor + push(i)
                 // At the top it goes under the song's name; one that's clear of the name dims on its way out beside it.
-                let peak = foot + b.size.height - (i < now ? boom : 0)
+                let peak = foot + b.size.height - (i < now ? boom + taller : 0)
                 shade = b.under ? LyricsEase.smooth(1 + Double((s.maxY - lid - peak) / (0.022 * u))) : LyricsEase.smooth(Double((s.maxY + 0.035 * u - peak) / (0.045 * u)))
                 if sent, let coda, coda.alone { shade *= 1 - LyricsEase.ramp(t, from: coda.at, 0.4) }
             }
