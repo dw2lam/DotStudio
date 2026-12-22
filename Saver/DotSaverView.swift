@@ -326,6 +326,8 @@ final class DotSaverView: ScreenSaverView {
         if let c = libraryCache, c.stamp == stamp { return (stamp, c.load) }
         let load = store.loadLibrary()
         libraryCache = (stamp, load)
+        // (there, but not readable just now: asked again next time)
+        if case .corrupt(backup: nil) = load { libraryCache = nil }
         return (stamp, load)
     }
 

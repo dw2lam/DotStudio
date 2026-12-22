@@ -218,6 +218,17 @@ struct WallpaperSettings: Codable, Equatable {
         return s
     }
 
+    /// Before anything is written over it: a file that is there but says nothing (damaged, or not
+    /// readable) is copied beside itself first, since the desktop pictures to put back are on record
+    /// only in it. False = it couldn't be, and must be left alone.
+    static func keepIfUnread(_ url: URL) -> Bool {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path) else { return true }
+        if let data = try? Data(contentsOf: url), (try? JSONDecoder().decode(WallpaperSettings.self, from: data)) != nil { return true }
+        let copy = url.appendingPathExtension("backup-\(Int(Date().timeIntervalSince1970))")
+        return (try? fm.copyItem(at: url, to: copy)) != nil
+    }
+
     /// Returns whether it is on disk (a full disk, a folder that can't be written).
     @discardableResult
     func save(to url: URL) -> Bool {

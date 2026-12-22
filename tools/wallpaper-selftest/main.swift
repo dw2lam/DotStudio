@@ -39,6 +39,20 @@ do {
     check(raw["batteryMode"] as? String == "still" && raw["freezeOnBattery"] as? Bool == true,
           "writes batteryMode and the old freezeOnBattery (Still ⇔ true) for older builds")
     check(WallpaperSettings.load(from: url) == s, "round-trips (lockScreen, saved pictures)")
+    // a damaged file is copied before anything can be written over it; a good or missing one isn't
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("wallpaper-\(UUID().uuidString)")
+    try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let file = folder.appendingPathComponent("wallpaper.json")
+    func copies() -> [URL] {
+        try! FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).filter { $0.lastPathComponent.contains("backup") }
+    }
+    check(WallpaperSettings.keepIfUnread(file) && copies().isEmpty, "no settings file: nothing to keep")
+    s.save(to: file)
+    check(WallpaperSettings.keepIfUnread(file) && copies().isEmpty, "a good settings file isn't copied")
+    try! Data("{\"enabled\": tr".utf8).write(to: file)
+    check(WallpaperSettings.keepIfUnread(file) && copies().count == 1, "a damaged one is copied first")
+    check((try? Data(contentsOf: copies()[0])) == (try? Data(contentsOf: file)), "…whole")
+    try! FileManager.default.removeItem(at: folder)
     check(!s.save(to: tmp.appendingPathComponent("no such folder/wallpaper.json")) && s.save(to: url),
           "a save that doesn't reach the disk says so (no still replaces a picture whose record isn't kept)")
     s.batteryMode = .efficient

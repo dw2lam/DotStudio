@@ -246,8 +246,11 @@ final class WallpaperController: ObservableObject {
     func attach(model: AppModel) {
         guard self.model == nil else { return }
         self.model = model
-        settingsURL = model.store.baseDir.appendingPathComponent("wallpaper.json")
-        settings = WallpaperSettings.load(from: settingsURL!)
+        let url = model.store.baseDir.appendingPathComponent("wallpaper.json")
+        settings = WallpaperSettings.load(from: url)
+        // A damaged file that couldn't be copied is left alone: nothing is saved this session, so
+        // no desktop picture is replaced either (lockPictureNow).
+        if WallpaperSettings.keepIfUnread(url) { settingsURL = url } else { settingsUnsaved = true }
         librarySub = model.$library
             .receive(on: DispatchQueue.main)        // $library fires in willSet; read it after
             .sink { [weak self] _ in self?.libraryChanged() }
@@ -621,6 +624,7 @@ final class WallpaperController: ObservableObject {
                 self.log("display \(h.displayID) occlusion visible=\(visible)")
                 if visible {
                     self.hiddenSince[h.displayID] = nil
+                    if h.showsLyrics { self.updateMusicOverlays(animated: false) }
                 } else if self.hiddenSince[h.displayID] == nil {
                     // Switching Spaces reports the desktop hidden for 0.1–1 s; keep drawing
                     // through that and only pause once it has stayed covered.
@@ -1334,7 +1338,8 @@ final class WallpaperController: ObservableObject {
                 var wanted = Set<String>(), changed = false
                 for s in self.stillScreens(pic) where DesktopStills.wantsStill(s, phase: phase) {
                     guard let planned = byKey[s.key] else { continue }
-                    if s.shown == planned.shown { wanted.insert(s.key) } else { changed = true }
+                    let same = s.shown.flatMap { now in planned.shown.map(now.isSame) } ?? (s.shown == planned.shown)
+                    if same { wanted.insert(s.key) } else { changed = true }
                 }
                 if changed, self.lockWork == nil { self.syncLockPicture("changed", after: 1) }
                 let keep = prepared.compactMap { p -> LockScreenPicture.Prepared? in
@@ -1564,6 +1569,8 @@ final class WallpaperHost {
         } else {
             ov = MusicOverlayView(frame: container.bounds)
             ov.overlay.ambientMotion = false
+            // Under other windows its lyrics rest (the occlusion observer has them caught up).
+            ov.isCovered = { [weak window] in window.map { $0.isVisible && !$0.occlusionState.contains(.visible) } ?? false }
             if let screen = window.screen { ov.overlay.safeInsets = Self.insets(screen) }
             container.addSubview(ov, positioned: .above, relativeTo: view)
             overlay = ov

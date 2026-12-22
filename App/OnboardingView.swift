@@ -888,7 +888,7 @@ private struct MusicPage: View {
                             detail: "From the menu bar, the Screensaver card or Settings › Music.")
                         Tip(symbol: "lock.fill", tint: .gray, iconColumn: iconColumn,
                             title: "Stays on your Mac",
-                            detail: "A missing cover comes from Spotify's or Apple's catalog — only the song's ID, or its artist and album, is sent.")
+                            detail: "A missing cover comes from Spotify's or Apple's catalog. Only the song's ID, or its artist and album (its title when there's no album), is sent.")
                         Tip(symbol: "menubar.rectangle", tint: .orange, iconColumn: iconColumn,
                             title: "Keep DotStudio running",
                             detail: "Closing the window keeps it in the menu bar. Turn on Open at login in Settings › General.")

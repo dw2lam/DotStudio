@@ -62,7 +62,7 @@ the app. Native, local, free.
 - **Updates itself.** New versions arrive from GitHub Releases and install when you quit.
 - **Private.** Your library stays on your Mac. Weather is fetched for your approximate location,
   rounded to about 10 km. When a player doesn't hand over a cover, DotStudio looks it up in
-  Spotify's or Apple's public catalog — only the song's ID, or its artist and album, is sent. With lyrics
+  Spotify's or Apple's public catalog — only the song's ID, or its artist and album (its title when there's no album), is sent. With lyrics
   on, each song's title, artist, album and length go to LRCLIB to find its words.
 
 ## Gallery
@@ -216,7 +216,7 @@ resets DotStudio's Automation answers for every app).
 
 **What leaves your Mac.** Song details come from the players on this Mac and stay there. When a
 player doesn't hand over the cover, DotStudio looks it up in Spotify's or Apple's public catalog;
-only the song's ID, or its artist and album, is sent. While lyrics are on, DotStudio looks
+only the song's ID, or its artist and album (its title when there's no album), is sent. While lyrics are on, DotStudio looks
 each song's words up in [LRCLIB](https://lrclib.net), a free community library; only the song's title,
 artist, album and length are sent. The sample song in Settings is looked up the same way, not shipped
 with the app.
