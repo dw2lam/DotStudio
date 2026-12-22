@@ -364,7 +364,8 @@ enum DefaultPresets {
         lib.activeID = sc.first(where: { $0.name == "Liquid Chrome" })?.id ?? sc.first?.id
         // A new library has been offered everything shipping today (the rest is in Add
         // Built-in Styles), so only built-ins added in later versions arrive (AppModel.migrate).
-        lib.seenBuiltIns = offeredBuiltIns().map(\.name) + [retirementMarker, tidewaterMarker]
+        // …and none of the once-only changes to older libraries apply to it.
+        lib.seenBuiltIns = offeredBuiltIns().map(\.name) + [retirementMarker, fpsLimitMarker, tidewaterMarker]
         return lib
     }
 

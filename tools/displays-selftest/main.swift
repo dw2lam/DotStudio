@@ -54,13 +54,23 @@ do {
     check(lib.ownSettings(A).isEmpty && s.map { lib.displayState(A, in: $0) } == .default && s.map { lib.displayState(B, in: $0) } == .custom,
           "the built-in stays default")
     check(lib.knownDisplay(A)?.isBuiltIn == true && lib.knownDisplay(B)?.name == "LG HDR 4K" && lib.knownDisplay(B)?.isBuiltIn == false
-          && lib.knownDisplays?.count == 2, "both displays remembered (name, built-in)")
+          && lib.knownDisplays?.count == 3, "both displays remembered (name, built-in)")
+    check(lib.knownDisplay(C)?.name == "Epson Projector" && lib.ownSettings(C).screensaverStyle == standby,
+          "…and the unplugged projector, with its pin as its own setting")
     check(lib.displayStyles?[B]?.presetID == aurora && lib.displayStyles?[C]?.presetID == standby && wall[B]?.presetID == universe,
           "every pin is kept (older builds still read them; the unplugged one too)")
     check(r.newDisplays.isEmpty && lib.displayPrefs == nil, "the first run asks about no display")
     check(s?.names[B] == "LG HDR 4K" && s?.title == "Built-in + LG HDR 4K", "named from its displays: \(s?.title ?? "-")")
     let again = DisplaySetups.sync(&lib, wallpaperPins: &wall, connected: [builtIn, lg], now: at(1))
     check(!again.changed && !again.switched && !again.created, "the same displays a minute later: nothing changes")
+    do {
+        var lib = lib, wall = wall
+        DisplaySetups.sync(&lib, wallpaperPins: &wall, connected: [builtIn, proj], previous: [A, B].sorted(), now: at(2))
+        check(lib.displayStyles?[C]?.presetID == standby && lib.ownSettings(C).screensaverStyle == standby,
+              "the projector plugged in after the update: its style is still its own")
+        DisplaySetups.sync(&lib, wallpaperPins: &wall, connected: [builtIn, proj], now: at(3))
+        check(lib.displayStyles?[C]?.presetID == standby, "…and stays")
+    }
 
     var plain = lib0
     var none: [String: DisplayPin] = [:]
@@ -1117,6 +1127,268 @@ do {
     check(n.title == "Home desk", "a renamed setup keeps its name")
     n.name = ""
     check(n.title == s.autoName, "an empty name falls back")
+}
+
+// MARK: A pin whose style is gone
+
+print("pins of missing styles")
+do {
+    // wallpaper.json outlived the library (started over with the default styles).
+    var lib = lib0
+    var wall = [B: DisplayPin(presetID: UUID(), name: "LG HDR 4K")]
+    var rounds = 0
+    repeat {                                   // DisplaySetupCenter.sync ↔ AppModel.save
+        rounds += 1
+        let r = DisplaySetups.sync(&lib, wallpaperPins: &wall, connected: [builtIn, lg], now: t0)
+        lib.pruneDisplayStyles()
+        if !r.changed { break }
+    } while rounds < 10
+    check(rounds < 10, "sync and save settle (round \(rounds)), instead of starting each other for ever")
+    check(wall.isEmpty && lib.ownSettings(B).isEmpty, "…with the pin gone: the display plays the shared pick")
+}
+
+// MARK: Music on a display that came back under a new key
+
+print("music's display under a new key")
+do {
+    var s = DisplaySetup(displays: [A, D].sorted())
+    s.music = MusicPlacement(target: .one(D), others: .off)
+    s.rekey([D: D2])
+    check(s.music == MusicPlacement(target: .one(D2), others: .off), "music stays on the display it was put on")
+    s.music = MusicPlacement(target: .one(nil))
+    s.rekey([D2: D3])
+    check(s.music?.target == .one(nil), "…and automatic stays automatic")
+}
+
+// MARK: The library file
+
+print("library.json: when it may be written")
+do {
+    let fm = FileManager.default
+    let store = SharedStore(role: .app)
+    let file = store.libraryURL
+    func bytes() -> Data? { try? Data(contentsOf: file) }
+    func isUnread(_ l: SharedStore.LibraryLoad) -> Bool { if case .corrupt(nil) = l { return true } else { return false } }
+    var mine = lib0
+    mine.activeID = aurora
+
+    if case .missing = store.loadLibrary() { check(true, "no file: a new library may start") } else { check(false, "no file: a new library may start") }
+    check(store.save(mine) && store.load()?.activeID == aurora, "…and is saved")
+
+    // There, but not readable.
+    let good = bytes()
+    try! fm.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+    check(isUnread(store.loadLibrary()), "a file that can't be read isn't a missing one")
+    check(!store.save(lib0) && !store.save(lib0, overwriting: true) && store.lastSaveError != nil, "…and is never saved over")
+    try! fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+    check(bytes() == good, "…it's as it was")
+    check(store.load()?.activeID == aurora && store.save(mine), "readable again: loads and saves as ever")
+
+    // A link to a drive that isn't connected.
+    let aside = file.appendingPathExtension("aside")
+    try! fm.moveItem(at: file, to: aside)
+    try! fm.createSymbolicLink(atPath: file.path, withDestinationPath: "/Volumes/not-connected/library.json")
+    check(isUnread(store.loadLibrary()) && !store.save(lib0, overwriting: true), "a link that leads nowhere: not missing, not saved over")
+    check((try? fm.destinationOfSymbolicLink(atPath: file.path)) != nil, "…the link stays")
+    try! fm.removeItem(at: file)
+    let linkedStore = store.baseDir.deletingLastPathComponent().appendingPathComponent("linked-store")
+    try! fm.createSymbolicLink(atPath: linkedStore.path, withDestinationPath: "/Volumes/not-connected/DotStudio")
+    setenv("DOTSTUDIO_STORE_DIR", linkedStore.path, 1)
+    check(isUnread(SharedStore(role: .app).loadLibrary()), "nor is a linked folder that isn't there")
+    setenv("DOTSTUDIO_STORE_DIR", store.baseDir.path, 1)
+
+    // Damaged: a whole copy first, or nothing is written.
+    let junk = Data("{ \"presets\": [".utf8)
+    try! junk.write(to: file)
+    guard case .corrupt(let backup?) = store.loadLibrary() else { check(false, "a damaged file is backed up"); exit(1) }
+    check((try? Data(contentsOf: backup)) == junk, "a damaged file is backed up")
+    try! Data("{".utf8).write(to: backup)              // a copy cut short (a full disk)
+    if case .corrupt(let second?) = store.loadLibrary() {
+        check(second != backup && (try? Data(contentsOf: second)) == junk, "a backup that isn't whole doesn't count: another is made")
+        try! fm.removeItem(at: second)
+    } else { check(false, "a backup that isn't whole doesn't count: another is made") }
+    try! fm.removeItem(at: backup)
+    try! fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: store.baseDir.path)
+    check(isUnread(store.loadLibrary()), "no room for a copy")
+    try! fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: store.baseDir.path)
+    check(!store.save(lib0, overwriting: true) && bytes() == junk, "…and the damaged file is never saved over")
+    if case .corrupt(.some) = store.loadLibrary() { check(store.save(lib0), "backed up: a new library may take its place") }
+    else { check(false, "backed up: a new library may take its place") }
+    try! fm.removeItem(at: file)
+    try! fm.moveItem(at: aside, to: file)
+
+    // Two writers: dotstudio-mcp read the file, then the app opened and saved.
+    let app = SharedStore(role: .app)
+    var edit = store.load()!
+    edit.activeID = standby
+    _ = app.load()
+    check(app.save(mine, overwriting: true), "the app saves")
+    check(!store.save(edit) && store.load()?.activeID == aurora, "an edit of what was there before it is refused, not written over it")
+    check(store.save(edit) && store.save(edit) && app.save(mine, overwriting: true) && app.load()?.activeID == aurora,
+          "read again, it goes through; and the app always may")
+    try! fm.removeItem(at: file)
+    _ = store.loadLibrary()
+    check(app.save(mine, overwriting: true) && !store.save(lib0), "a library that appeared meanwhile counts too")
+
+    check(base.seenBuiltIns?.contains(DefaultPresets.fpsLimitMarker) == true, "a new library keeps the frame rate limit picked in it (the 1.6.8 change is for older ones)")
+}
+
+// MARK: What files may bring
+
+print("numbers and names from files")
+do {
+    var obj = libraryJSON(lib0)
+    var src = obj["source"] as! [String: Any]
+    for (given, kept) in [(9_999_999_999, 2), (-9_999_999_999, 0), (3, 2), (0, 0), (1, 1), (2, 2)] {
+        src["fillMode"] = given
+        obj["source"] = src
+        var lib = decode(obj)
+        lib?.sanitize()
+        check(lib?.source.fillMode == kept, "fillMode \(given) → \(kept)")
+    }
+    var s = SourceSpec()
+    s.gradientAngle = 1e300; s.gradientDrift = -.infinity; s.slideSeconds = .nan
+    s.sanitize()
+    check(s.gradientAngle == SourceSpec().gradientAngle && s.gradientDrift == SourceSpec().gradientDrift && s.slideSeconds == nil, "a gradient's numbers too")
+    var fine = SourceSpec(); fine.kind = .image; fine.mediaFilename = "a.png"; fine.gradientAngle = 6.28; fine.fillMode = 0
+    let same = fine
+    check(!fine.sanitize() && fine == same, "ordinary settings are untouched")
+
+    func share(_ change: (inout SourceSpec) -> Void) -> (preset: Preset, source: SourceSpec?)? {
+        var doc = PresetExport(preset: lib0.presets[0])
+        var s = SourceSpec(); s.kind = .gradient; s.colorA = .amber; s.gradientAngle = 2
+        change(&s)
+        doc.source = s
+        doc.preset.source = s
+        guard let d = try? JSONEncoder().encode(doc), let r = try? PresetExport.decodeShared(d) else { return nil }
+        return (r.0, r.source)
+    }
+    let gradient = share { _ in }
+    check(gradient?.source?.kind == .gradient && gradient?.source?.colorA == .amber && gradient?.source?.gradientAngle == 2, "a shared style brings its gradient")
+    check(gradient?.preset.source == nil, "…and nothing under it")
+    check(share { $0.kind = .image; $0.mediaFilename = "x.png" }.map { $0.source == nil } == true, "…never a picture")
+    check(share { $0.kind = .collection; $0.mediaFilenames = ["x.png"] }.map { $0.source == nil } == true, "…nor a slideshow")
+    let named = share { $0.mediaFilename = "x.png"; $0.mediaFilenames = ["y.png"]; $0.fillMode = 77 }?.source
+    check(named != nil && named?.mediaFilename == nil && named?.mediaFilenames == nil && named?.fillMode == 2, "…nor one waiting behind the gradient")
+
+    let store = SharedStore(role: .app)
+    for n in ["../library.json", "a/b.png", "/etc/hosts", "..", ".hidden", ""] {
+        let u = store.mediaURL(n).standardizedFileURL
+        check(u.deletingLastPathComponent().path == store.mediaDir.standardizedFileURL.path && !FileManager.default.fileExists(atPath: u.path),
+              "media “\(n)” leads to nothing")
+    }
+    check(store.mediaURL("6F1C.jpeg").path == store.mediaDir.appendingPathComponent("6F1C.jpeg").path, "a stored file's name leads to it")
+}
+
+// MARK: Undo of an assistant's change
+
+print("undo")
+do {
+    var before = lib0
+    var wallBefore: [String: DisplayPin] = [:]
+    DisplaySetups.sync(&before, wallpaperPins: &wallBefore, connected: [builtIn, lg], now: t0)
+    var state = AppSettings.State(library: before, wallpaper: [:], prefs: [:], ai: AISettings())
+    state.displays = [DisplayEntry(key: A, name: builtIn.name, builtIn: true), DisplayEntry(key: B, name: lg.name, builtIn: false)]
+    guard case .success(let changes) = AppSettings.validate(["display.\(B).music": .string("corner"), "display.\(B).screensaverStyle": .string("Aurora"),
+                                                             "displays.whenNewDisplayConnects": .string("nothing")], library: before) else { check(false, "the patch validates"); exit(1) }
+    try! AppSettings.apply(changes, to: &state, importMedia: { _ in "" })
+    let after = state.library
+    check(after.ownSettings(B).screensaverStyle == aurora && after.displayPrefs?.newDisplay == .nothing, "an assistant sets up the LG")
+
+    // Then the app stamps what it saw, and the user turns the built-in off and changes the playlist.
+    var now = after
+    now.displayStyles?[B]?.seen = 1_900_000_000
+    now.updateOwnSettings(A, name: builtIn.name) { $0.wallpaperOn = false }
+    now.displayStyles?[C] = DisplayPin(presetID: standby, name: "Epson Projector")
+    now.rotation = RotationSpec()
+    func undone(_ now: Library) -> Library {
+        var l = now
+        l.rotation = JSONValue.undo(before.rotation, after.rotation, now: now.rotation)
+        l.displaySetups = JSONValue.undo(before.displaySetups, after.displaySetups, now: now.displaySetups)
+        l.knownDisplays = JSONValue.undo(before.knownDisplays, after.knownDisplays, now: now.knownDisplays)
+        l.displayPrefs = JSONValue.undo(before.displayPrefs, after.displayPrefs, now: now.displayPrefs)
+        l.displayStyles = JSONValue.undo(before.displayStyles ?? [:], after.displayStyles ?? [:], now: now.displayStyles ?? [:])
+        return l
+    }
+    let back = undone(now)
+    check(back.ownSettings(B).isEmpty && back.displayStyles?[B] == nil && back.displayPrefs?.newDisplay != .nothing
+          && back.displaySetups?.first?.mode == before.displaySetups?.first?.mode, "Undo: the LG, its pin and the new-display choice are back")
+    check(back.ownSettings(A).wallpaperOn == false && back.rotation == now.rotation && back.displayStyles?[C]?.presetID == standby,
+          "…and what the user changed since stays")
+    let clean = undone(after)
+    check(clean.displaySetups == before.displaySetups && clean.knownDisplays == before.knownDisplays && (clean.displayStyles ?? [:]) == (before.displayStyles ?? [:]),
+          "nothing changed since: exactly as before")
+
+    check(JSONValue.undo(1.5 as Double?, nil, now: nil) == 1.5 && JSONValue.undo(nil, 1.5 as Double?, now: 2.0) == 2.0
+          && JSONValue.undo(1.0 as Double?, 1.0, now: 2.0) == 2.0, "single values: back, unless changed again or never touched")
+    // Lists: one the assistant removed returns to its place, one it added goes, the user's stays.
+    func rule(_ n: String) -> PlayRule { PlayRule(name: n, when: RuleCondition(all: [RuleClause(signal: "power.battery", op: .lt, value: .integer(20))]), play: [aurora]) }
+    let r1 = rule("1"), r2 = rule("2"), r3 = rule("3"), r4 = rule("4")
+    check(JSONValue.undo([r1, r2], [r2, r3] as [PlayRule]?, now: [r2, r3, r4]) == [r1, r2, r4], "lists: item by item, in their order")
+}
+
+// MARK: The When editor
+
+print("when editor")
+do {
+    var lib = lib0
+    func signal(_ t: SignalValueType) -> String { BuiltInSignals.all.first { $0.type == t }!.id }
+    let level = signal(.number), yesNo = signal(.bool)
+    var r = PlayRule(name: "Wet", when: RuleCondition(any: [RuleClause(signal: "weather.condition", op: .eq, value: .string("rain")),
+                                                            RuleClause(signal: "weather.condition", op: .eq, value: .string("snow"))]),
+                     play: [aurora, standby], holdMinutes: 25)
+    r.createdBy = "ai"
+    lib.rules = [r]
+    check(RuleDraft(r, in: lib).rule(in: lib) == r, "opened and saved: the rule as it was")
+    var d = RuleDraft(r, in: lib)
+    check(d.extraTests == 1 && d.extraStyles == 1, "it says what the sentence leaves out")
+    d.name = "Rainy or snowy"
+    var want = r; want.name = "Rainy or snowy"
+    check(d.rule(in: lib) == want, "renamed: still either, both styles, its hold, its maker")
+    d = RuleDraft(r, in: lib); d.words = ["fog"]; d.style = chrome; d.timeOfDay = "night"
+    let e = d.rule(in: lib)
+    check(e.when.any == [RuleClause(signal: "weather.condition", op: .eq, value: .string("fog")), r.when.any![1]] && e.when.all == nil,
+          "the test edited: only that one, in its place")
+    check(e.play == [chrome, standby] && e.when.timeOfDay == "night" && e.holdMinutes == 25, "the style and time edited: the other style stays")
+    d = RuleDraft(r, in: lib); d.style = standby
+    check(d.rule(in: lib).play == [standby], "the other style picked: once, not twice")
+    d = RuleDraft(r, in: lib); d.name = "X"
+    lib.rules![0].enabled = false
+    check(d.rule(in: lib).enabled == false, "switched off meanwhile: stays off")
+
+    let tests: [RuleClause] = [RuleClause(signal: level, op: .gte, value: .integer(20)), RuleClause(signal: level, op: .lte, value: .number(20.5)),
+                               RuleClause(signal: level, op: .neq, value: .integer(3)), RuleClause(signal: level, op: .between, values: [.integer(20), .integer(30)]),
+                               RuleClause(signal: level, op: .in, values: [.integer(1), .integer(2)]), RuleClause(signal: yesNo, op: .neq, value: .bool(false)),
+                               RuleClause(signal: "weather.condition", op: .neq, value: .string("rain")),
+                               RuleClause(signal: "weather.condition", op: .in, values: [.string("snow"), .string("rain")])]
+    for t in tests {
+        let r = PlayRule(name: "T", when: RuleCondition(all: [t]), play: [aurora])
+        lib.rules = [r]
+        var d = RuleDraft(r, in: lib)
+        d.name = "U"
+        check(d.rule(in: lib).when == r.when, "renamed: “\(RuleText.clause(t, in: lib))” is still that")
+    }
+    func edited(_ t: RuleClause, _ change: (inout RuleDraft) -> Void) -> RuleClause? {
+        let r = PlayRule(name: "T", when: RuleCondition(all: [t]), play: [aurora])
+        lib.rules = [r]
+        var d = RuleDraft(r, in: lib)
+        change(&d)
+        return d.rule(in: lib).when.all?.first
+    }
+    check(edited(tests[0]) { $0.number = 40 } == RuleClause(signal: level, op: .gte, value: .number(40)), "another number: still at least")
+    check(edited(tests[0]) { $0.op = .lt } == RuleClause(signal: level, op: .lt, value: .number(20)), "another comparison")
+    check(edited(tests[3]) { $0.number = 10 } == RuleClause(signal: level, op: .between, values: [.number(10), .integer(30)]), "a range keeps its other end")
+    check(RuleDraft(PlayRule(name: "", when: RuleCondition(all: [tests[5]]), play: []), in: lib).yes, "“isn't no” is said as “is yes”")
+    check(edited(tests[5]) { $0.yes = false } == RuleClause(signal: yesNo, op: .eq, value: .bool(false)), "…and turned to no")
+    check(edited(tests[6]) { $0.words = ["fog"] } == RuleClause(signal: "weather.condition", op: .neq, value: .string("fog")), "isn't rain → isn't fog")
+    check(edited(tests[3]) { $0.pick("weather.condition", in: lib) }?.op == .eq, "another signal: a plain test of it")
+
+    lib.rules = nil
+    let new = RuleDraft(new: lib).rule(in: lib)
+    check(new.when == RuleCondition(all: [RuleClause(signal: "weather.condition", op: .eq, value: .string("snow"))])
+          && new.play == [lib.presets[0].id] && !new.name.isEmpty && new.holdMinutes == nil && new.createdBy == nil, "a new rule: as before")
+    var free = RuleDraft(new: lib); free.pick(level, in: lib); free.number = 7
+    check(free.rule(in: lib).when.all == [RuleClause(signal: level, op: .gt, value: .number(7))], "a new rule on a number: is above")
 }
 
 print(failures == 0 ? "all \(passes) checks passed" : "\(failures) FAILED (\(passes) passed)")
