@@ -817,7 +817,7 @@ final class WallpaperController: ObservableObject {
     }
 
     /// The styles on the desktop now, one per display.
-    private var shownPresets: [Preset] {
+    var shownPresets: [Preset] {
         hosts.keys.compactMap { applied?.styles[$0] ?? applied?.fallback }
     }
 

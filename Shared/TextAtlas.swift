@@ -77,6 +77,11 @@ enum TextAtlas {
         cond.unlock()
     }
 
+    /// Whether a scene in `preset` reads the atlas.
+    static func serves(_ preset: Preset) -> Bool {
+        preset.effects.contains { $0.enabled && users.contains($0.kind.shaderID) }
+    }
+
     /// The atlas for the scene in `u` (built on first use, then shared), else nil.
     static func texture(_ device: MTLDevice, uniforms u: FXUniforms) -> MTLTexture? {
         guard users.contains(u.effect) else { return nil }
