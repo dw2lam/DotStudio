@@ -470,8 +470,14 @@ final class NoticesLyricScene: LyricScene {
                 g.restoreGState()
                 g.addPath(shape); g.setBlendMode(.clear); g.fillPath(); g.setBlendMode(.normal)
                 g.addPath(shape); g.clip()
-                // Strongest along the top, gone down the sides, back along the bottom.
-                for (width, alpha) in [(0.55, 0.19), (1.1, 0.15), (3.4, 0.032), (8.0, 0.020)] as [(CGFloat, CGFloat)] {
+                // A breath of light all round, just inside the edge.
+                g.saveGState()
+                g.setShadow(offset: CGSize(width: away * c.scale, height: 0), blur: 7 * thin * c.scale, color: CGColor(gray: 1, alpha: 0.13))
+                g.translateBy(x: -away, y: 0)
+                g.addPath(shape); g.addRect(box.insetBy(dx: -out, dy: -out)); g.setFillColor(.white); g.fillPath(using: .evenOdd)
+                g.restoreGState()
+                // And a hairline: strongest along the top, gone down the sides, back along the bottom.
+                for (width, alpha) in [(0.55, 0.19), (1.1, 0.14)] as [(CGFloat, CGFloat)] {
                     let marks: [(CGFloat, CGFloat)] = [(0, 0.72), (0.20, 0.34), (0.42, 0.20), (0.58, 0.20), (0.80, 0.46), (1, 1)]
                     guard let light = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: marks.map { CGColor(gray: 1, alpha: alpha * $0.1) } as CFArray, locations: marks.map(\.0)) else { continue }
                     g.saveGState()
