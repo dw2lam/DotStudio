@@ -2110,9 +2110,10 @@ final class StackLyricScene: LyricScene {
                 let i = items[k]
                 if i.line != nil {
                     lay(i)
-                    let more = tall + i.high / i.cap, fit = min(cap, 0.90 * c.safe.height / (more - Self.gap))
+                    // (one with a word as wide as the screen can't be set larger than it was)
+                    let more = tall + i.high / i.cap, fit = min(size, i.cap, 0.90 * c.safe.height / (more - Self.gap))
                     if !last.isEmpty, fit < 0.66 * cap { break }
-                    last[k] = (more, 1, [1, 0.72, 0.52, 0.36][last.count]); tall = more; size = min(fit, i.cap)
+                    last[k] = (more, 1, [1, 0.72, 0.52, 0.36][last.count]); tall = more; size = fit
                 }
                 k -= 1
             }

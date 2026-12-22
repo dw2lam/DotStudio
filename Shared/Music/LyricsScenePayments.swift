@@ -54,6 +54,8 @@ final class PaymentsLyricScene: LyricScene {
     private var face: FigureFace!, total: RollingFigures!, count: PhoneFigures!
     private var card: SongCard!, activity: ActivityBars!
     private var groups: [CALayer] = [], ready: [CALayer] = [], receipt: CALayer?, tint = -1, counted = -1
+    /// How much of the page the receipt takes.
+    private var receiptTall: CGFloat = 0
 
     override init(track: LyricsTrack, context c: LyricSceneContext) {
         super.init(track: track, context: c)
@@ -293,7 +295,8 @@ final class PaymentsLyricScene: LyricScene {
             while seen > 0, y < area.height { seen -= 1; let h = height(seen, t), k = CGFloat(land(seen, t)); tops.append(y - h * (1 - k)); y += h * k }
         }
         deck.show(seen..<max(n, seen))
-        let tall = min(y, area.height), away = showReceipt(t)
+        // (After one payment or two the sheet grows for the receipt, or its total would be cut off.)
+        let away = showReceipt(t), long = min(y, area.height), tall = long + max(receiptTall - long, 0) * CGFloat(away)
         // A plain edge does while only rows pass it, just inside the corners; a whole page needs them round.
         let round = receipt == nil ? 0 : 26 * u, short = receipt == nil ? 4 * u : 0, window = CGRect(x: 0, y: short - tall, width: area.width, height: max(tall - short, 0))
         sheet.isHidden = n == 0; clip.isHidden = n == 0
@@ -367,6 +370,7 @@ final class PaymentsLyricScene: LyricScene {
         for p in payments[(n - shown)..<n] { row(p.line.text, Self.money(p.cents), .regular, Self.label, y); y += pitch }
         y += 7 - pitch * 0.68; line(y)
         row("Total", Self.money(payments[n - 1].before + payments[n - 1].cents), .semibold, Self.label, y + 26 * k, size: 17)
+        receiptTall = min((y + foot) * u, area.height)
         return out
     }
 }
