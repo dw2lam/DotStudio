@@ -657,6 +657,9 @@ private final class CoverLine {
             self.layer = layer; self.at = at; self.k = k; self.width = width; self.em = em; index = part.word; voice = part.voice; text = part.text; self.face = face
             layer.allowsGroupOpacity = false
         }
+        /// What it may grow by without closing the gap to the next word.
+        func grown(_ by: CGFloat) -> CGFloat { 1 + min(by, 0.13 * em / max(width, 1)) }
+
         func pose(_ p: CGPoint, scale: CGFloat) {
             layer.position = p
             layer.setAffineTransform(CGAffineTransform(scaleX: k * scale, y: k * scale))
@@ -881,7 +884,7 @@ private final class CoverLine {
         }
     }
 
-    private static func ideographic(_ c: Character) -> Bool {
+    fileprivate static func ideographic(_ c: Character) -> Bool {
         guard let v = c.unicodeScalars.first?.value else { return false }
         return (0x3040...0x30FF).contains(v) || (0x3400...0x9FFF).contains(v) || (0xAC00...0xD7AF).contains(v)
             || (0xF900...0xFAFF).contains(v) || (0x20000...0x3FFFF).contains(v)
@@ -1089,6 +1092,9 @@ class CoverLyricScene: LyricScene {
         return (max(a, b), n.line, n.word)
     }
 
+    /// How long a line is, in words (or what would be, in a script that doesn't space them).
+    fileprivate func length(_ i: Int) -> Int { max(track.lines[i].words.count, track.lines[i].text.filter(CoverLine.ideographic).count / 3) }
+
     /// The colour of the word being sung, in line `i`.
     fileprivate func now(_ i: Int) -> RGBA { feel.chorus[i] ? ink.high : ink.now }
 
@@ -1140,9 +1146,12 @@ class CoverLyricScene: LyricScene {
             set = set.filter { near.contains($0.key) || on.contains($0.key) }
         } else if let n = ((c ?? -1) + 1 ... (c ?? -1) + 2).first(where: { $0 < spans.count && set[$0] == nil }) {
             _ = line(n)
-        }
+        } else if let l = set[(c ?? -1) + 1] { prepare(l, (c ?? -1) + 1) }
         for i in on { pose(line(i), i, at: t) }
     }
+
+    /// A little more of what line `i` will need, while there's a frame to spare before it.
+    fileprivate func prepare(_ l: CoverLine, _ i: Int) {}
 
     /// How present the words are (0…1).
     fileprivate func presence(_ i: Int, at t: Double, over seconds: Double = 0.35) -> Double {
@@ -1286,7 +1295,7 @@ final class ZoomLyricScene: CoverLyricScene {
     // MARK: Lines
 
     fileprivate override func compose(_ i: Int) -> CoverLine {
-        let n = track.lines[i].words.count, loud = feel.chorus[i], big = max(context.typeScale, 1)
+        let n = length(i), loud = feel.chorus[i], big = max(context.typeScale, 1)
         // The nearest row is the largest: a word or two on their own could fill the screen, so there's an end to it.
         let most = (n <= 2 ? 0.24 : 0.205) * u * context.typeScale * (loud ? 1.30 : 1)
         let measure = min(safe.width * (loud ? 0.96 : 0.84), (loud ? 1.62 : 1.36) * u) * min(max(context.typeScale, 0.75), 1.15)
@@ -1297,8 +1306,11 @@ final class ZoomLyricScene: CoverLyricScene {
         l.block.position = CGPoint(x: safe.midX, y: y)
         l.shade = (bed(CGRect(x: safe.midX - l.size.width / 2, y: y - l.size.height / 2, width: l.size.width, height: l.size.height)), l.words.isEmpty ? 0 : 1)
         l.group.insertSublayer(l.shade!.layer, at: 0)
-        if !still { for w in l.words where w.voice.held > 0.3 { stream(w, in: l, now(i)) } }
         return l
+    }
+
+    fileprivate override func prepare(_ l: CoverLine, _ i: Int) {
+        if !still, let w = l.words.first(where: { $0.voice.held > 0.3 && $0.beams.isEmpty }) { stream(w, in: l, now(i)) }
     }
 
     /// Light on its way outward from a held word: the word smeared away from the focal point, once.
@@ -1306,23 +1318,40 @@ final class ZoomLyricScene: CoverLyricScene {
         let f = eye(l), reach: CGFloat = 1.9, tall = w.layer.bounds.height * w.k
         let near = CGRect(x: w.at.x - w.width / 2, y: w.at.y - tall / 2, width: w.width, height: tall)
         let far = CGRect(x: f.x + (near.minX - f.x) * reach, y: f.y + (near.minY - f.y) * reach, width: near.width * reach, height: near.height * reach)
-        let r = near.union(far), q = 340 / max(r.width, r.height), cw = max(Int(r.width * q), 2), ch = max(Int(r.height * q), 2)
-        let c = CGPoint(x: (f.x - r.minX) * q, y: (f.y - r.minY) * q), all = CGRect(x: 0, y: 0, width: cw, height: ch)
+        let r = near.union(far), q = 220 / max(r.width, r.height), cw = max(Int(r.width * q), 2), ch = max(Int(r.height * q), 2)
         let g = CoverArt.canvas(cw, ch), b = w.layer.bounds
         g.translateBy(x: (w.at.x - r.minX) * q, y: (w.at.y - r.minY) * q); g.scaleBy(x: w.k * q, y: w.k * q); g.translateBy(x: -b.midX, y: -b.midY)
         // (from the edges of its letters, so there's air between the rays)
-        g.setStrokeColor(color.cg); g.setLineWidth(3.5); g.addPath(w.layer.path!); g.strokePath()
-        var i = g.makeImage()!
-        // Laid over itself a little further out, seven times: a hundred and twenty-eight steps, each fainter than the last.
-        for j in 1...7 {
-            let part = pow(0.5, CGFloat(j)), k = pow(reach, part), g = CoverArt.canvas(cw, ch)
-            g.interpolationQuality = .medium
-            g.setBlendMode(.plusLighter)
-            g.setAlpha(0.70); g.draw(i, in: all)
-            g.setAlpha(0.70 * exp(-2.6 * part))
-            g.draw(i, in: CGRect(x: c.x - c.x * k, y: c.y - c.y * k, width: CGFloat(cw) * k, height: CGFloat(ch) * k))
-            i = g.makeImage()!
+        g.setStrokeColor(.white); g.setLineWidth(4); g.addPath(w.layer.path!); g.strokePath()
+        let p = g.data!.assumingMemoryBound(to: UInt8.self), row = g.bytesPerRow, n = cw * ch
+        let cx = Float((f.x - r.minX) * q) - 0.5, cy = Float(CGFloat(ch) - (f.y - r.minY) * q) - 0.5
+        var ink = [Float](unsafeUninitializedCapacity: n) { o, count in for i in 0..<n { o[i] = Float(p[i / cw * row + i % cw * 4 + 3]) / 255 }; count = n }, next = ink
+        // Laid over itself a little further out, six times: sixty-four steps, each fainter than the last.
+        for j in 1...6 {
+            let part = pow(0.5, Float(j)), k = 1 / pow(Float(reach), part), dim = 0.7 * exp(-2.6 * part)
+            ink.withUnsafeBufferPointer { a in next.withUnsafeMutableBufferPointer { o in
+                for y in 0..<ch {
+                    let v = cy + (Float(y) - cy) * k, y0 = Int(v), fy = v - Float(y0)
+                    for x in 0..<cw {
+                        let u = cx + (Float(x) - cx) * k, x0 = Int(u), fx = u - Float(x0), i = y * cw + x
+                        var s: Float = 0
+                        if u >= 0, v >= 0, x0 < cw - 1, y0 < ch - 1 {
+                            let m = y0 * cw + x0
+                            s = (a[m] * (1 - fx) + a[m + 1] * fx) * (1 - fy) + (a[m + cw] * (1 - fx) + a[m + cw + 1] * fx) * fy
+                        }
+                        o[i] = 0.7 * a[i] + dim * s
+                    }
+                }
+            } }
+            swap(&ink, &next)
         }
+        // Where they pile up it burns through to white.
+        let c = (Float(color.b) * 255, Float(color.g) * 255, Float(color.r) * 255)
+        for y in 0..<ch { for x in 0..<cw {
+            let v = 1.35 * ink[y * cw + x], o = p + y * row + x * 4
+            o[0] = UInt8(min(v * c.0, 255)); o[1] = UInt8(min(v * c.1, 255)); o[2] = UInt8(min(v * c.2, 255)); o[3] = UInt8(min(v * 255, 255))
+        } }
+        let i = g.makeImage()!
         w.beams = (0..<2).map { _ in
             let s = picture(i, r, opacity: 0)
             s.anchorPoint = CGPoint(x: (f.x - r.minX) / r.width, y: (f.y - r.minY) / r.height); s.position = f; s.isHidden = true
@@ -1353,7 +1382,8 @@ final class ZoomLyricScene: CoverLyricScene {
             l.light(w, at: t, ink, heat: 0.30 * held)
             guard !still else { continue }
             let k = CGFloat(LyricsEase.spring(x, response: 0.44, damping: 0.80)), near = 0.84 + 0.16 * k
-            w.pose(CGPoint(x: from.x + (w.at.x - from.x) * near, y: from.y + (w.at.y - from.y) * near), scale: (0.36 + 0.64 * k) * CGFloat(1 + 0.035 * held))
+            w.pose(CGPoint(x: from.x + (w.at.x - from.x) * near, y: from.y + (w.at.y - from.y) * near), scale: (0.36 + 0.64 * k) * w.grown(0.035 * CGFloat(held)))
+            if held > 0, w.voice.held > 0.3, w.beams.isEmpty { stream(w, in: l, now(i)) }
             for (n, b) in w.beams.enumerated() {
                 let lap = (t - w.start) * 0.62 + Double(n) * 0.5, f = lap - lap.rounded(.down), a = sin(f * .pi)
                 fade(b, held * a * a * 0.85)
@@ -1521,7 +1551,7 @@ final class ExpandLyricScene: CoverLyricScene {
     // MARK: Lines
 
     fileprivate override func compose(_ i: Int) -> CoverLine {
-        let n = track.lines[i].words.count, loud = feel.chorus[i]
+        let n = length(i), loud = feel.chorus[i]
         let target = (n <= 2 ? 0.20 : n <= 5 ? 0.150 : n <= 9 ? 0.128 : 0.104) * u * context.typeScale * (loud ? 1.28 : 1)
         // Set from the left like a page (from the right in scripts that are), and on two displays, on one of them.
         let wide = context.isWide ? safe.width / 2 - 0.06 * u : safe.width
@@ -1547,7 +1577,7 @@ final class ExpandLyricScene: CoverLyricScene {
             l.light(w, at: t, ink, heat: 0.25 * held, wave: w.voice.held > 0 && !still ? { held * 0.030 * sin((t - w.start) * 2 * .pi / 2.3 - Double($0) * 0.62) } : nil)
             guard !still else { continue }
             let x = max(t - w.start + 0.05, 0), k = x < 2 ? x / 0.16 * exp(1 - x / 0.16) : 0
-            w.pose(CGPoint(x: w.at.x, y: w.at.y + (CGFloat(k) * 0.045 + CGFloat(held) * 0.05) * w.em), scale: 1 + 0.03 * CGFloat(k))
+            w.pose(CGPoint(x: w.at.x, y: w.at.y + (CGFloat(k) * 0.045 + CGFloat(held) * 0.05) * w.em), scale: w.grown(0.03 * CGFloat(k)))
         }
     }
 
@@ -1662,7 +1692,7 @@ final class RoamLyricScene: CoverLyricScene {
 
     private var stops: [Stop] = []
     /// Each line's framing and place in it.
-    private var lines: [(pose: Pose, place: Place)] = []
+    private var lines: [(pose: Pose, place: Place, fit: CGFloat)] = []
     /// When the camera sets off from each line.
     private var leaves: [Double] = []
     private let world = CALayer(), beds = CALayer(), bloom = CALayer(), veil = CALayer()
@@ -1745,10 +1775,10 @@ final class RoamLyricScene: CoverLyricScene {
         if let k = v.indices.max(by: { v[$0].held < v[$1].held }), v[k].held > 0.3 { key = k } else if n > 2, words[key].text.count < 3 {
             key = words.indices.max { words[$0].text.count < words[$1].text.count } ?? key
         }
-        let target = (n <= 1 ? 0.27 : n == 2 ? 0.155 : n <= 5 ? 0.118 : n <= 9 ? 0.104 : 0.086) * u * context.typeScale * (loud ? 1.38 : 1)
+        let long = length(i), target = (long <= 1 ? 0.27 : long == 2 ? 0.155 : long <= 5 ? 0.118 : long <= 9 ? 0.104 : 0.086) * u * context.typeScale * (loud ? 1.38 : 1)
         let room = CGSize(width: tall ? 0.94 * safe.width : loud ? min(0.95 * safe.width, 1.9 * u) : min(0.60 * safe.width, 1.05 * u),
                           height: safe.height * min((tall ? 0.40 : loud ? 0.66 : 0.58) * (tall ? 1 : big), 0.9))
-        return (.poster(key), target, room, n > 9 ? 5 : 4)
+        return (.poster(key), target, room, long > 9 ? 5 : 4)
     }
 
     private func plan(_ card: CGRect) {
@@ -1765,7 +1795,10 @@ final class RoamLyricScene: CoverLyricScene {
             var r = LyricsSeed(context.seed, i &* 131 &+ 17)
             let s = spans[i], gap = i > 0 ? s.start - spans[i - 1].end : .infinity, loud = feel.chorus[i]
             let how = hand(i), words = track.lines[i].words.count
-            let block = CoverLine.measure(track.lines[i], voices: feel.voices[i], font: context.font, weight: .bold, setting: how.setting, target: how.target, room: how.room, rows: how.rows)
+            func measure(_ fit: CGFloat) -> CGSize {
+                CoverLine.measure(track.lines[i], voices: feel.voices[i], font: context.font, weight: .bold, setting: how.setting, target: how.target * fit, room: how.room, rows: how.rows)
+            }
+            let block = measure(1)
             // Long without words: over the whole of it, slowly, from the end that's nearer to the other.
             if i > 0, gap >= LyricsFeel.longEnough {
                 let go = max(spans[i - 1].end + 1.0, stops[stops.count - 1].arrive + 0.2), last = stops[stops.count - 1].pose, zoom = min(1.30, near), h = half(zoom * 1.0, 0)
@@ -1792,7 +1825,7 @@ final class RoamLyricScene: CoverLyricScene {
                 func cost(_ n: Int) -> Double { let b = patch(stand(block, all[n]), from.pose); return busy.mean(b) + glare.mean(b) * 3 }
                 last = free.min { cost($0) < cost($1) } ?? 0
                 stops[stops.count - 1].lines = (stops[stops.count - 1].lines.isEmpty ? i : stops[stops.count - 1].lines.lowerBound)..<i + 1
-                lines.append((from.pose, all[last]))
+                lines.append((from.pose, all[last], 1))
             }
             var depart: Double, arrive: Double, reach = 1.0
             let cut = loud && !still && from.pose.whole == 0
@@ -1813,9 +1846,9 @@ final class RoamLyricScene: CoverLyricScene {
             // (a song with a chorus keeps its wide shots for it, but for a word or two alone)
             let big = !loud && sinceBig >= 3 && (words <= 2 || feel.choruses.isEmpty && (gap > 2.4 && gap < .infinity || sinceBig >= 7))
             sinceBig = big ? 0 : sinceBig + 1
-            let spots = loud ? wides : big ? [Place(align: .center, level: 0), Place(align: .center, level: -1), Place(align: .center, level: 1)] : places
+            let spots = loud ? wides : big ? [Place(align: .center, level: 0), Place(align: .center, level: -1), Place(align: .center, level: 1)] + places : places
             var best = -Double.infinity, pose = whole, spot = 0
-            for _ in 0..<(big ? 8 : loud ? 24 : 32) {
+            for _ in 0..<(big ? 8 : 32) {
                 let zoom = big ? CGFloat(r.range(1.04, 1.10)) : loud ? (shot == 0 ? 1.05 : min(CGFloat(r.range(1.06, 1.30)), near)) : min(CGFloat(r.range(1.26, 1.85)), near)
                 let tilt = still ? 0 : CGFloat(r.range(0.008, big || loud ? 0.014 : 0.032) * (r.next() < 0.5 ? -1 : 1))
                 let h = half(zoom, tilt), m: CGFloat = 0.022
@@ -1832,7 +1865,8 @@ final class RoamLyricScene: CoverLyricScene {
                 for (n, at) in spots.enumerated() {
                     // Where the picture is quiet, and dark enough for type (light enough, for dark) as it is.
                     let block = stand(block, at), b = patch(block, p)
-                    let cost = busy.mean(b) * 2.15 + glare.mean(patch(block.insetBy(dx: -0.07 * u, dy: -0.07 * u), p)) * 9 + (n == last ? 0.30 : 0)
+                    let lost = glare.mean(patch(block.insetBy(dx: -0.07 * u, dy: -0.07 * u), p))
+                    let cost = busy.mean(b) * 2.15 + lost * 9 + 1.2 * LyricsEase.smooth(lost / 0.03) + (big ? (n > 2 ? 0.25 : 0) : n == last ? 0.30 : 0)
                     let score = sees * 1.3 + far + r.next() * 0.10 - cost
                     if score > best { best = score; pose = p; spot = n }
                 }
@@ -1840,7 +1874,10 @@ final class RoamLyricScene: CoverLyricScene {
             last = big ? -1 : spot
             recent.append(pose.c)
             stops.append(Stop(depart: depart, arrive: arrive, pose: pose, lines: i..<i + 1, cut: cut))
-            lines.append((pose, spots[spot]))
+            // A little smaller, if that keeps it off the brightest part of the picture.
+            func over(_ fit: CGFloat) -> Double { glare.mean(patch(stand(fit == 1 ? block : measure(fit), spots[spot]).insetBy(dx: -0.02 * u, dy: -0.02 * u), pose)) }
+            let much = over(1), fit = much > 0.004 ? [0.92, 0.84, 0.76].first { over($0) < much * 0.15 } ?? 1 : 1
+            lines.append((pose, spots[spot], fit))
         }
         leaves = spans.map { s in stops.first { $0.depart > s.start }?.depart ?? .infinity }
         if let l = spans.last {
@@ -1864,8 +1901,8 @@ final class RoamLyricScene: CoverLyricScene {
     // MARK: Lines
 
     fileprivate override func compose(_ i: Int) -> CoverLine {
-        let (pose, place) = lines[i], how = hand(i)
-        let l = CoverLine(track.lines[i], voices: feel.voices[i], font: context.font, setting: how.setting, target: how.target, room: how.room, rows: how.rows,
+        let (pose, place, fit) = lines[i], how = hand(i)
+        let l = CoverLine(track.lines[i], voices: feel.voices[i], font: context.font, setting: how.setting, target: how.target * fit, room: how.room, rows: how.rows,
                           align: place.align, next: ink.sung.withAlpha(0.30), now: now(i), scale: context.scale * pose.zoom)
         let at = stand(l.size, place)
         l.block.position = onPicture(CGPoint(x: at.midX, y: at.midY), pose)
@@ -1880,12 +1917,18 @@ final class RoamLyricScene: CoverLyricScene {
                 }
             }
         }
-        // The picture just under them, printed deeper — as far as it's too bright or too busy to read on as it is.
-        let under = patch(at, pose), r = art.range(under)
-        let need = l.words.isEmpty ? 0 : LyricsEase.smooth(max(ink.cover(r) * 2.2, (r.hi - r.lo) * 2.8))
-        let bright = glare(art.over(under, art.luma))
-        let i = patch(gel, CGSize(width: 1, height: 1), around: under.insetBy(dx: -0.02 * u / side, dy: -0.01 * u / side), soft: (0.08 + 0.36 * bright) * u / pose.zoom / side,
-                      shade: 0.55 * LyricsEase.smooth((r.hi - r.lo) * 1.7) * (1 - bright))
+        // The picture just under them, printed deeper: under those words it's too bright or too busy for, as far as it is.
+        var under = CGRect.null, need = 0.0
+        for w in l.words {
+            let h = w.layer.bounds.height * w.k, b = patch(CGRect(x: at.minX + w.at.x - w.width / 2, y: at.minY + w.at.y - h / 2, width: w.width, height: h), pose), r = art.range(b)
+            let n = LyricsEase.smooth(max(ink.cover(r) * 2.2, (r.hi - r.lo) * 2.8))
+            if n > 0.12 { under = under.union(b); need = max(need, n) }
+        }
+        if under.isNull { under = patch(at, pose) }
+        let r = art.range(under), bright = glare(art.over(under, art.luma)), busy = art.over(under, art.detail)
+        let lights = LyricsEase.smooth(busy.reduce(0, +) / Double(max(busy.count, 1)) / max(art.detail.max() ?? 1, 0.02) * 4)
+        let i = patch(gel, CGSize(width: 1, height: 1), around: under.insetBy(dx: -0.02 * u / side, dy: -0.01 * u / side), soft: (0.08 + 0.12 * (1 - lights) + 0.30 * bright) * u / pose.zoom / side,
+                      shade: 0.55 * lights * LyricsEase.smooth((r.hi - r.lo) * 1.7) * (1 - bright))
         let bed = picture(i.image, CGRect(x: i.frame.minX * side, y: i.frame.minY * side, width: i.frame.width * side, height: i.frame.height * side))
         l.shade = (bed, need)
         return l
@@ -1904,7 +1947,7 @@ final class RoamLyricScene: CoverLyricScene {
             l.light(w, at: t, ink)
             guard !still else { continue }
             let k = CGFloat(LyricsEase.spring(x, response: 0.46, damping: 0.82))
-            w.pose(CGPoint(x: w.at.x, y: w.at.y - (1 - k) * 0.05 * u), scale: (0.92 + 0.08 * k) * CGFloat(1 + 0.03 * held))
+            w.pose(CGPoint(x: w.at.x, y: w.at.y - (1 - k) * 0.05 * u), scale: (0.92 + 0.08 * k) * w.grown(0.03 * CGFloat(held)))
         }
     }
 
