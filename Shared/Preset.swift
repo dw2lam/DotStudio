@@ -522,3 +522,62 @@ enum JSONValue: Codable, Equatable, Hashable {
         init?(intValue: Int) { nil }
     }
 }
+
+// MARK: - Undo
+
+extension JSONValue {
+    /// `now` with one change (`before` → `after`) taken back, and whatever changed since kept:
+    /// Undo of an assistant's change must not take the user's own later edits with it.
+    static func undo<T: Codable & Equatable>(_ before: T, _ after: T, now: T) -> T {
+        if before == after { return now }
+        if now == after { return before }
+        func json(_ v: T) -> JSONValue? { (try? JSONEncoder().encode(v)).flatMap { try? JSONDecoder().decode(JSONValue.self, from: $0) } }
+        guard let b = json(before), let a = json(after), let n = json(now), let out = undoJSON(b, a, now: n),
+              let data = try? JSONEncoder().encode(out) else { return now }
+        return (try? JSONDecoder().decode(T.self, from: data)) ?? now
+    }
+
+    /// The same on JSON (nil = no such field): field by field, lists item by item where the items
+    /// have an id. What was changed again since stays as it is now.
+    private static func undoJSON(_ before: JSONValue?, _ after: JSONValue?, now: JSONValue?) -> JSONValue? {
+        if before == after { return now }
+        if now?.unstamped == after?.unstamped { return before }
+        if case .object(let b)? = before, case .object(let a)? = after, case .object(var n)? = now {
+            for k in Set(b.keys).union(a.keys) { n[k] = undoJSON(b[k], a[k], now: n[k]) }
+            return .object(n)
+        }
+        if let b = before?.items, let a = after?.items, let n = now?.items {
+            let ids = Set(n.map(\.id))
+            var out: [JSONValue] = n.compactMap { item in
+                undoJSON(b.first { $0.id == item.id }?.value, a.first { $0.id == item.id }?.value, now: item.value)
+            }
+            // …and the ones the change took away, back where they were.
+            for (i, item) in b.enumerated() where !ids.contains(item.id) && !a.contains(where: { $0.id == item.id }) {
+                out.insert(item.value, at: min(i, out.count))
+            }
+            return .array(out)
+        }
+        return now
+    }
+
+    /// A list's items by their `id` (or a display's `key`); nil when it isn't a list of such.
+    private var items: [(id: String, value: JSONValue)]? {
+        guard case .array(let list) = self else { return nil }
+        var out: [(id: String, value: JSONValue)] = []
+        for v in list {
+            guard case .object(let o) = v, case .string(let id)? = o["id"] ?? o["key"],
+                  !out.contains(where: { $0.id == id }) else { return nil }
+            out.append((id, v))
+        }
+        return out
+    }
+
+    /// Without the "last seen" times, which the app stamps by itself.
+    private var unstamped: JSONValue {
+        switch self {
+        case .object(let o): return .object(o.filter { $0.key != "seen" }.mapValues(\.unstamped))
+        case .array(let a): return .array(a.map(\.unstamped))
+        default: return self
+        }
+    }
+}
