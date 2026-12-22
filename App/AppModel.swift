@@ -101,7 +101,7 @@ final class AppModel: ObservableObject {
     init() {
         switch store.loadLibrary() {
         case .loaded(let loaded):
-            let (migrated, retirement) = AppModel.migrateReporting(
+            let (migrated, retirement) = AppModel.migrate(
                 loaded, wallpaperPick: WallpaperController.pickedPresetID(storeDir: store.baseDir),
                 wallpaperPins: WallpaperController.pinnedPresetIDs(storeDir: store.baseDir))
             library = migrated
@@ -256,13 +256,11 @@ final class AppModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 
-    /// Bring a library written by an older build up to date (every launch; idempotent).
-    static func migrate(_ lib: Library) -> Library { migrateReporting(lib).library }
-
-    /// migrate, plus what the 1.4.2 retirement did (nil: it had already run on this library).
+    /// Bring a library written by an older build up to date (every launch; idempotent), and say
+    /// what the 1.4.2 retirement did (nil: it had already run on this library).
     /// `wallpaperPick`: the live wallpaper's own style (wallpaper.json), so the 1.4.5 Tidewater
     /// fold knows it was in use there too.
-    static func migrateReporting(_ lib: Library, wallpaperPick: UUID? = nil, wallpaperPins: [UUID] = [])
+    static func migrate(_ lib: Library, wallpaperPick: UUID? = nil, wallpaperPins: [UUID] = [])
         -> (library: Library, retirement: DefaultPresets.Retirement?) {
         var lib = lib
         if lib.version < 2 {
@@ -417,7 +415,7 @@ final class AppModel: ObservableObject {
         var result: Library
         switch store.loadLibrary() {
         case .loaded(let before):
-            let (migrated, retirement) = migrateReporting(
+            let (migrated, retirement) = migrate(
                 before, wallpaperPick: WallpaperController.pickedPresetID(storeDir: store.baseDir),
                 wallpaperPins: WallpaperController.pinnedPresetIDs(storeDir: store.baseDir))
             result = migrated
@@ -828,6 +826,51 @@ final class AppModel: ObservableObject {
     func useBuiltInPhotos() {
         library.source.kind = .collection
         library.source.mediaFilenames = nil
+        save()
+    }
+}
+
+// MARK: - Music
+
+extension AppModel {
+    /// "Show music": Off / Compact / Full Screen / Lyrics (Library.music.display and its layout,
+    /// legacy fields in step).
+    func setMusicShow(_ s: MusicSpec.Show) {
+        var m = library.musicSettings
+        guard m.show != s || m.display == nil else { return }
+        if s == .lyrics { beforeLyrics = m }
+        m.setShow(s)
+        guard m != library.music else { return }
+        library.music = m
+        save()
+    }
+
+    /// Lyrics on the screensaver, on or off: off goes back to what music showed as before them.
+    func setLyricsOnScreensaver(_ on: Bool) {
+        guard on != (library.musicSettings.show == .lyrics) else { return }
+        if on { setMusicShow(.lyrics); return }
+        let back = beforeLyrics
+        updateMusic { m in
+            m.setShow(back?.show ?? .corner)
+            if back?.show == .fullScreen { m.fullLayout = back?.fullLayout }
+        }
+    }
+
+    /// One change to the Lyrics layout's settings, saved.
+    func updateLyrics(_ change: (inout LyricsSpec) -> Void) {
+        updateMusic { m in
+            var l = m.lyricsSettings
+            change(&l)
+            m.lyrics = l
+        }
+    }
+
+    /// One change to the music settings (a Full Screen layout, a corner…), saved.
+    func updateMusic(_ change: (inout MusicSpec) -> Void) {
+        var m = library.musicSettings
+        change(&m)
+        guard m != library.music else { return }
+        library.music = m
         save()
     }
 }

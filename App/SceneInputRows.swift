@@ -105,7 +105,6 @@ struct SignalPickerMenu: View {
     @Binding var selection: String
     let signals: [Signal]
     var suggest: String?
-    @ScaledLength(relativeTo: .body) private var height: CGFloat = InspectorMetrics.segmentHeight
     @Environment(\.console) private var console
 
     private var builtIns: [BuiltInSignal] { BuiltInSignals.all.filter { $0.type != .string } }
@@ -119,7 +118,6 @@ struct SignalPickerMenu: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: height / 2, style: .continuous)
         let current = currentTitle
         DropdownMenu(title: "\(title) signal") {
             entries(current: current)
@@ -127,7 +125,8 @@ struct SignalPickerMenu: View {
             if console {
                 ConsoleMenuKeyLabel(text: current, dim: selection.isEmpty)
             } else {
-                classicLabel(current, shape: shape)
+                // ("Not connected" reads whole in a narrow inspector)
+                InspectorMenuLabel(text: current, dim: selection.isEmpty, minimumScale: 0.85)
             }
         }
         .menuStyle(.button)
@@ -137,26 +136,6 @@ struct SignalPickerMenu: View {
         .help("\(title) follows: \(current)")
         .accessibilityLabel("\(title) signal")
         .accessibilityValue(current)
-    }
-
-    private func classicLabel(_ current: String, shape: RoundedRectangle) -> some View {
-            HStack(spacing: Space.xs) {
-                Text(current)
-                    .textRole(.body)
-                    .foregroundStyle(selection.isEmpty ? .secondary : .primary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)          // ("Not connected" reads whole in a narrow inspector)
-                    .truncationMode(.tail)
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.up.chevron.down")
-                    .textRole(.caption2)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, height / 2)
-            .frame(maxWidth: .infinity, minHeight: height)
-            .background(shape.fill(Color.primary.opacity(0.078)))
-            .contentShape(shape)
     }
 
     /// The picker's options, the chosen one checked: Not connected, the suggested built-in, the
