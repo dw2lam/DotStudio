@@ -14,6 +14,7 @@ xcrun -sdk macosx swiftc -O -suppress-warnings -import-objc-header "$ROOT/Shared
   "$ROOT"/Shared/Signals/*.swift "$ROOT"/Shared/Signals/Fetch/*.swift \
   "$ROOT/Shared/AI/LibraryEdits.swift" "$ROOT/Shared/AI/LibraryOps.swift" "$ROOT/Shared/AI/AIBridge.swift" "$ROOT/Shared/AI/AIStore.swift" \
   "$ROOT/App/WallpaperPower.swift" "$ROOT/App/MusicFeedHub.swift" "$ROOT/App/LyricsWindows.swift" \
+  "$ROOT/App/LyricsWindowsPolicy.swift" "$ROOT/App/LyricsWindow.swift" "$ROOT/App/LockScreenSpace.swift" \
   "$ROOT/tools/lyrics-windows-selftest/main.swift" -o "$BIN/lyrics-windows-selftest"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
