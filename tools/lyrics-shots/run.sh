@@ -3,6 +3,8 @@
 # usage: tools/lyrics-shots/run.sh <outDir> [--style drift,lens|all] [--times 2,9.5,14] [--size 1600x1000]
 #          [--scale 1] [--type 1.0] [--font system] [--no-icons] [--reduce-motion] [--line-timed]
 #          [--track stress] every awkward case at once instead of the demo verse (70 s)
+#          [--track song]   a whole invented song: verse, chorus twice, held notes, a 10 s break (84 s)
+#          [--feel]         prints what LyricsFeel heard in the track, and draws nothing
 #          [--bounds]       fails if any moment draws outside the safe area
 #          [--artwork file.png|none] [--over-desktop]
 #          [--sheet]        one contact sheet per style instead of a PNG per time

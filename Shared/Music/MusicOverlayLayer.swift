@@ -270,7 +270,7 @@ final class MusicOverlayLayer: CALayer {
         let safe = lyricsCanvas?.safe ?? CGRect(x: i.left + margin, y: i.bottom + margin, width: bounds.width - i.left - i.right - 2 * margin,
                                                height: bounds.height - i.bottom - max(i.top, notch) - 2 * margin)
         let song = state.trackID ?? "\(state.title ?? "")\u{1F}\(state.artist ?? "")"
-        let style = spec.stylePreference, usesArt = style.usesArtwork
+        let style = spec.stylePreference, usesArt = style.takesArtwork
         let context = LyricSceneContext(
             size: whole.size, safe: safe, scale: contentsScale * max(kx, ky),
             colors: spec.colors(palette: spec.matchesCover ? music.palette : []),

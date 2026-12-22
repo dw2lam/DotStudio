@@ -37,7 +37,7 @@ struct LyricSceneContext: Equatable {
     var seed: UInt64
     var title: String
     var artist: String
-    /// The song's cover, for the styles that use it (`LyricsStyle.usesArtwork`); nil for the
+    /// The song's cover, for the styles that use it (`LyricsStyle.takesArtwork`); nil for the
     /// others, and until it's known: draw a stand-in from `palette`.
     var artwork: CGImage? = nil
     /// The cover's colours (may be empty).
@@ -58,6 +58,8 @@ class LyricScene {
     let context: LyricSceneContext
     /// The size of `context.size`, origin zero. Scenes add everything to it.
     let root = CALayer()
+    /// Held notes, the chorus, the breaks.
+    private(set) lazy var feel = LyricsFeel(track)
 
     /// `track` is normalized.
     init(track: LyricsTrack, context: LyricSceneContext) {

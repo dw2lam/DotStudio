@@ -43,7 +43,7 @@ struct LyricsLook: Equatable {
             size: size, safe: CGRect(origin: .zero, size: size).insetBy(dx: m, dy: m), scale: scale,
             colors: colors, font: font, typeScale: typeScale, icons: icons, reduceMotion: reduceMotion,
             seed: LyricsSeed.of(song.id), title: song.state.title ?? "", artist: song.state.artist ?? "",
-            artwork: style.usesArtwork ? song.artwork : nil, palette: style.usesArtwork ? song.state.palette ?? [] : [],
+            artwork: style.takesArtwork ? song.artwork : nil, palette: style.takesArtwork ? song.state.palette ?? [] : [],
             overDesktop: overDesktop)
     }
 }

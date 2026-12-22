@@ -272,7 +272,7 @@ private enum Cut {
         return h
     }
     static func colors(_ c: LyricsColors) -> LyricsColors {
-        LyricsColors(text: lift(c.text, 0.62), highlight: lift(c.highlight, 0.44), secondary: lift(c.secondary, 0.30))
+        LyricsColors(text: lift(c.text, 0.62), highlight: lift(c.highlight, 0.44), secondary: lift(c.secondary, 0.30), accent: c.accent.map { lift($0, 0.44) })
     }
 
     static func isRTL(_ words: [LyricsTrack.Word]) -> Bool {

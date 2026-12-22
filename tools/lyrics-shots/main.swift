@@ -9,7 +9,7 @@ guard let first = args.first, !first.hasPrefix("--") else { print("usage: run.sh
 let out = URL(fileURLWithPath: args.removeFirst(), isDirectory: true)
 var styles = LyricsStyle.allCases, times: [Double] = [1.6, 4.6, 8.2, 11.2, 14.4, 17.6, 20.8, 23.6, 27.2]
 var size = CGSize(width: 1600, height: 1000), scale: CGFloat = 1, type: CGFloat = 1, font = LyricsFont.system
-var stress = false, bounds = false
+var stress = false, whole = false, bounds = false
 var icons = true, still = false, sheet = false, bench = false, check = false, lineTimed = false
 var overDesktop = false, artwork = LyricsDemo.artwork
 while !args.isEmpty {
@@ -28,8 +28,9 @@ while !args.isEmpty {
     case "--sheet": sheet = true
     case "--bench": bench = true
     case "--check": check = true
+    case "--feel": break
     case "--line-timed": lineTimed = true
-    case "--track": stress = args.removeFirst() == "stress"
+    case "--track": let v = args.removeFirst(); stress = v == "stress"; whole = v == "song"
     case "--bounds": bounds = true
     case "--over-desktop": overDesktop = true
     case "--artwork":
@@ -40,8 +41,8 @@ while !args.isEmpty {
 }
 try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
 
-var track = stress ? LyricsStress.track : LyricsDemo.track
-let duration = stress ? LyricsStress.duration : LyricsDemo.duration
+var track = stress ? LyricsStress.track : whole ? LyricsWhole.track : LyricsDemo.track
+let duration = stress ? LyricsStress.duration : whole ? LyricsWhole.duration : LyricsDemo.duration
 if lineTimed {
     let l = track.lines
     track = LyricsTrack(lines: l.indices.map { LyricsTrack.estimatingWords(l[$0].text, start: l[$0].start, next: $0 + 1 < l.count ? l[$0 + 1].start : l[$0].end + 2) },
@@ -76,6 +77,17 @@ func save(_ i: CGImage, _ name: String) {
     let url = out.appendingPathComponent(name)
     try! NSBitmapImageRep(cgImage: i).representation(using: .png, properties: [:])!.write(to: url)
     print(url.path)
+}
+
+if CommandLine.arguments.contains("--feel") {
+    let f = LyricsFeel(track)
+    for (i, l) in track.lines.enumerated() {
+        print(String(format: "%6.2f ", l.start) + (f.chorus[i] ? "CHORUS " : "       ") + zip(l.words, f.voices[i]).map { $0.text + ($1.held > 0 ? String(format: "[%.2f]", $1.held) : "") }.joined(separator: " "))
+    }
+    for r in f.rests { print(String(format: "rest %.2f to %.2f", r.start, r.end)) }
+    for t in stride(from: 0.0, to: duration, by: 4) { print(String(format: "t %.0f lift %.2f calm %.2f", t, f.lift(at: t), f.calm(at: t))) }
+    print("accent \(String(describing: context.colors.accent)) highlight \(context.colors.highlight)")
+    exit(0)
 }
 
 var failed = false

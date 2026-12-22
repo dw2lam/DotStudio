@@ -81,6 +81,8 @@ enum LyricsStyle: String, Codable, CaseIterable, Identifiable {
     var takesAppearance: Bool { family != .phone }
     /// Draws the song's cover over the whole screen itself: "Behind the lyrics" has no effect.
     var usesArtwork: Bool { family == .cover }
+    /// Gets the cover to draw with, if only as a small picture on its screen.
+    var takesArtwork: Bool { usesArtwork || self == .thread || self == .notices }
 }
 
 enum LyricsFont: String, Codable, CaseIterable, Identifiable {
@@ -201,6 +203,8 @@ struct LyricsColors: Equatable {
     var text: RGBA
     var highlight: RGBA
     var secondary: RGBA
+    /// The cover's second colour, for the chorus (nil: it has only one to speak of).
+    var accent: RGBA? = nil
 
     static let standard = LyricsColors(text: RGBA(0.96, 0.96, 0.97), highlight: RGBA(1.0, 0.42, 0.36), secondary: RGBA(0.50, 0.51, 0.55))
 
@@ -213,10 +217,23 @@ struct LyricsColors: Equatable {
             RGBA(a.r + (b.r - a.r) * k, a.g + (b.g - a.g) * k, a.b + (b.b - a.b) * k)
         }
         guard let v = palette.max(by: { chroma($0) < chroma($1) }), chroma(v) > 0.12 else { return nil }
-        let top = max(v.r, v.g, v.b, 0.01)
-        var h = RGBA(v.r / top, v.g / top, v.b / top)
         let white = RGBA(1, 1, 1)
-        for _ in 0..<12 where luma(h) < 0.38 { h = mix(h, white, 0.08) }
-        return LyricsColors(text: mix(white, h, 0.10), highlight: h, secondary: mix(RGBA(0.48, 0.48, 0.50), h, 0.22))
+        /// As bright as it goes, then paler until it reads on black.
+        func lifted(_ v: RGBA) -> RGBA {
+            let top = max(v.r, v.g, v.b, 0.01)
+            var h = RGBA(v.r / top, v.g / top, v.b / top)
+            for _ in 0..<12 where luma(h) < 0.38 { h = mix(h, white, 0.08) }
+            return h
+        }
+        /// Round the colour wheel, 0…1.
+        func hue(_ c: RGBA) -> Double {
+            let hi = max(c.r, c.g, c.b), d = max(chroma(c), 0.0001)
+            let h = hi == c.r ? (c.g - c.b) / d : hi == c.g ? 2 + (c.b - c.r) / d : 4 + (c.r - c.g) / d
+            return (h / 6 + 1).truncatingRemainder(dividingBy: 1)
+        }
+        let h = lifted(v)
+        let second = palette.filter { chroma($0) > 0.12 }.map(lifted).filter { let d = abs(hue($0) - hue(h)); return min(d, 1 - d) > 0.09 && chroma($0) > 0.2 }
+            .max { chroma($0) < chroma($1) }
+        return LyricsColors(text: mix(white, h, 0.10), highlight: h, secondary: mix(RGBA(0.48, 0.48, 0.50), h, 0.22), accent: second)
     }
 }
