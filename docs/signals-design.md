@@ -174,12 +174,12 @@ burn-in from static data; hosts disagreeing (non-defaulted `live` + self-test); 
 
 New: Shared/Signals/{Signal.swift (types, BuiltInSignals, SignalState + freshness + activeRule),
 PlayRule.swift (Condition/Clause/Op, RuleEngine.matches/decide), SignalFeed.swift (FileStamp
-reader like WeatherFeed)}, Shared/Signals/Fetch/SignalFetch.swift (SignalPolicy.validate,
+reader like WeatherFeed)}, Shared/Signals/Fetch/{SignalPolicy,SignalDocument,SignalFetch}.swift (SignalPolicy.validate,
 SignalFetcher.fetch: session, caps, redirect delegate, JSON Pointer, scale/offset — app + MCP only;
 project.yml saver excludes "Signals/Fetch/**"), App/Signals/{SignalKeychain.swift,
 SignalService.swift (ObservableObject sibling of WeatherService: schedules, built-ins, decide every
 60 s + on change, writes signal-values.json on change + lease refresh)}, MCP/ToolsSignals.swift,
-Guides/signals.md, App/SignalsSettingsSection.swift, App/WhenRules.swift.
+Guides/signals.md, App/SignalsSettingsSection.swift, App/SignalEditorSheet.swift, App/WhenRules.swift.
 Changed: Shared/Preset.swift (Library.signals/rules), Shared/Playback.swift (overlay, precedence
 comment), Shared/DisplayPins.swift, Shared/AI/LibraryEdits.swift (pruneRules, upsert/delete
 signal/rule), Shared/AI/AIBridge.swift (ops upsertSignal/deleteSignal/testSignal/upsertRule/
