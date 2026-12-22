@@ -31,4 +31,12 @@ enum LyricsWhole {
         }
         return LyricsTrack(lines: lines, timing: .word, source: nil).normalized()
     }()
+    /// The same with 6 s more before it, so the song's title is up for a while.
+    static let late: LyricsTrack = {
+        let lines = track.lines.map { l -> LyricsTrack.Line in
+            let words = l.words.map { LyricsTrack.Word(text: $0.text, start: $0.start + 6, end: $0.end + 6) }
+            return .init(start: l.start + 6, end: l.end + 6, words: words)
+        }
+        return LyricsTrack(lines: lines, timing: .word, source: nil)
+    }()
 }

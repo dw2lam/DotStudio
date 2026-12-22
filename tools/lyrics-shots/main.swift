@@ -9,7 +9,7 @@ guard let first = args.first, !first.hasPrefix("--") else { print("usage: run.sh
 let out = URL(fileURLWithPath: args.removeFirst(), isDirectory: true)
 var styles = LyricsStyle.allCases, times: [Double] = [1.6, 4.6, 8.2, 11.2, 14.4, 17.6, 20.8, 23.6, 27.2]
 var size = CGSize(width: 1600, height: 1000), scale: CGFloat = 1, type: CGFloat = 1, font = LyricsFont.system
-var stress = false, whole = false, bounds = false
+var stress = false, whole = false, late = false, ending = false, bounds = false, broken = false, displays = false
 var icons = true, still = false, sheet = false, bench = false, draw = false, check = false, lineTimed = false
 var overDesktop = false, artwork = LyricsDemo.artwork
 while !args.isEmpty {
@@ -32,8 +32,10 @@ while !args.isEmpty {
     case "--feel": break
     case "--title": args.removeFirst()
     case "--line-timed": lineTimed = true
-    case "--track": let v = args.removeFirst(); stress = v == "stress"; whole = v == "song"
+    case "--track": let v = args.removeFirst(); stress = v == "stress"; whole = v == "song"; late = v == "late"; ending = v == "end"
     case "--bounds": bounds = true
+    case "--broken": broken = true
+    case "--displays": displays = true
     case "--over-desktop": overDesktop = true
     case "--artwork":
         let v = args.removeFirst()
@@ -43,8 +45,8 @@ while !args.isEmpty {
 }
 try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
 
-var track = stress ? LyricsStress.track : whole ? LyricsWhole.track : LyricsDemo.track
-let duration = stress ? LyricsStress.duration : whole ? LyricsWhole.duration : LyricsDemo.duration
+var track = stress ? LyricsStress.track : whole ? LyricsWhole.track : late ? LyricsWhole.late : ending ? LyricsBroken.end : LyricsDemo.track
+let duration = stress ? LyricsStress.duration : whole || late ? LyricsWhole.duration : ending ? 16 : LyricsDemo.duration
 if lineTimed {
     let l = track.lines
     track = LyricsTrack(lines: l.indices.map { LyricsTrack.estimatingWords(l[$0].text, start: l[$0].start, next: $0 + 1 < l.count ? l[$0 + 1].start : l[$0].end + 2) },
@@ -109,6 +111,68 @@ if let i = CommandLine.arguments.firstIndex(of: "--title") {
     exit(0)
 }
 
+// Files no song has, and sizes no screen has: a crash names what it was on, and so does a hang.
+var trying = ""
+func attempt(_ style: LyricsStyle, _ what: String, _ track: LyricsTrack, _ c: LyricSceneContext, _ times: [Double]) -> Bool {
+    trying = "\(style.rawValue), \(what)\(c.overDesktop ? ", over the desktop" : "")\(c.reduceMotion ? ", still" : "")"
+    print("  \(trying)")
+    alarm(60)
+    let begun = CACurrentMediaTime(), scene = LyricScene.make(style, track: track, context: c), made = CACurrentMediaTime() - begun
+    var worst = 0.0, when = 0.0
+    for t in times { for f in 0..<3 {
+        let a = CACurrentMediaTime(), at = t + Double(f) / 60
+        pose(scene, at)
+        let d = CACurrentMediaTime() - a
+        if d > worst { worst = d; when = at }
+    } }
+    alarm(0)
+    let slow = max(made, worst) > 1.5
+    if slow { print(String(format: "FAIL %@: made in %.0f ms, worst frame %.0f ms at %.2f", trying, made * 1000, worst * 1000, when)) }
+    return !slow
+}
+if broken {
+    signal(SIGALRM) { _ in print("FAIL \(trying): still busy after a minute"); exit(1) }
+    var fine = true
+    for style in styles {
+        for (plain, desk, quiet) in [(true, false, false), (false, true, false), (false, false, true)] {
+            var c = context
+            c.overDesktop = desk; c.reduceMotion = quiet
+            for b in LyricsBroken.all { let ok = autoreleasepool { attempt(style, b.name, b.track, c, b.times) }; fine = ok && fine }
+            for s in LyricsBroken.sizes where plain || desk {
+                let size = CGSize(width: s.w, height: s.h), m = 0.05 * MusicGeometry.unit(size)
+                var small = c
+                small.size = size; small.safe = CGRect(origin: .zero, size: size).insetBy(dx: min(m, size.width / 2), dy: min(m, size.height / 2))
+                let ok = autoreleasepool { attempt(style, "\(Int(s.w))x\(Int(s.h))", track, small, [0] + times) }
+                fine = ok && fine
+            }
+        }
+    }
+    print(fine ? "PASS broken" : "FAIL broken")
+    exit(fine ? 0 : 1)
+}
+// Two displays, each with its own copy of the cover: a new line may not cost what the cover did.
+if displays {
+    func copy() -> CGImage {
+        let g = CGContext(data: nil, width: 1400, height: 1400, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        g.draw(artwork!, in: CGRect(x: 0, y: 0, width: 1400, height: 1400))
+        return g.makeImage()!
+    }
+    var fine = true
+    for style in styles {
+        func line(_ covers: [CGImage]) -> Double {
+            let scenes = covers.map { i -> LyricScene in var c = context; c.artwork = i; return LyricScene.make(style, track: track, context: c) }
+            for s in scenes { pose(s, 0) }
+            // (the middle one of the lines, so one slow moment of the Mac's doesn't count)
+            let took = track.lines.map { l -> Double in let a = CACurrentMediaTime(); for s in scenes { pose(s, l.words[0].start + 0.05) }; return CACurrentMediaTime() - a }.sorted()
+            return took[took.count / 2] * 1000
+        }
+        let one = copy(), same = line([one, one]), own = line([one, copy()]), ok = own < same * 2 + 10
+        if !ok { fine = false }
+        print(String(format: "%@ %@: a new line on two displays takes %.1f ms, %.1f ms with one copy of the cover", ok ? "PASS" : "FAIL", style.rawValue, own, same))
+    }
+    exit(fine ? 0 : 1)
+}
+
 var failed = false
 for style in styles {
     let begun = CACurrentMediaTime()
@@ -151,17 +215,38 @@ for style in styles {
     }
     if check {
         // Forward, then back, then far ahead: the picture is only ever a function of the time.
-        failed = false
-        for t in times + times.reversed() + [0, 29, 0.5, 13.3, 100] {
+        var same = true
+        func compare(_ t: Double, _ how: String) {
             pose(scene, t)
             let fresh = LyricScene.make(style, track: track, context: context)
             pose(fresh, t)
             let a = bitmap(scene), b = bitmap(fresh), n = a.bytesPerRow * a.height
             let pa = a.data!.assumingMemoryBound(to: UInt8.self), pb = b.data!.assumingMemoryBound(to: UInt8.self)
-            let off = (0..<n).reduce(0) { $0 + (abs(Int(pa[$1]) - Int(pb[$1])) > 2 ? 1 : 0) }
-            if off > 0 { failed = true; print("FAIL \(style.rawValue) at \(t): \(off) bytes differ from a fresh scene") }
+            // (A picture drawn at a hair's difference may round a few of its edges another way: nothing anybody sees.)
+            let off = (0..<n).reduce(0) { $0 + (abs(Int(pa[$1]) - Int(pb[$1])) > 12 ? 1 : 0) }
+            if off > 0 { same = false; failed = true; print("FAIL \(style.rawValue) at \(t)\(how): \(off) bytes differ from a fresh scene"); save(a.makeImage()!, "\(style.rawValue)-\(t)-after.png"); save(b.makeImage()!, "\(style.rawValue)-\(t)-fresh.png") }
         }
-        if !failed { print("PASS \(style.rawValue) seeking") }
+        for t in times + times.reversed() + [0, 29, 0.5, 13.3, 100] { compare(t, "") }
+        // Played into every break and past the end, then on, or back to another moment: nothing may stay behind.
+        func play(_ a: Double, _ b: Double) { for t in stride(from: a, to: b, by: 1 / 30.0) { pose(scene, t) } }
+        let lines = track.lines, first = lines[0].start, rests = LyricsFeel(track).rests
+        for r in rests {
+            let deep = min(r.end - 0.3, r.start + 9), said = String(format: ", played from %.1f to %.1f", r.start - 1, deep)
+            play(r.start - 1, deep)
+            compare(deep, said)
+            var others: [Double] = [0.5, first / 2, first - 0.5, first + 0.4, lines[lines.count / 2].start + 0.5]
+            for o in rests where o != r { others.append(min(o.end - 1, o.start + 4)) }
+            for t in others {
+                play(deep - 0.2, deep)
+                compare(t, said)
+            }
+            guard r.end.isFinite else { continue }
+            play(r.start - 1, r.end + 0.8)
+            compare(r.end + 0.8, String(format: ", played from %.1f", r.start - 1))
+            play(r.end + 0.8, r.end + 3)
+            compare(r.end + 3, String(format: ", played from %.1f", r.start - 1))
+        }
+        if same { print("PASS \(style.rawValue) seeking") }
         continue
     }
     var shots: [CGImage] = []

@@ -96,7 +96,8 @@ final class WalkLyricScene: LyricScene {
             map = CGRect(x: (c.safe.midX - size.width / 2).rounded(), y: (c.safe.midY - size.height / 2).rounded(), width: size.width.rounded(), height: size.height.rounded())
             safe = map.insetBy(dx: 0.04 * unit, dy: 0.04 * unit)
         } else { map = CGRect(origin: .zero, size: c.size); safe = c.safe; unit = c.unit }
-        city = PhoneCity.make(size: map.size, unit: unit, scale: c.scale, seed: c.seed)
+        // (Larger blocks where the view is a strip far longer than any display, or it would take thousands of them.)
+        city = PhoneCity.make(size: map.size, unit: max(unit, max(map.width, map.height) / 12), scale: c.scale, seed: c.seed)
         super.init(track: track, context: c)
         guard !track.lines.isEmpty else { return }
         let u = unit, s = safe, small = min(max(c.typeScale, 0.8), 1.25)
@@ -979,7 +980,8 @@ final class WalkLyricScene: LyricScene {
             a.posed = (zoom, o)
             for (l, w) in zip(a.strokes, a.widths) { l.lineWidth = w / k }
             // The stops keep their size on the screen; the more of them, the smaller.
-            let q = 1 + (a.pinSize - 1) * up, d = 0.0225 * u * q, all = CGMutablePath()
+            // (With Reduce Motion the view is there at once, and so is their size.)
+            let q = 1 + (a.pinSize - 1) * (still ? 1 : up), d = 0.0225 * u * q, all = CGMutablePath()
             for i in 0...a.stop { let p = project(stops[i].pin); all.addEllipse(in: CGRect(x: p.x - d / 2, y: p.y - d / 2, width: d, height: d)) }
             a.pins.path = all; a.pins.lineWidth = 0.0054 * u * q
             a.goal.size(q, q)

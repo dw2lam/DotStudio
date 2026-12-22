@@ -284,6 +284,8 @@ private enum Cut {
     static func halos(_ words: [(path: CGPath, box: CGRect)], em: CGFloat, color: RGBA) -> [CALayer] {
         let pad = 0.52 * em, k = 13 / em, frames = words.map { $0.box.insetBy(dx: -pad, dy: -pad) }
         let w = max(Int(((frames.map(\.width).max() ?? 1) * k).rounded(.up)), 1), rows = frames.map { max(Int(($0.height * k).rounded(.up)), 1) }, h = max(rows.reduce(0, +), 1)
+        // A page of words on one line, or one as long as a page, would take gigabytes: those go without.
+        guard w * h < 4_000_000 else { return frames.map { let l = CALayer(); l.bounds = $0; return l } }
         let c = context(w, h)
         c.setFillColor(color.cg)
         var y = 0
@@ -608,6 +610,8 @@ final class TilesLyricScene: LyricScene {
     private let title: CALayer?
     private let hall = CALayer(), front = CALayer(), light: CALayer?
     private let litNow: CGImage, litChorus: CGImage
+    /// The cover's shadow, kept: another display with its own copy of the cover has taken `CutCover.last` by the next line.
+    private let shadow: RGBA
     private var rows: [Int: Row] = [:]
     /// Every word's start, in order, with the steps taken before it.
     private var beats: [(at: Double, step: Double, before: Double)] = []
@@ -628,6 +632,7 @@ final class TilesLyricScene: LyricScene {
         title = desk ? nil : cutTitle(context, colors)
         let cover = CutCover.of(context)
         litNow = cover.lit(colors.highlight); litChorus = cover.lit(accent)
+        shadow = cover.shadow
         light = desk ? nil : Cut.picture(cover.light, CGRect(x: context.safe.midX - 0.30 * u, y: context.safe.midY - 0.30 * u, width: 0.60 * u, height: 0.60 * u))
         count = LyricsCountIn(radius: 0.017 * u, color: colors.text, track: RGBA(1, 1, 1, 0.36), scale: context.scale, still: context.reduceMotion)
         let dots = CGPath(roundedRect: count.layer.bounds, cornerWidth: 0.02 * u, cornerHeight: 0.02 * u, transform: nil)
@@ -783,7 +788,7 @@ final class TilesLyricScene: LyricScene {
         r.layer.bounds = CGRect(origin: .zero, size: context.size)
         r.layer.anchorPoint = CGPoint(x: mid.x / max(context.size.width, 1), y: mid.y / max(context.size.height, 1))
         r.layer.position = mid
-        let shades = Cut.halos(b.words.map { ($0.path, $0.box) }, em: CutBlock.ref, color: CutCover.of(context).shadow), k = b.size / CutBlock.ref
+        let shades = Cut.halos(b.words.map { ($0.path, $0.box) }, em: CutBlock.ref, color: shadow), k = b.size / CutBlock.ref
         for ((o, at), h) in zip(zip(b.words, b.origins), shades) {
             let l = LyricsText.layer(o, color: colors.highlight, scale: context.scale)
             for x in [l, h] { x.opacity = 0; x.isHidden = true }
@@ -886,7 +891,7 @@ final class SlicesLyricScene: LyricScene {
         cText = colors.text.cg; cNow = colors.highlight.cg; cAccent = accent.cg
         let u = context.unit, size = context.size, desk = context.overDesktop
         if desk {
-            let s = min(0.66 * u, context.safe.width * 0.8, context.safe.height * 0.8)
+            let s = max(min(0.66 * u, context.safe.width * 0.8, context.safe.height * 0.8), 1)
             area = CGRect(x: (context.safe.midX - s / 2).rounded(), y: (context.safe.midY - s / 2).rounded(), width: s.rounded(), height: s.rounded())
             side = area.width
             reach = min(0.12 * u, max((context.safe.height - s) / 2, 0))
@@ -931,6 +936,7 @@ final class SlicesLyricScene: LyricScene {
         var edges: [CGFloat], blade: CGFloat
         if v || context.overDesktop {
             edges = split(lo, hi) + [hi]
+            if edges.count < 2 { edges = [lo, hi] }     // (a picture a point wide)
             let aim = v ? block.origins[0].x + block.width(0) / 2 : block.rows[0].base + 0.34 * block.size
             blade = edges.dropFirst().dropLast().min { abs($0 - aim) < abs($1 - aim) } ?? aim
         } else {
@@ -1300,6 +1306,8 @@ final class OrbitLyricScene: LyricScene {
     private let stage = CALayer(), record = CALayer(), plate = CALayer(), glow: CALayer, ringsHost = CALayer(), echoHost = CALayer()
     private var waves: [CALayer] = []
     private let waveNow: CGImage, waveChorus: CGImage
+    /// The cover's shadow, kept as Repeat keeps it.
+    private let shadow: RGBA
     private let orbits = CALayer(), rail = CAShapeLayer(), run = CAShapeLayer(), head: CALayer
     /// The part of the edge the count-in runs along: ±this from the top.
     private let sweep: Double
@@ -1328,6 +1336,7 @@ final class OrbitLyricScene: LyricScene {
         opening = fixed ? (mid, 1) : (there, (desk ? 0.82 : 1) * min(short - 0.125 * u, 0.55 * u) / disc)
         let cover = CutCover.of(context)
         waveNow = cover.wave(colors.highlight); waveChorus = cover.wave(accent)
+        shadow = cover.shadow
         head = Cut.picture(cover.light, CGRect(x: 0, y: 0, width: 0.10 * u, height: 0.10 * u))
         glow = Cut.picture(cover.glow, CGRect(x: -disc * 2.1, y: -disc * 2.1, width: disc * 4.2, height: disc * 4.2))
         let visible = fixed ? acos(Double(min(max((context.safe.minY - mid.y) / (disc * 1.055), -1), 1))) : .pi
@@ -1465,9 +1474,9 @@ final class OrbitLyricScene: LyricScene {
         while f > least, length * f / radius(f) > room { f *= 0.96 }
         while f > 1, widths.max()! * f / radius(f) > min(room, 2.3) { f *= 0.96 }
         r.radius = radius(f)
-        let way: CGFloat = Cut.isRTL(words) ? -1 : 1, shadow = desk ? CutCover.of(context).shadow : nil
+        let way: CGFloat = Cut.isRTL(words) ? -1 : 1
         func shade(_ p: CGPath, _ b: CGRect, _ at: CGPoint) -> CALayer? {
-            guard let shadow, !p.isEmpty else { return nil }
+            guard desk, !p.isEmpty else { return nil }
             let h = Cut.halo(p, box: b, em: f, color: shadow)
             h.position = at
             r.layer.insertSublayer(h, at: 0)

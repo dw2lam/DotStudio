@@ -406,11 +406,14 @@ enum PhoneKit {
         l.contents = picture(full, k) { g in
             // Drawn off the picture, so only its shadow is in it.
             let away = full.width * 3
-            g.setShadow(offset: CGSize(width: away * k, height: 0), blur: spill * k, color: CGColor(gray: 0, alpha: alpha))
+            g.setShadow(offset: CGSize(width: away * k, height: 0), blur: spill * k, color: CGColor(gray: 0, alpha: 1))
             g.setFillColor(CGColor(gray: 0, alpha: 1))
             let r = min(radius, size.width / 2, size.height / 2)
             g.addPath(CGPath(roundedRect: CGRect(x: spill - away, y: spill, width: size.width, height: size.height), cornerWidth: r, cornerHeight: r, transform: nil))
             g.fillPath()
+            // Made fainter only now: a see-through colour being filled on another thread at the same moment (Walk's city
+            // from far up) can take the place of one here, and the shadow came out orange.
+            if let p = g.data?.assumingMemoryBound(to: UInt8.self) { for i in 0..<g.bytesPerRow * g.height { p[i] = UInt8(Double(p[i]) * alpha + 0.5) } }
         }
         return l
     }

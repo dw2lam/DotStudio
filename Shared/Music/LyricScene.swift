@@ -74,6 +74,8 @@ class LyricScene {
     func render(at t: Double) {}
 
     static func make(_ style: LyricsStyle, track: LyricsTrack, context: LyricSceneContext) -> LyricScene {
+        guard !track.lines.isEmpty else { return LyricScene(track: track, context: context) }
+        let track = bounded(track)
         switch style {
         case .drift: return DriftLyricScene(track: track, context: context)
         case .lens: return LensLyricScene(track: track, context: context)
@@ -94,6 +96,27 @@ class LyricScene {
         case .walk: return WalkLyricScene(track: track, context: context)
         case .notices: return NoticesLyricScene(track: track, context: context)
         }
+    }
+}
+
+private extension LyricScene {
+    /// What there's room and time for of a track from a broken file. Styles set every letter and work their motion out
+    /// second by second to the end, so times years away come back to within ten minutes of the last word, and a page on
+    /// one line stops where a screen would be full. A song's own words and times are as they came.
+    static func bounded(_ track: LyricsTrack) -> LyricsTrack {
+        let first = -600.0, last = max(min(track.lines.last?.words.last?.start ?? 0, 6 * 3600), 0) + 600
+        func near(_ x: Double) -> Double { x < last ? max(x, first) : last }
+        var out = track
+        for i in out.lines.indices {
+            var room = 1500, words: [LyricsTrack.Word] = []
+            for w in out.lines[i].words.prefix(300) where room > 0 {
+                let long = w.text.unicodeScalars.count, most = min(300, room)
+                words.append(.init(text: long > most ? String(String.UnicodeScalarView(w.text.unicodeScalars.prefix(most))) : w.text, start: near(w.start), end: near(w.end)))
+                room -= long
+            }
+            out.lines[i] = .init(start: near(out.lines[i].start), end: near(out.lines[i].end), words: words)
+        }
+        return out
     }
 }
 

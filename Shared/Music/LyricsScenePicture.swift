@@ -1961,9 +1961,10 @@ private final class BranchPicture: PictureScene {
             p.layer.size(1, turn: CGFloat(p.phase + 0.8 * sin(t * 0.9 + p.phase)))
             p.layer.fade(air * p.light * min(1, sin(y * .pi) * 3))
         }
+        // (It lies over the title too, and the song may have gone back to its start.)
+        if back == nil, plant != nil { plant!.picture.removeFromSuperlayer(); plant = nil }
         guard opening > 0 else { return }
         if let back { whole(back, t); return }
-        if plant != nil { plant!.picture.removeFromSuperlayer(); plant = nil }
         view.move(.zero); view.size(1)
         climb(t, onStage(t) ?? 0)
     }
@@ -2937,7 +2938,9 @@ private final class ConstellationPicture: PictureScene {
             let rows = min(least + pass, max(most, least), n)
             let deal = Self.rows(ws.map { $0 * 0.8 }, space: gap, rows: rows)
             best = Chart()
-            for _ in 0..<(n == 1 ? 1 : 60) {
+            // (Fewer tries at a line far longer than anybody sings: each takes longer, and none has room.)
+            let tries = n == 1 ? 1 : n <= 40 ? 60 : max(96_000 / (n * n), 1)
+            for _ in 0..<tries {
                 let c = chart(os, rows: deal, area: area, gap: gap, &seed, rtl: rtl)
                 if c.cost < best.cost { best = c }
                 if best.clashes == 0, best.knots == 0 { break }
@@ -3187,7 +3190,7 @@ private final class ConstellationPicture: PictureScene {
             let k = CGFloat(a), far = CGFloat(pow(0.50, a))
             f.layer.move(CGPoint(x: f.recede.x * k * (1 + 0.35 * k), y: f.recede.y * k * (1 + 0.2 * k)))
             f.layer.size(far, turn: f.turn * k)
-        }
+        } else { f.layer.move(.zero); f.layer.size(1) }       // (it may be coming from among the others, small)
         pose(f, i, t)
     }
 
