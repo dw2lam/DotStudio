@@ -588,14 +588,14 @@ final class ThreadLyricScene: LyricScene {
     private var bubbles: [Bubble] = []
     private var starts: [Double] = []
     private var deck: PhoneDeck<Node>!
-    private let header = CALayer(), typing = CALayer()
+    private let header = CALayer(), headerBack = CALayer(), typing = CALayer()
     private var typingBody: CAGradientLayer!, typingTail: [CAShapeLayer] = []
     private var dots: [CALayer] = [], ready: [CALayer] = []
-    private var column = CGRect.zero, floor: CGFloat = 0, dotsHeight: CGFloat = 0, small: CGFloat = 0, lid: CGFloat = 0
+    private var column = CGRect.zero, floor: CGFloat = 0, dotsHeight: CGFloat = 0, small: CGFloat = 0, lid: CGFloat = 0, clear: CGFloat = 0
     private var pages: PhonePages?
     private var tones: (mine: [CGColor], theirs: [CGColor]) = ([], [])
     /// The song itself, sent when it's over.
-    private var coda: (size: CGSize, top: CGFloat, advance: CGFloat, at: Double, mine: Bool)?
+    private var coda: (size: CGSize, top: CGFloat, advance: CGFloat, at: Double, mine: Bool, alone: Bool)?
     private var codaLayer: CALayer?
     private static let lead = 0.16
 
@@ -610,6 +610,7 @@ final class ThreadLyricScene: LyricScene {
         floor = s.minY + 0.030 * s.height
         dotsHeight = plain * 1.84
         lid = 0.078 * u * min(max(c.typeScale, 0.85), 1.15)
+        clear = lid + (c.overDesktop ? small * 0.6 : 0)      // the header's ground hangs a little lower
         tones = ((0..<64).map { Ink.mine.bottom.mixed(Ink.mine.top, Double($0) / 63).cg }, (0..<64).map { Ink.theirs.bottom.mixed(Ink.theirs.top, Double($0) / 63).cg })
 
         var coin = LyricsSeed(c.seed, 1)
@@ -663,8 +664,11 @@ final class ThreadLyricScene: LyricScene {
             starts.append(dots ?? at)
         }
         if let r = feel.rests.last, r.isLast, let last = bubbles.last {
-            let art = min(0.36 * u, s.height * 0.42, wide * 0.5), size = CGSize(width: art, height: art + small * 4.4), gap = 0.036 * u
-            coda = (size, y + gap, size.height + gap, r.start + 2.2, !last.mine)
+            // This picture stays up, so the last line rests whole above the song, or goes when there's no room for both.
+            let gap = 0.036 * u, room = s.maxY - clear - (last.reaction == nil ? 0.012 : 0.036) * u - floor - last.size.height - (last.delivered ? small * 1.7 : 0) - gap - small * 4.4
+            let most = min(0.36 * u, s.height * 0.42, wide * 0.5), art = room > most * 0.62 ? min(most, room) : most
+            let size = CGSize(width: art, height: art + small * 4.4)
+            coda = (size, y + gap, size.height + gap, r.start + 2.2, !last.mine, art > room)
         }
         if c.reduceMotion {
             var sizes = bubbles.map { $0.advance + ($0.delivered ? small * 1.7 : 0) }
@@ -692,8 +696,10 @@ final class ThreadLyricScene: LyricScene {
         disc.position = CGPoint(x: x + d / 2, y: y0)
         name.position = CGPoint(x: x + all - words + name.bounds.width / 2, y: who == nil ? y0 : y0 + small * 0.68)
         who?.position = CGPoint(x: x + all - words + (who?.bounds.width ?? 0) / 2, y: y0 - small * 0.72)
-        header.addSublayer(PhoneKit.ground(CGRect(x: x - small * 0.3, y: s.maxY - d - small * 0.3, width: all + small * 1.4, height: d + small * 0.6), radius: d, c))
+        headerBack.addSublayer(PhoneKit.ground(CGRect(x: x - small * 0.3, y: s.maxY - d - small * 0.3, width: all + small * 1.4, height: d + small * 0.6), radius: d, c))
         for l in [disc, name, who] { if let l { header.addSublayer(l) } }
+        // On its own stage the thread runs over the header's ground, which would nibble a passing reaction; over the desktop the name needs it on top.
+        root.insertSublayer(headerBack, at: c.overDesktop ? UInt32(root.sublayers?.count ?? 0) : 0)
         root.addSublayer(header)
 
         let h = dotsHeight
@@ -771,7 +777,8 @@ final class ThreadLyricScene: LyricScene {
 
     /// The song as a message: its cover, its name and who it's by.
     private func makeCoda(_ size: CGSize, mine: Bool) -> CALayer {
-        let c = context, l = CALayer(), r = small * 1.1, foot = size.height - size.width, pad = small * 0.9
+        let c = context, l = CALayer(), r = small * 1.1, foot = size.height - size.width
+        let type = small * min(1, size.width / (0.27 * c.unit)), pad = type * 0.9      // a small card has small print, not a cut title
         l.bounds = CGRect(origin: .zero, size: size)
         l.anchorPoint = CGPoint(x: mine ? 1 : 0, y: 0)
         let tone = mine ? Ink.mine : Ink.theirs
@@ -784,10 +791,10 @@ final class ThreadLyricScene: LyricScene {
         art.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         art.position = CGPoint(x: size.width / 2, y: foot + size.width / 2)
         l.addSublayer(body); l.addSublayer(art)
-        let name = PhoneKit.label(c.title, size: small * 1.22, weight: .semibold, color: Ink.text, scale: c.scale, width: size.width - 2 * pad)
-        let who = PhoneKit.label(c.artist, size: small, weight: .medium, color: RGBA(1, 1, 1, 0.66), scale: c.scale, width: size.width - 2 * pad)
-        name.position = CGPoint(x: pad + name.bounds.width / 2, y: foot / 2 + (c.artist.isEmpty ? 0 : small * 0.70))
-        who.position = CGPoint(x: pad + who.bounds.width / 2, y: foot / 2 - small * 0.78)
+        let name = PhoneKit.label(c.title, size: type * 1.22, weight: .semibold, color: Ink.text, scale: c.scale, width: size.width - 2 * pad)
+        let who = PhoneKit.label(c.artist, size: type, weight: .medium, color: RGBA(1, 1, 1, 0.66), scale: c.scale, width: size.width - 2 * pad)
+        name.position = CGPoint(x: pad + name.bounds.width / 2, y: foot / 2 + (c.artist.isEmpty ? 0 : type * 0.70))
+        who.position = CGPoint(x: pad + who.bounds.width / 2, y: foot / 2 - type * 0.78)
         l.addSublayer(name); if !c.artist.isEmpty { l.addSublayer(who) }
         return l
     }
@@ -817,7 +824,8 @@ final class ThreadLyricScene: LyricScene {
         guard !bubbles.isEmpty else { return }
         let c = context, u = c.unit, s = c.safe, still = c.reduceMotion
         let n = started(starts, t), now = n - 1
-        header.fade(PhoneKit.arrival(t, first: track.lines[0].start))
+        let arrived = PhoneKit.arrival(t, first: track.lines[0].start)
+        header.fade(arrived); headerBack.fade(arrived)
         // How far the thread has been pushed up, for the bubble `i`: each arrival shoves the one
         // above it, and the shove takes a moment to travel up the stack.
         let from = max(n - 9, 0), last = bubbles[..<n].last
@@ -867,7 +875,8 @@ final class ThreadLyricScene: LyricScene {
                 if let next { shade = 1 - LyricsEase.ramp(t, from: comes(next), 0.14) }
             } else {
                 top = floor + scroll(i) - b.top
-                shade = LyricsEase.smooth(1 + Double((s.maxY - lid - (b.reaction == nil ? 0.008 : 0.014) * u - top) / (0.034 * u)))
+                shade = LyricsEase.smooth(1 + Double((s.maxY - clear - (b.reaction == nil ? 0.008 : 0.014) * u - top) / (0.034 * u)))
+                if sent, let coda, coda.alone { shade *= 1 - LyricsEase.ramp(t, from: coda.at, 0.4) }
             }
             e.layer.fade(shade * quiet)
             guard shade > 0 else { continue }
@@ -905,7 +914,11 @@ final class ThreadLyricScene: LyricScene {
                 r.put(CGPoint(x: b.mine ? body.minX + d * 0.02 : body.maxX - d * 0.02, y: body.maxY + d * 0.04))
                 r.size(CGFloat(0.3 + 0.7 * k), CGFloat(0.3 + 0.7 * k))
             }
-            if let l = node.stamp { l.put(CGPoint(x: s.midX, y: top + (b.advance - b.size.height) - b.stampHeight * 0.55)); l.fade(LyricsEase.ramp(t, from: b.stampAt, 0.3)) }
+            if let l = node.stamp {      // it runs ahead of its bubble, so it's gone before it reaches the song's name
+                let y = top + (b.advance - b.size.height) - b.stampHeight * 0.55
+                l.put(CGPoint(x: s.midX, y: y))
+                l.fade(LyricsEase.ramp(t, from: b.stampAt, 0.3) * (pages == nil ? LyricsEase.smooth(Double((s.maxY - clear - small * 0.8 - y) / (0.03 * u))) : 1))
+            }
             if let l = node.delivered {
                 l.put(CGPoint(x: side - l.bounds.width / 2 - small * 0.2, y: top - b.size.height - small * 0.95))
                 l.fade(LyricsEase.ramp(t, from: b.line.end + 0.4, 0.3))
