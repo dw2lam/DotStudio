@@ -410,6 +410,8 @@ extension MusicSelfTest {
                 overlay.update(mode: p.overlay, music: files, settings: spec, animated: false)
                 func picture(_ t: Double) -> Data? {
                     let s = files.state!
+                    // Laid out first: a layout pass while it's drawn would move the song on by the time gone since.
+                    overlay.layoutIfNeeded()
                     overlay.lyricsFrame(now: Date(timeIntervalSince1970: (s.positionAt ?? 0) + t - (s.position ?? 0) - (s.lyricsOffset ?? 0)))
                     guard let c = CGContext(data: nil, width: 640, height: 400, bitsPerComponent: 8, bytesPerRow: 2560,
                                             space: MusicArtImage.srgb, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
