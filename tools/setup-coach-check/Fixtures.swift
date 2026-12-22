@@ -340,6 +340,17 @@ func cases() -> [Case] {
                       tree: app([window(title: title, os, selected: "Screen Saver",
                                         content: [screenSaverPage(style: .imageAndLabel, scroll: 800, selected: "DotStudio")])]),
                       chosenWhenOpened: 0, page: .chooser, step: .finished))
+        // Two displays, each with its own choice: all set only when both have it
+        let picked = app([window(title: title, os, selected: "Screen Saver",
+                                 content: [screenSaverPage(style: .imageAndLabel, scroll: 800, selected: "DotStudio")])])
+        c.append(Case(name: "\(os.rawValue): picked, chosen on 1 of 2 displays → the other display", tree: picked,
+                      chosenOn: 1, chosenOf: 2, chosenWhenOpened: 0, page: .chooser, step: .openChooser, situation: .otherDisplay))
+        c.append(Case(name: "\(os.rawValue): just picked, the store still says 0 of 2 → the ring waits", tree: picked,
+                      chosenOn: 0, chosenOf: 2, chosenWhenOpened: 0, page: .chooser, step: .chooseTile, ringAround: t))
+        c.append(Case(name: "\(os.rawValue): picked, chosen on 2 of 2 displays → done", tree: picked,
+                      chosenOn: 2, chosenOf: 2, chosenWhenOpened: 1, page: .chooser, step: .finished))
+        c.append(Case(name: "\(os.rawValue): picked, the store can't be read → done", tree: picked,
+                      chosenOn: nil, chosenOf: nil, page: .chooser, step: .finished))
     }
     // 14 with an untitled window (title missing): recognised by its marks
     c.append(Case(name: "14: Screen Saver page, no window title",

@@ -87,7 +87,7 @@ extension AIBridgeHost {
         if !gated.isEmpty, !ai.allowPlaybackChanges {
             return .fail(Self.playbackOff + " (Refused: \(gated.joined(separator: ", ")) change what plays; the other settings can be sent on their own.)")
         }
-        let undo = settingsSnapshot(model)
+        let before = SettingsSnapshot(library: model.library)
         var problems: [String] = []
 
         // Library settings: the shared edit on a copy, then the touched fields, saved once —
@@ -104,6 +104,7 @@ extension AIBridgeHost {
             }
             model.library.rotation = state.library.rotation
             model.library.renderScale = state.library.renderScale
+            model.library.frameRate = state.library.frameRate
             model.library.music = state.library.music
             model.library.source = state.library.source
             // Settings › Displays (displays.*, display.<key>.<field>): the setups, the pins that
@@ -171,42 +172,68 @@ extension AIBridgeHost {
         for c in changes { changed[c.def.key] = now[c.def.key] ?? c.value }
         let what = changes.map { AppSettings.describe($0, library: model.library) }.joined(separator: "; ")
         if ai.showNotices {
-            AINoticePanel.shared.show("\(who) changed \(what)", undo: undo)
+            AINoticePanel.shared.show("\(who) changed \(what)", undo: undoing(before, model))
         }
         var msg = "Changed \(what)."
         if !problems.isEmpty { msg += " But: " + problems.joined(separator: "; ") + "." }
         return BridgeResponse(ok: true, appVersion: appVersion, message: msg, settings: changed)
     }
 
-    /// Everything update_settings can change, to put back on Undo.
-    private func settingsSnapshot(_ model: AppModel) -> () -> Void {
-        let lib = model.library
-        let wall = WallpaperController.shared.settings
+    /// Everything update_settings can change, as it is now.
+    private struct SettingsSnapshot {
+        let library: Library
+        let wallpaper = WallpaperController.shared.settings
         let menuBar = AppPresence.shared.menuBarMode
         let weather = WeatherService.shared.enabled
         let login = LoginItem.status() != .off
         let checks = UpdateController.current?.automaticallyChecks
         let installs = UpdateController.current?.automaticallyInstalls
+        var place: NamedPlace? { library.usesManualLocation ? library.manualPlace : nil }
+    }
+
+    /// Undo of the change made since `before`: only what it changed goes back, and only where the
+    /// user hasn't changed it again since (JSONValue.undo).
+    private func undoing(_ before: SettingsSnapshot, _ model: AppModel) -> () -> Void {
+        let after = SettingsSnapshot(library: model.library)
         return { [weak model] in
             guard let model else { return }
-            model.library.rotation = lib.rotation
-            model.library.renderScale = lib.renderScale
-            model.library.music = lib.music
-            model.library.source = lib.source
-            model.save()
-            if lib.usesManualLocation != model.library.usesManualLocation || lib.manualPlace != model.library.manualPlace {
-                model.setLocation(lib.usesManualLocation ? lib.manualPlace : nil)
-            }
+            let now = SettingsSnapshot(library: model.library)
+            // The wallpaper first: its displays' pins and the library's setups go back together
+            // (the setup sync must see both in step, as in updateSettings).
             let w = WallpaperController.shared
+            let wall = JSONValue.undo(before.wallpaper, after.wallpaper, now: now.wallpaper)
             if !wall.enabled, w.settings.enabled { w.stop() }
             w.update { var s = wall; s.enabled = $0.enabled; s.savedDesktopPictures = $0.savedDesktopPictures; $0 = s }
+
+            func back<T: Codable & Equatable>(_ field: WritableKeyPath<Library, T>, _ lib: inout Library) {
+                lib[keyPath: field] = JSONValue.undo(before.library[keyPath: field], after.library[keyPath: field],
+                                                     now: now.library[keyPath: field])
+            }
+            var lib = model.library
+            back(\.rotation, &lib)
+            back(\.renderScale, &lib)
+            back(\.frameRate, &lib)
+            back(\.music, &lib)
+            back(\.source, &lib)
+            back(\.displaySetups, &lib)
+            back(\.knownDisplays, &lib)
+            back(\.displayPrefs, &lib)
+            let pins = JSONValue.undo(before.library.displayStyles ?? [:], after.library.displayStyles ?? [:],
+                                      now: now.library.displayStyles ?? [:])
+            lib.displayStyles = pins.isEmpty ? nil : pins
+            if lib != model.library {
+                model.library = lib
+                model.save()
+            }
+            if before.place != after.place, now.place == after.place { model.setLocation(before.place) }
+
             if wall.enabled, !w.settings.enabled { w.setEnabled(true) }
-            if AppPresence.shared.menuBarMode != menuBar { AppPresence.shared.menuBarMode = menuBar }
-            if WeatherService.shared.enabled != weather { WeatherService.shared.enabled = weather }
-            if (LoginItem.status() != .off) != login { LoginItem.set(login) }
+            if now.menuBar == after.menuBar, now.menuBar != before.menuBar { AppPresence.shared.menuBarMode = before.menuBar }
+            if now.weather == after.weather, now.weather != before.weather { WeatherService.shared.enabled = before.weather }
+            if now.login == after.login, now.login != before.login { LoginItem.set(before.login) }
             if let u = UpdateController.current {
-                if let checks, u.automaticallyChecks != checks { u.automaticallyChecks = checks }
-                if let installs, u.automaticallyInstalls != installs { u.automaticallyInstalls = installs }
+                if let c = before.checks, now.checks == after.checks, now.checks != c { u.automaticallyChecks = c }
+                if let i = before.installs, now.installs == after.installs, now.installs != i { u.automaticallyInstalls = i }
             }
         }
     }

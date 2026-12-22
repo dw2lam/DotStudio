@@ -119,7 +119,7 @@ enum SetupProbe {
 enum LoginItem {
     /// UI shots: the status every reader sees.
     static var demoStatus: SetupSnapshot.Login?
-    /// The user unticked "Open at login" (guide or Settings): the guide stops pre-ticking it.
+    /// The answer to "Open at login" (guide, Settings, the nudge, an assistant): true = no, false = yes.
     static let declinedKey = "setupGuide.loginDeclined"
 
     private static var isRenderingShots: Bool { OffscreenCapture.isActive }
@@ -138,14 +138,16 @@ enum LoginItem {
     /// guide, the nudge, an assistant over MCP — so every reader re-reads the status.
     static let didChange = Notification.Name("com.davidlam.DotStudio.LoginItem.didChange")
 
-    /// Registers or unregisters, and remembers a "no". Returns an error message on failure.
+    /// Registers or unregisters, and remembers the answer. Returns an error message on failure.
     @discardableResult
     static func set(_ on: Bool) -> String? {
-        AppPrefs.shared.set(!on, declinedKey)
+        if !on { AppPrefs.shared.set(true, declinedKey) }
         defer { DispatchQueue.main.async { NotificationCenter.default.post(name: didChange, object: nil) } }
-        guard !isRenderingShots, demoStatus == nil else { return nil }
         do {
-            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+            if !isRenderingShots, demoStatus == nil {
+                if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+            }
+            if on { AppPrefs.shared.set(false, declinedKey) }   // a yes that failed is asked again
             return nil
         } catch {
             return "Couldn't change the login item: \(error.localizedDescription)"
@@ -157,7 +159,11 @@ enum LoginItem {
         SMAppService.openSystemSettingsLoginItems()
     }
 
-    static var wasDeclined: Bool { AppPrefs.shared.bool(declinedKey, default: false) }
+    /// "Open at login" was answered before. From then on an item that's off was turned off by the
+    /// user, here or in System Settings: the guide doesn't pre-tick it again.
+    static var wasAnswered: Bool {
+        AppPrefs.shared.bool(declinedKey, default: true) == AppPrefs.shared.bool(declinedKey, default: false)
+    }
 }
 
 // MARK: - System Settings links
@@ -180,7 +186,8 @@ final class SetupGuideModel: ObservableObject {
     static let shared = SetupGuideModel()
 
     @Published private(set) var snapshot: SetupSnapshot
-    /// "Open DotStudio at login" in the guide — ticked by default; applied by `commit()`.
+    /// "Open DotStudio at login" in the guide — ticked until it's been answered once, then as the
+    /// login item is; applied by `commit()`.
     @Published var wantsLogin: Bool { didSet { if wantsLogin != oldValue { loginTouched = true } } }
     @Published private(set) var loginError: String?
     /// Pinned (UI shots): never polls, never commits.
@@ -197,7 +204,7 @@ final class SetupGuideModel: ObservableObject {
         let s = demo ?? SetupSnapshot(installed: Installer.isInstalled, choice: .unknown, idleSeconds: nil,
                                       displaySleep: nil, login: LoginItem.status())
         snapshot = s
-        self.wantsLogin = wantsLogin ?? (s.login != .off || !LoginItem.wasDeclined)
+        self.wantsLogin = wantsLogin ?? (s.login != .off || !LoginItem.wasAnswered)
     }
 
     /// A guide appeared: poll while at least one is on screen.
@@ -205,7 +212,7 @@ final class SetupGuideModel: ObservableObject {
         guard !isDemo, !OffscreenCapture.isActive else { return }
         watchers += 1
         guard poll == nil else { return }
-        if snapshot.login == .off && !loginTouched { wantsLogin = !LoginItem.wasDeclined }
+        followLogin()
         poll = Task { [weak self] in
             while !Task.isCancelled {
                 let s = await Task.detached(priority: .utility) { SetupProbe.read() }.value
@@ -234,9 +241,20 @@ final class SetupGuideModel: ObservableObject {
     private func apply(_ s: SetupSnapshot) {
         let oldStatus = snapshot.status
         if s != snapshot { snapshot = s }
+        followLogin()
         if s.status != oldStatus { onStatusChange?(s.status) }
         // Allowed in System Settings meanwhile: nothing left to apply.
         if s.login == .enabled { loginError = nil }
+    }
+
+    /// Until the user moves it, the switch follows the login item as it is now, so closing the
+    /// guide never undoes a change made in Settings or System Settings.
+    private func followLogin() {
+        guard !loginTouched else { return }
+        let on = snapshot.login != .off || !LoginItem.wasAnswered
+        guard wantsLogin != on else { return }
+        wantsLogin = on
+        loginTouched = false   // not the user's own choice
     }
 
     /// The user continued: apply "Open at login". Registers when ticked and not yet on;
@@ -259,6 +277,52 @@ final class SetupGuideModel: ObservableObject {
     func openSystemSettings() {
         guard !OffscreenCapture.isActive else { return }
         Installer.openScreenSaverSettings()
+    }
+}
+
+extension SetupGuideModel {
+    /// The "Open at login" switch against changes made elsewhere (part of DOTSTUDIO_COACH_SELFTEST):
+    /// a pinned login status and in-memory preferences, so nothing is registered or saved.
+    static func loginChecks(_ check: (Bool, String) -> Void) {
+        AppPrefs.shared.ephemeral()
+        defer { LoginItem.demoStatus = nil }
+        func expect(_ ok: Bool, _ what: String) { check(ok, "login: " + what) }
+        func saidYes() -> Bool { !AppPrefs.shared.bool(LoginItem.declinedKey, default: true) }
+        let guide = SetupGuideModel(demo: nil)
+        /// The login item is now `s`, and an open guide reads it.
+        func now(_ s: SetupSnapshot.Login) {
+            LoginItem.demoStatus = s
+            var next = guide.snapshot
+            next.login = s
+            guide.apply(next)
+        }
+        now(.off)
+        expect(guide.wantsLogin, "never answered → ticked")
+        guide.commit(); now(.enabled)
+        expect(guide.wantsLogin && saidYes(), "closing the guide turns it on")
+
+        LoginItem.set(false); LoginItem.demoStatus = .off   // in Settings, with the guide closed
+        guide.begin(); now(.off)
+        expect(!guide.wantsLogin, "turned off in Settings → unticked in the next guide")
+        guide.commit(); guide.end()
+        expect(!saidYes(), "…and closing that guide leaves it off")
+
+        LoginItem.set(true); now(.enabled)
+        expect(guide.wantsLogin, "turned on in Settings while the guide is open → ticked")
+        now(.off)   // System Settings › Login Items: DotStudio isn't told
+        expect(!guide.wantsLogin, "removed in System Settings → unticked")
+        expect(!SetupGuideModel(demo: nil).wantsLogin, "…also after a relaunch")
+
+        guide.wantsLogin = true; now(.off)
+        expect(guide.wantsLogin, "ticked by the user → stays ticked")
+        AppPrefs.shared.set(true, LoginItem.declinedKey)
+        guide.commit()
+        expect(saidYes(), "…and closing the guide turns it on")
+        now(.enabled)
+        guide.wantsLogin = false; now(.enabled)
+        expect(!guide.wantsLogin, "unticked by the user → stays unticked")
+        guide.commit()
+        expect(!saidYes(), "…and closing the guide turns it off")
     }
 }
 

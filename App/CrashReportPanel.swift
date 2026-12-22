@@ -1,6 +1,6 @@
 //  CrashReportPanel.swift — "DotStudio quit unexpectedly" (after a crash) and Help ▸ Report a
 //  Problem…: what happened, the last few actions, and the full report behind a disclosure.
-//  "Send Report…" copies the full report and opens a pre-filled GitHub issue; nothing is sent
+//  "Send Report…" copies the report and opens a new GitHub issue to paste it into; nothing is sent
 //  automatically. In safe mode it also offers "Start Normally". (CrashReporter.swift)
 
 import AppKit
@@ -83,7 +83,7 @@ struct CrashReportView: View {
                                 .textRole(.headline)
                                 .wrapping()
                             Text(report.isCrash
-                                 ? "Sorry about that. You can send a report so it can be fixed — it opens a pre-filled GitHub issue in your browser and copies the full report for you to paste. Nothing is sent unless you submit it."
+                                 ? "Sorry about that. You can send a report so it can be fixed. It opens a new GitHub issue in your browser and copies the report for you to paste. Nothing is sent unless you submit it."
                                  : "Describe what went wrong in a GitHub issue. The details below are copied for you to paste; nothing is sent unless you submit it.")
                                 .textRole(.callout)
                                 .foregroundStyle(.secondary)

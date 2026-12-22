@@ -92,6 +92,21 @@ extension EffectInstance {
     }
 }
 
+extension SourceSpec {
+    /// The numbers a renderer converts or computes with, kept to what it can: `fillMode` one of
+    /// the three there are, the rest finite and sane. Returns whether anything changed.
+    @discardableResult
+    mutating func sanitize() -> Bool {
+        let before = self
+        fillMode = Swift.min(Swift.max(fillMode, 0), 2)
+        if !(abs(gradientAngle) <= 1e6) { gradientAngle = SourceSpec().gradientAngle }
+        if !(abs(gradientDrift) <= 1e6) { gradientDrift = SourceSpec().gradientDrift }
+        if let s = slideSeconds, !s.isFinite { slideSeconds = nil }
+        if let m = motion, !m.isFinite { motion = nil }
+        return self != before
+    }
+}
+
 extension Preset {
     /// Params clamped (EffectInstance.sanitizeParams) and fps kept to 1…120. Returns whether
     /// anything changed.
@@ -101,6 +116,7 @@ extension Preset {
         for i in effects.indices where effects[i].sanitizeParams() { changed = true }
         let f = Swift.min(Swift.max(fps, 1), 120)
         if f != fps { fps = f; changed = true }
+        if source?.sanitize() == true { changed = true }   // an old library's, about to become the shared one
         return changed
     }
 }
@@ -126,8 +142,7 @@ extension Library {
                 rotation = rot; changed = true
             }
         }
-        if let s = source.slideSeconds, !s.isFinite { source.slideSeconds = nil; changed = true }
-        if let m = source.motion, !m.isFinite { source.motion = nil; changed = true }
+        if source.sanitize() { changed = true }
         if let la = locationLat, !(la.isFinite && abs(la) <= 90) { locationLat = nil; changed = true }
         if let lo = locationLon, !(lo.isFinite && abs(lo) <= 180) { locationLon = nil; changed = true }
         return changed

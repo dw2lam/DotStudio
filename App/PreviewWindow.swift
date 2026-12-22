@@ -45,13 +45,16 @@ final class ScreensaverPreviewController: ObservableObject {
         mtk.device = r.device
         mtk.delegate = r
         r.reduceMotion = MusicOverlayLayer.systemReduceMotion
+        // The library's place, as in the editor and the saver: the live sky and the Universe marker.
+        let library = store.load()
+        if let lat = library?.locationLat, let lon = library?.locationLon { r.location = (lat, lon) }
         r.apply(preset, source: source)
         mtk.preferredFramesPerSecond = preset.fpsAuto ? 120 : preset.fps
         renderer = r
 
         let container = NSView(frame: CGRect(origin: .zero, size: frame.size))
         container.addSubview(mtk)
-        let settings = music ?? store.load()?.musicSettings ?? MusicSpec()
+        let settings = music ?? library?.musicSettings ?? MusicSpec()
         if preset.isMusicScene || settings.displayMode != .off {
             let ov = MusicOverlayView(frame: container.bounds)
             container.addSubview(ov, positioned: .above, relativeTo: mtk)

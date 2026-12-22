@@ -114,11 +114,12 @@ final class AppModel: ObservableObject {
             library = DefaultPresets.makeLibrary()
         case .corrupt(let backup):
             library = DefaultPresets.makeLibrary()
+            keepsUnreadLibrary = backup == nil
             storeAlert = StoreAlert(
                 title: "Screensaver Library Couldn't Be Read",
                 message: backup != nil
                     ? "Your library file was damaged, so DotStudio started with the default screensavers. The damaged file was saved as “\(backup!.lastPathComponent)” — if this happened after an update, a newer version of DotStudio may be able to restore it."
-                    : "Your library file was damaged and couldn't be backed up. DotStudio started with the default screensavers.",
+                    : "DotStudio couldn't open your library, so it's showing the default screensavers. Your library file hasn't been touched, and changes you make now won't be saved. Quit DotStudio and open it again to try once more.",
                 backupURL: backup)
         }
         selectedID = library.activeID ?? library.presets.first?.id
@@ -149,12 +150,17 @@ final class AppModel: ObservableObject {
         save()
     }
 
+    /// The user's library.json is there but couldn't be read, nor a copy of it made: `library` is
+    /// only the default one, for this session, and is never written over it (init said so).
+    private var keepsUnreadLibrary = false
+
     /// Persist the library, surfacing a write failure instead of dropping it silently.
     func save() {
+        guard !keepsUnreadLibrary else { return }
         Perf.count("AppModel.save")
         library.pruneDisplayStyles()   // a deleted style's display pins go (Shared/DisplayPins.swift)
         library.pruneRules()           // …and When rules lose it (Shared/Signals/PlayRule.swift)
-        if !store.save(library) && storeAlert == nil {
+        if !store.save(library, overwriting: true) && storeAlert == nil {
             storeAlert = StoreAlert(
                 title: "Couldn't Save Changes",
                 message: "Your latest edit couldn't be written to disk.\n\n\(store.lastSaveError ?? "Unknown error")")
@@ -712,7 +718,14 @@ final class AppModel: ObservableObject {
                 p.effects = p.effects.map { var e = $0; e.id = UUID(); return e }
                 library.presets.append(p)
                 selectedID = p.id
-                if let source, library.source.kind == .gradient { library.source = source }
+                if let source, library.source.kind == .gradient {
+                    // The gradient alone: the photo, video or slideshow picked before stays, for
+                    // switching back to it.
+                    var s = library.source
+                    s.colorA = source.colorA; s.colorB = source.colorB
+                    s.gradientAngle = source.gradientAngle; s.gradientDrift = source.gradientDrift
+                    library.source = s
+                }
                 added += 1
                 skippedEffects += skipped
             } catch {

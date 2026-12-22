@@ -586,7 +586,7 @@ final class DisplaySetupCenter: ObservableObject {
         guard !OffscreenCapture.isActive, !DemoHooks.isActive else { return }
         chosenTask?.cancel()
         let keys = DisplayRoster.shared.displays.map(\.key)
-        chosenTask = Task { [weak self] in
+        chosenTask = Task { @MainActor [weak self] in      // (applyChosen can edit and save the library)
             let map = await Task.detached(priority: .utility) { Self.readChosen(keys: keys) }.value
             guard let self, !Task.isCancelled else { return }
             self.applyChosen(map)
