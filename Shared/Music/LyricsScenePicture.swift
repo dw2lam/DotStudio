@@ -164,7 +164,7 @@ private class PictureScene: LyricScene {
     /// When each line takes the stage: a moment before its first word, once the line before is done.
     let enter: [Double]
     /// When each word gives the highlight up, and how long it takes to.
-    private var cool: [[(at: Double, over: Double)]] = []
+    private(set) var cool: [[(at: Double, over: Double)]] = []
 
     init(track: LyricsTrack, context: LyricSceneContext, lead: Double) {
         u = context.unit; colors = context.colors; still = context.reduceMotion
@@ -1313,6 +1313,8 @@ private final class BranchPicture: PictureScene {
     private final class Bloom {
         let word: Int, label: Sung, flower: Tinted, glow: CALayer, at: CGPoint, home: CGPoint, turn: CGFloat, size: CGFloat
         var shade: CALayer?
+        /// Nothing about it changes before, or after.
+        var span = 0.0...1.0, posed: Int?
         /// Petals it sheds as it opens: each its own way down.
         var petals: [(layer: CALayer, drift: CGFloat, fall: CGFloat, phase: Double, late: Double)] = []
         /// A held note's: they open under it one after another, and drift off when it's let go.
@@ -1330,6 +1332,7 @@ private final class BranchPicture: PictureScene {
         var twigs: [(layer: CALayer, share: Double)] = []
         /// The chorus's: small flowers all along it.
         var buds: [(layer: CALayer, share: Double, turn: CGFloat)] = []
+        var span = 0.0...1.0, posed: Int?
         init(vine: Limb, twine: CAShapeLayer, sap: CAShapeLayer, tip: CALayer) {
             self.vine = vine; self.twine = twine; self.sap = sap; self.tip = tip
         }
@@ -1387,6 +1390,7 @@ private final class BranchPicture: PictureScene {
     private var motes: [(layer: CALayer, x: CGFloat, y: Double, rise: Double, sway: Double, phase: Double, light: Double)] = []
     /// Petals coming down all over the screen while the chorus lasts.
     private var snow: [(layer: CALayer, x: CGFloat, y: Double, fall: Double, sway: Double, phase: Double, light: Double)] = []
+    private var drawn = -1.0
     private func pollen() {
         var seed = LyricsSeed(context.seed, 11)
         let wide = max(context.size.width / context.size.height / 1.6, 0.6)
@@ -1425,7 +1429,7 @@ private final class BranchPicture: PictureScene {
         }
         func paint(_ blossom: Bool) -> CGImage? {
             var seed = LyricsSeed(context.seed, 13)
-            let sharp = bake(0.10) { g in
+            let sharp = bake(0.08) { g in
                 for b in boughs {
                     if !blossom {
                         g.setFillColor(leaf.cg)
@@ -1444,7 +1448,7 @@ private final class BranchPicture: PictureScene {
                 }
             }
             // Out of focus: the same picture many times, a little to every side.
-            return sharp.flatMap { im in bake(0.04) { g in
+            return sharp.flatMap { im in bake(0.03) { g in
                 g.setAlpha(1 / 22)
                 g.setBlendMode(.plusLighter)
                 for k in 0..<22 {
@@ -1698,6 +1702,8 @@ private final class BranchPicture: PictureScene {
             for b in shoot.buds { vineLayer.addSublayer(b.layer) }
             v.shoots.append(shoot)
         }
+        for s in v.shoots { s.span = s.legs[0].from...(s.legs.last!.to + 2.4) }
+        for b in v.blooms { let c = cool[i][b.word]; b.span = word(i, b.word).start...(max(feel.voice(i, b.word).end, word(i, b.word).end, c.at + c.over) + 3.6) }
         v.rests = max(feel.voice(i, line.words.count - 1).end, line.words.last!.end) + 3.6
         if i + 1 < enter.count { v.rests = max(v.rests, enter[i + 1] + 0.2) }
         return v
@@ -1833,7 +1839,20 @@ private final class BranchPicture: PictureScene {
             sprigs.append(Sprig(line: i, curve: Curve(run), side: side))
             a.joints[i] = (q.point, 0, 0.17 * g)
         }
-        a.picture.contents = bake(1.9) { c in
+        // Light about the ones in flower, on a picture of its own: it's all soft, so a tiny one does.
+        let lit = context.overDesktop ? [] : sprigs.filter { feel.chorus[$0.line] }, aura = CALayer(), drawn = CALayer()
+        if !lit.isEmpty {
+            aura.contents = bake(0.03) { c in
+                c.translateBy(x: s.midX, y: s.midY)
+                c.setAlpha(0.22)
+                for sp in lit {
+                    guard let i = light(sp.line) else { continue }
+                    let q = sp.curve.at(0.6).point, r = 0.20 * g * u
+                    c.draw(i, in: CGRect(x: q.x - r, y: q.y - r, width: 2 * r, height: 2 * r))
+                }
+            }
+        }
+        drawn.contents = bake(1.6) { c in
             c.translateBy(x: s.midX, y: s.midY)
             func fill(_ p: CGPath, _ color: RGBA, at q: CGPoint = .zero, turn: CGFloat = 0) {
                 c.saveGState()
@@ -1843,11 +1862,6 @@ private final class BranchPicture: PictureScene {
                 c.restoreGState()
             }
             let stout = thick * 0.95
-            for sp in sprigs where feel.chorus[sp.line] && !context.overDesktop {     // light about the ones in flower
-                guard let i = light(sp.line) else { continue }
-                let q = sp.curve.at(0.6).point, r = 0.20 * g * u
-                c.setAlpha(0.22); c.draw(i, in: CGRect(x: q.x - r, y: q.y - r, width: 2 * r, height: 2 * r)); c.setAlpha(1)
-            }
             // Leaves on the stem itself, wherever nothing grows.
             var along = 0.05
             while along < Double(1 - ahead) - 0.02 {
@@ -1865,7 +1879,7 @@ private final class BranchPicture: PictureScene {
             }
             fill(Limb.path(grown, to: grown.length, (stout * 0.62, stout * 0.36), tip: stout * 6), bark(b.last).mixed(colors.secondary, 0.3))
             for sp in sprigs {
-                let heavy = weights(sp.line), n = heavy.count, hot = hot(sp.line), loud = feel.chorus[sp.line]
+                let heavy = plans[sp.line].heavy, n = heavy.count, hot = hot(sp.line), loud = feel.chorus[sp.line]
                 let most = sp.curve.length * 0.64 / CGFloat(max(n <= 10 ? n : (n + 1) / 2, 1)) * 0.60       // hardly over the next
                 func bloom(_ q: CGPoint, _ r: CGFloat, _ color: RGBA) {
                     let turn = CGFloat(seed.range(0, 6.28))
@@ -1886,6 +1900,7 @@ private final class BranchPicture: PictureScene {
         }
         a.picture.bounds = CGRect(origin: .zero, size: context.size)
         a.picture.anchorPoint = CGPoint(x: s.midX / context.size.width, y: s.midY / context.size.height)
+        for l in [aura, drawn] where l.contents != nil { l.frame = a.picture.bounds; a.picture.addSublayer(l) }
         if let next = b.rest.next {
             // The way on: a trace of it, three buds along it, and the stem that grows down it as the break goes by.
             let way = Curve(Array(pts.enumerated().filter { stem.along[$0.offset] >= stem.length * (1 - ahead) - 0.001 * u }.map { CGPoint(x: $0.element.x + s.midX, y: $0.element.y + s.midY) }))
@@ -1925,12 +1940,15 @@ private final class BranchPicture: PictureScene {
             farBloom.move(far.position)
             farBloom.fade(0.30 * max(lift, z * (feel.choruses.first.map { $0.start < t } == true ? 0.5 : 0)))
         }
-        for m in motes {
+        // Specks this slow need no more than thirty places a second.
+        let slow = (max(t, 0) * 30).rounded() / 30
+        for m in motes where slow != drawn || opening <= 0 {
             guard opening > 0 else { m.layer.fade(0); continue }
-            let y = (m.y + max(t, 0) * m.rise).truncatingRemainder(dividingBy: 1)
-            m.layer.move(CGPoint(x: m.x + CGFloat(m.sway * sin(t * 0.35 + m.phase)) * u, y: CGFloat(y) * context.size.height))
-            m.layer.fade(m.light * sin(y * .pi) * (0.65 + 0.35 * sin(t * 0.9 + m.phase * 3)))
+            let y = (m.y + slow * m.rise).truncatingRemainder(dividingBy: 1)
+            m.layer.move(CGPoint(x: m.x + CGFloat(m.sway * sin(slow * 0.35 + m.phase)) * u, y: CGFloat(y) * context.size.height))
+            m.layer.fade(m.light * sin(y * .pi) * (0.65 + 0.35 * sin(slow * 0.9 + m.phase * 3)))
         }
+        drawn = opening > 0 ? slow : -1
         // Petals in the air: the chorus's, and a few over the finished plant.
         let air = max(lift, back?.rest.isLast == true ? 0.7 * z : 0)
         for p in snow where air > 0 || !p.layer.isHidden {
@@ -2020,7 +2038,13 @@ private final class BranchPicture: PictureScene {
         // Nothing on a branch moves once it's all grown and let go.
         if t >= v.rests { if v.settled { return }; v.settled = true } else { v.settled = false }
         for s in v.stems { s.limb.grow(E.smooth((t - s.from) / (s.to - s.from))) }
-        for s in v.shoots {
+        /// Before its time and after it a thing is posed once, then left.
+        func idle(_ span: ClosedRange<Double>, _ posed: inout Int?) -> Bool {
+            let now = t < span.lowerBound ? -1 : t > span.upperBound ? 1 : 0
+            defer { posed = now }
+            return now != 0 && posed == now
+        }
+        for s in v.shoots where !idle(s.span, &s.posed) {
             let f = still ? 1 : s.grown(t)
             s.vine.grow(f)
             s.twine.draw(to: f * 1.02)
@@ -2039,7 +2063,7 @@ private final class BranchPicture: PictureScene {
                 w.layer.size(CGFloat(max(k, 0.01)), turn: still ? 0 : w.turn * CGFloat(1 - E.outCubic(on / 0.9)))
             }
         }
-        for b in v.blooms {
+        for b in v.blooms where !idle(b.span, &b.posed) {
             let at = word(i, b.word).start, h = heat(t, i, b.word), k = E.ramp(t, from: at, 0.11), long = hold(i, b.word, t)
             b.label.pose(h, t); b.flower.heat(h)
             b.label.layer.fade(k)
@@ -2500,13 +2524,15 @@ private final class WebPicture: PictureScene {
 
     override func render(at t: Double) {
         guard !enter.isEmpty else { return }
-        guard let c = onStage(t) else { view.fade(0); window.keep(0, 0); far.fade(0.26); return }
+        if !still {
+            far.move(CGPoint(x: context.size.width / 2 + 0.020 * u * CGFloat(sin(t * 0.19)), y: context.size.height / 2 + 0.014 * u * CGFloat(sin(t * 0.23 + 1))))
+        }
+        guard let c = onStage(t) else { view.fade(0); window.keep(0, 0); return }
         view.fade(1)
         let back = stepBack(t)
         if !still {
             view.move(CGPoint(x: context.safe.midX + 0.0035 * u * CGFloat(sin(t * 0.61)), y: context.safe.midY + 0.0030 * u * CGFloat(sin(t * 0.83 + 1))))
             view.size(1, turn: 0.0028 * CGFloat(sin(t * 0.47 + 2)))
-            far.move(CGPoint(x: context.size.width / 2 + 0.020 * u * CGFloat(sin(t * 0.19)), y: context.size.height / 2 + 0.014 * u * CGFloat(sin(t * 0.23 + 1))))
         }
         window.keep(c - 2, c + 1)
         for (i, net) in window.live {
