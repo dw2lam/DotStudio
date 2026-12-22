@@ -142,9 +142,9 @@ struct WallpaperSettings: Codable, Equatable {
     /// desktop picture macOS shows there (LockScreenPicture).
     var lockScreen = false
     /// Each screen's own desktop picture from before DotStudio set a still (keyed by display
-    /// UUID), put back where a still isn't wanted (DesktopStills). Kept after a restore: desktop
-    /// pictures are per Space, and a Space still showing our still gets it back when it becomes
-    /// active.
+    /// UUID; a display's further pictures by DesktopStills.nextKey), put back where a still isn't
+    /// wanted (DesktopStills). Kept after a restore: desktop pictures are per Space, and a Space
+    /// still showing our still gets its own back when it becomes active.
     var savedDesktopPictures: [String: SavedDesktopPicture] = [:]
     /// A style of its own on some displays (keyed by display UUID — Shared/DisplayPins.swift);
     /// the rest play `presetID`. Ignored while following the screensaver, where each display
@@ -218,10 +218,13 @@ struct WallpaperSettings: Codable, Equatable {
         return s
     }
 
-    func save(to url: URL) {
+    /// Returns whether it is on disk (a full disk, a folder that can't be written).
+    @discardableResult
+    func save(to url: URL) -> Bool {
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? enc.encode(self) { try? data.write(to: url, options: .atomic) }
+        guard let data = try? enc.encode(self) else { return false }
+        return (try? data.write(to: url, options: .atomic)) != nil
     }
 }
 
@@ -302,6 +305,13 @@ struct SavedDesktopPicture: Codable, Equatable {
     var allowClipping: Bool?
     /// sRGB red, green, blue, alpha.
     var fillColor: [Double]?
+
+    /// The same picture shown the same way. (A colour macOS hands back can be off in the last digits.)
+    func isSame(as o: SavedDesktopPicture) -> Bool {
+        guard url == o.url, scaling == o.scaling, allowClipping == o.allowClipping else { return false }
+        let a = fillColor ?? [], b = o.fillColor ?? []
+        return a.count == b.count && zip(a, b).allSatisfy { abs($0 - $1) < 0.002 }
+    }
 }
 
 // MARK: - System conditions
