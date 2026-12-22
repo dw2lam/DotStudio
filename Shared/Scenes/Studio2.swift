@@ -329,8 +329,10 @@ enum SandGarden {
             // Parallel passes, boustrophedon, at an angle (lines: across, along, or a diagonal;
             // waves: across, gently undulating), each only where the rings won't go.
             var ang = 0.0, amp = 0.0, lam = 1.0, ph = 0.0
-            if k == .lines { ang = r.pick([0.0, 0, .pi / 2, .pi / 6, -.pi / 6, .pi / 4]) }
-            else {
+            if k == .lines {
+                let angles: [Double] = [0, 0, .pi / 2, .pi / 6, -.pi / 6, .pi / 4]
+                ang = r.pick(angles)
+            } else {
                 ang = r.pick([0.0, 0, .pi / 2])
                 amp = r.range(2.0, 3.6) * wr / 8; lam = r.range(36, 54); ph = r.range(0, 2 * .pi)
             }
