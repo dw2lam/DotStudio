@@ -9,6 +9,7 @@
 #          [--artwork file.png|none] [--over-desktop]
 #          [--sheet]        one contact sheet per style instead of a PNG per time
 #          [--bench]        ms per frame of render(at:) + commit over the whole demo at 60 fps
+#          [--draw]         ms per frame to draw it with Core Animation's Metal renderer, offscreen
 #          [--check]        seeking: every frame must match the same frame drawn by a fresh scene
 set -e
 ROOT="${0:A:h:h:h}"

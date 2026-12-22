@@ -10,7 +10,7 @@ let out = URL(fileURLWithPath: args.removeFirst(), isDirectory: true)
 var styles = LyricsStyle.allCases, times: [Double] = [1.6, 4.6, 8.2, 11.2, 14.4, 17.6, 20.8, 23.6, 27.2]
 var size = CGSize(width: 1600, height: 1000), scale: CGFloat = 1, type: CGFloat = 1, font = LyricsFont.system
 var stress = false, whole = false, bounds = false
-var icons = true, still = false, sheet = false, bench = false, check = false, lineTimed = false
+var icons = true, still = false, sheet = false, bench = false, draw = false, check = false, lineTimed = false
 var overDesktop = false, artwork = LyricsDemo.artwork
 while !args.isEmpty {
     let a = args.removeFirst()
@@ -27,8 +27,10 @@ while !args.isEmpty {
     case "--reduce-motion": still = true
     case "--sheet": sheet = true
     case "--bench": bench = true
+    case "--draw": draw = true
     case "--check": check = true
     case "--feel": break
+    case "--title": args.removeFirst()
     case "--line-timed": lineTimed = true
     case "--track": let v = args.removeFirst(); stress = v == "stress"; whole = v == "song"
     case "--bounds": bounds = true
@@ -90,6 +92,23 @@ if CommandLine.arguments.contains("--feel") {
     exit(0)
 }
 
+// The title card alone (LyricsLayer draws it under the styles that don't have their own): --title "A long name"
+if let i = CommandLine.arguments.firstIndex(of: "--title") {
+    var c = context
+    c.title = CommandLine.arguments[i + 1]
+    let card = LyricsTitle(c, first: 9)
+    for t in times {
+        CATransaction.begin(); CATransaction.setDisableActions(true); card.pose(at: t); CATransaction.commit()
+        let g = CGContext(data: nil, width: Int(size.width * scale), height: Int(size.height * scale), bitsPerComponent: 8, bytesPerRow: 0,
+                          space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        g.setFillColor(CGColor(gray: 0, alpha: 1)); g.fill(CGRect(x: 0, y: 0, width: g.width, height: g.height))
+        g.scaleBy(x: scale, y: scale)
+        card.layer.render(in: g)
+        save(g.makeImage()!, "title-\(t).png")
+    }
+    exit(0)
+}
+
 var failed = false
 for style in styles {
     let begun = CACurrentMediaTime()
@@ -104,6 +123,11 @@ for style in styles {
             worst = max(worst, d); total += d; n += 1
         }
         print(String(format: "%@  mean %.3f ms  worst %.2f ms  init %.1f ms", style.rawValue, total / Double(n), worst, made))
+        continue
+    }
+    if draw {
+        let c = drawCost(scene, size: size, scale: scale, starts: whole ? [5, 17, 22, 33, 40, 70] : [2, 10, 20], seconds: 2)
+        print(String(format: "%@  draw cpu %.2f ms  cpu+gpu %.2f ms  worst %.2f ms", style.rawValue, c.cpu, c.wall, c.worst))
         continue
     }
     if bounds {
