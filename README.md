@@ -83,7 +83,7 @@ Every frame here is rendered by the app.
 |:--:|:--:|
 | <img src="docs/gallery/music-album.jpg" alt="Full Screen music, Album layout"><br>**Full Screen** · Album | <img src="docs/gallery/music-corner.jpg" alt="A compact now-playing card in the corner of Topography"><br>**Compact** · over Topography |
 
-| <img src="docs/gallery/lyrics-drift.jpg" alt="Lyrics in the Drift style: words on a wall in space"><br>**Lyrics** · Drift | <img src="docs/gallery/lyrics-orbit.jpg" alt="Lyrics in the Orbit style: words circling the album cover"><br>**Lyrics** · Orbit |
+| <img src="docs/gallery/lyrics-drift.jpg" alt="Lyrics in the Drift style: words on a wall in space"><br>**Lyrics** · Drift | <img src="docs/gallery/lyrics-sky.jpg" alt="Lyrics in the Sky style: words gathering out of soft clouds"><br>**Lyrics** · Sky |
 
 <sub>Demo tracks and artwork.</sub>
 
