@@ -88,6 +88,7 @@ class LyricScene {
         case .branch: return BranchLyricScene(track: track, context: context)
         case .web: return WebLyricScene(track: track, context: context)
         case .constellation: return ConstellationLyricScene(track: track, context: context)
+        case .sky: return SkyLyricScene(track: track, context: context)
         case .thread: return ThreadLyricScene(track: track, context: context)
         case .payments: return PaymentsLyricScene(track: track, context: context)
         case .walk: return WalkLyricScene(track: track, context: context)

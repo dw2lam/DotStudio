@@ -1120,8 +1120,8 @@ enum MusicDisplayMenu {
                 }
             }
         }
-        // (an Album Art style is its own background)
-        if !spec.stylePreference.usesArtwork {
+        // (an Album Art style and Sky are their own background)
+        if !spec.stylePreference.isItsOwnBackdrop {
             MenuEntry.section("Behind the Lyrics") {
                 LyricsSpec.Backdrop.allCases.map { b in
                     MenuEntry.button(b.label, checked: b == spec.backdropPreference) { model.updateLyrics { $0.backdrop = b } }

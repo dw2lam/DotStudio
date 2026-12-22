@@ -176,8 +176,8 @@ enum AppSettings {
                    meaning: "How the words arrive: " + LyricsStyle.allCases.map { "\($0.rawValue) (\($0.label): \($0.detail.prefix(1).lowercased() + $0.detail.dropFirst().dropLast()))" }.joined(separator: "; ") + ".",
                    type: .choice(LyricsStyle.allCases.map(\.rawValue)), store: .library),
         SettingDef(key: "music.lyrics.behind", label: "Behind the lyrics", place: lyricsPlace,
-                   meaning: "What's behind the words in the lyrics layout: black, the album cover filling the screen, darkened (cover), the cover blurred away to its colours (albumArt), or your screensaver, blurred and dimmed. Until one is chosen it's black, and albumArt with stack. No effect with the styles that fill the screen with the cover ("
-                       + LyricsStyle.allCases.filter(\.usesArtwork).map(\.rawValue).joined(separator: ", ") + ").",
+                   meaning: "What's behind the words in the lyrics layout: black, the album cover filling the screen, darkened (cover), the cover blurred away to its colours (albumArt), or your screensaver, blurred and dimmed. Until one is chosen it's black, and albumArt with stack. No effect with the styles that paint the whole screen themselves ("
+                       + LyricsStyle.allCases.filter(\.isItsOwnBackdrop).map(\.rawValue).joined(separator: ", ") + ").",
                    type: .choice(LyricsSpec.Backdrop.allCases.map(\.rawValue)), store: .library),
         SettingDef(key: "music.lyrics.font", label: "Font", place: lyricsPlace,
                    meaning: "The words' typeface. " + lyricsOwnLook,

@@ -15,7 +15,7 @@ extension LyricsStyle {
         switch self {
         case .drift, .stack, .zoom, .expand, .tiles, .roam, .slices, .orbit: return 7.4
         case .lens: return 4.7
-        case .terminal, .branch, .web, .constellation: return 10.7
+        case .terminal, .branch, .web, .constellation, .sky: return 10.7
         case .thread: return 17.2
         case .payments, .walk, .notices: return 20.2
         }
@@ -37,7 +37,7 @@ struct LyricsLook: Equatable {
     var icons = true
     /// Shown as it floats over the desktop (a cover stays a card), not as the screen itself.
     var overDesktop = false
-    /// The style paints the cover's colours behind its words (LyricsSpec.paintsBackdrop).
+    /// The style paints the cover's colours behind its words (LyricsSpec.blursCover).
     var paintsBackdrop = false
 
     func context(_ song: LyricsSong, size: CGSize, scale: CGFloat, reduceMotion: Bool) -> LyricSceneContext {

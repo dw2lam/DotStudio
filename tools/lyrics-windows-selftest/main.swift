@@ -49,7 +49,7 @@ do {
     for style in LyricsStyle.allCases { for behind in LyricsSpec.WindowBackdrop.allCases {
         let l = LyricsSpec(style: style, windowBackdrop: behind)
         let g = { (m: Policy.Mode) in Policy.ground(m, l) }
-        let want: LyricsGround.Kind = behind == .none ? .none : behind == .cover && !style.usesArtwork ? .cover : .black
+        let want: LyricsGround.Kind = behind == .none ? .none : behind == .cover && !style.isItsOwnBackdrop ? .cover : .black
         if g(.floating) != .none || g(.desktop) != want || g(.lockScreen) != want || Policy.fillsScreen(.lockScreen, l) || Policy.fillsScreen(.floating, l)
             || Policy.fillsScreen(.desktop, l) != (behind != .none) { check(false, "backdrop of \(style) with \(behind)") }
     } }

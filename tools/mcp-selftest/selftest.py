@@ -478,8 +478,8 @@ v = ly()
 check("lyrics" not in library(T)["music"] and [v[k]["value"] for k in LY[:6]] == ["drift", "black", "system", 1, True, True],
       "lyrics: a library without them loads, and reads the defaults")
 check(all(re.fullmatch("#[0-9a-f]{6}", v[k]["value"]) and v[k]["allowed"] == '"#rrggbb"' for k in LY[6:]), "  → colours read as #rrggbb")
-check(len(v["style"]["allowed"]) == 17 and v["behind"]["allowed"] == ["black", "cover", "albumArt", "screensaver"] and len(v["font"]["allowed"]) == 7
-      and v["size"]["allowed"] == "0.6…1.6", "  → 17 styles, 3 backdrops, 7 fonts, size 0.6…1.6")
+check(len(v["style"]["allowed"]) == 18 and v["behind"]["allowed"] == ["black", "cover", "albumArt", "screensaver"] and len(v["font"]["allowed"]) == 7
+      and v["size"]["allowed"] == "0.6…1.6", "  → 18 styles, 3 backdrops, 7 fonts, size 0.6…1.6")
 check("LRCLIB" in settings_of(tc.call("get_settings", {"keys": ["music.layout"]}))["music.layout"]["meaning"], "  → the layout says where lyrics come from")
 want = {"style": "terminal", "behind": "screensaver", "font": "newYork", "size": 1.25, "icons": False, "matchCover": False,
         "textColor": "#FFFFFF", "highlightColor": "#33ccff", "secondaryColor": "#808080"}

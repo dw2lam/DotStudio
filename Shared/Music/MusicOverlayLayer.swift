@@ -257,7 +257,7 @@ final class MusicOverlayLayer: CALayer {
         if host.position != middle { host.position = middle }
         if host.masksToBounds != (lyricsCanvas != nil) { host.masksToBounds = lyricsCanvas != nil }
         let spec = settings.lyricsSettings
-        let cover = drawsGround && spec.backdropPreference == .cover && !spec.stylePreference.usesArtwork
+        let cover = drawsGround && spec.backdropPreference == .cover && !spec.stylePreference.isItsOwnBackdrop
         if cover || ground != nil {
             let g = ground ?? LyricsGround()
             if g.superlayer == nil { insertSublayer(g, below: host); ground = g }
@@ -270,7 +270,7 @@ final class MusicOverlayLayer: CALayer {
         let safe = lyricsCanvas?.safe ?? CGRect(x: i.left + margin, y: i.bottom + margin, width: bounds.width - i.left - i.right - 2 * margin,
                                                height: bounds.height - i.bottom - max(i.top, notch) - 2 * margin)
         let song = state.trackID ?? "\(state.title ?? "")\u{1F}\(state.artist ?? "")"
-        let style = spec.stylePreference, usesArt = style.takesArtwork || drawsGround && spec.paintsBackdrop
+        let style = spec.stylePreference, usesArt = style.takesArtwork || drawsGround && spec.blursCover
         let context = LyricSceneContext(
             size: whole.size, safe: safe, scale: contentsScale * max(kx, ky),
             colors: spec.colors(palette: spec.matchesCover ? music.palette : []),

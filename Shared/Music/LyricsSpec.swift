@@ -11,7 +11,7 @@ enum LyricsStyle: String, Codable, CaseIterable, Identifiable {
     // The song's cover, filling the screen
     case zoom, expand, tiles, roam, slices, orbit
     // The words draw a picture
-    case terminal, branch, web, constellation
+    case terminal, branch, web, constellation, sky
     // The song as screens on a phone
     case thread, payments, walk, notices
 
@@ -26,7 +26,7 @@ enum LyricsStyle: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .drift, .lens, .stack: return .type
         case .zoom, .expand, .tiles, .roam, .slices, .orbit: return .cover
-        case .terminal, .branch, .web, .constellation: return .picture
+        case .terminal, .branch, .web, .constellation, .sky: return .picture
         case .thread, .payments, .walk, .notices: return .phone
         }
     }
@@ -46,6 +46,7 @@ enum LyricsStyle: String, Codable, CaseIterable, Identifiable {
         case .branch: return "Branch"
         case .web: return "Web"
         case .constellation: return "Constellation"
+        case .sky: return "Sky"
         case .thread: return "Messages"
         case .payments: return "Payments"
         case .walk: return "Walk"
@@ -68,6 +69,7 @@ enum LyricsStyle: String, Codable, CaseIterable, Identifiable {
         case .branch: return "A line draws itself, and each word lights a node on it."
         case .web: return "Each line spun into a spider’s web, a strand for every word."
         case .constellation: return "Each line traced star by star."
+        case .sky: return "Words gather out of the clouds, and drift off to join them."
         case .thread: return "The song as a message thread, a bubble for every line."
         case .payments: return "The song as a run of payments, one for every line."
         case .walk: return "A walk across a city, with a pin for every line."
@@ -79,8 +81,10 @@ enum LyricsStyle: String, Codable, CaseIterable, Identifiable {
     var takesIcons: Bool { self == .lens || self == .stack || self == .terminal }
     /// Follows the lyric colours and typeface; the phone screens keep their own.
     var takesAppearance: Bool { family != .phone }
-    /// Draws the song's cover over the whole screen itself: "Behind the lyrics" has no effect.
+    /// Draws the song's cover over the whole screen itself.
     var usesArtwork: Bool { family == .cover }
+    /// Paints the whole screen itself, with the cover or a sky of its own: "Behind the lyrics" has no effect.
+    var isItsOwnBackdrop: Bool { usesArtwork || self == .sky }
     /// Draws "Album Cover, Blurred" itself: the cover's colours, drifting under its words.
     var blursArtwork: Bool { self == .stack }
     /// Gets the cover to draw with, if only as a small picture on its screen.
@@ -174,7 +178,9 @@ struct LyricsSpec: Codable, Equatable {
     /// (Stack is drawn for the cover's colours, so it has them until something else is chosen.)
     var backdropPreference: Backdrop { backdrop ?? (stylePreference.blursArtwork ? .albumArt : .black) }
     /// The style paints what's behind the words, so nothing else does.
-    var paintsBackdrop: Bool { stylePreference.usesArtwork || stylePreference.blursArtwork && backdropPreference == .albumArt }
+    var paintsBackdrop: Bool { stylePreference.isItsOwnBackdrop || blursCover }
+    /// …with the cover's colours, for a style that has no other use for the cover.
+    var blursCover: Bool { stylePreference.blursArtwork && backdropPreference == .albumArt }
     var fontPreference: LyricsFont { font ?? .system }
     var scale: Double { min(max(size ?? 1, Self.sizes.lowerBound), Self.sizes.upperBound) }
     var showsIcons: Bool { icons ?? true }

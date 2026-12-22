@@ -1,6 +1,7 @@
 //  LyricsScenePicture.swift — the lyrics styles whose words draw a picture: Terminal, Branch, Web,
-//  Constellation (LyricScene has the rules). `PictureScene` is what they share: when each line
-//  takes the stage, how warm each word is, and a window of built lines around the cursor.
+//  Constellation (LyricScene has the rules). `PictureScene` is what they share, and Sky with them
+//  (LyricsSceneSky.swift): when each line takes the stage, how warm each word is, and a window of
+//  built lines around the cursor.
 
 import AppKit
 import QuartzCore
@@ -11,12 +12,12 @@ import CoreText
 private typealias E = LyricsEase
 
 /// One line's layers, in coordinates of its own.
-private class PictureLine {
+class PictureLine {
     let layer = CALayer()
 }
 
 /// The lines near the cursor, built when they're first needed and dropped when they've gone by.
-private final class LineWindow<L: PictureLine> {
+final class LineWindow<L: PictureLine> {
     private(set) var live: [Int: L] = [:]
     private var range = 0..<0
     private let host: CALayer, count: Int, make: (Int) -> L
@@ -101,7 +102,7 @@ private extension CAShapeLayer {
 }
 
 /// A line that keeps a soft dark edge under it where it has to read over anything.
-private final class Strand: CAShapeLayer {
+final class Strand: CAShapeLayer {
     private(set) var casing: CAShapeLayer?
 
     func dress(_ c: CAShapeLayer) { casing = c }
@@ -119,7 +120,7 @@ private extension CALayer {
 }
 
 /// A shape that takes the word's colour: cold, sung, or anything between that and being sung.
-private final class Tinted {
+final class Tinted {
     let layer: CAShapeLayer
     private let cold: RGBA, hot: RGBA, stroke: Bool
     private var step = -1
@@ -139,7 +140,7 @@ private final class Tinted {
 }
 
 /// A word that warms as it's sung: whole when it's quick, letter by letter when it lasts.
-private final class Sung {
+final class Sung {
     let layer: CALayer
     private let letters: [Tinted], voice: LyricsFeel.Voice
     /// How much of a letter shows before it's sung.
@@ -159,7 +160,7 @@ private final class Sung {
     }
 }
 
-private class PictureScene: LyricScene {
+class PictureScene: LyricScene {
     let u: CGFloat, colors: LyricsColors, still: Bool
     /// When each line takes the stage: a moment before its first word, once the line before is done.
     let enter: [Double]

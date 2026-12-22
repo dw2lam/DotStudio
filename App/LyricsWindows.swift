@@ -146,13 +146,13 @@ enum LyricsWindowsPolicy {
         .init(top: lockClock * height, bottom: lockPassword * height)
     }
 
-    /// What's behind the words in `mode`. An Album Art style has the cover itself: black then.
+    /// What's behind the words in `mode`. An Album Art style has the cover itself, and Sky its sky: black then.
     static func ground(_ mode: Mode, _ s: LyricsSpec) -> LyricsGround.Kind {
         guard mode != .floating else { return .none }
         switch s.windowBackdropPreference {
         case .none: return .none
         case .black: return .black
-        case .cover: return s.stylePreference.usesArtwork ? .black : .cover
+        case .cover: return s.stylePreference.isItsOwnBackdrop ? .black : .cover
         }
     }
 

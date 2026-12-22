@@ -100,8 +100,8 @@ struct LyricsSettingsSection: View {
             spec.pinned = pins.isEmpty ? nil : pins
         })
         .formSwitchSize()
-        // (an Album Art style is its own background)
-        if music.showsLyricsLayout, !style.usesArtwork {
+        // (an Album Art style and Sky are their own background)
+        if music.showsLyricsLayout, !style.isItsOwnBackdrop {
             LabeledContent("Behind the lyrics") {
                 SettingsPopUp(title: "Behind the lyrics", selection: binding(\.backdropPreference) { $0.backdrop = $1 },
                               options: LyricsSpec.Backdrop.allCases.map { ($0.label, $0) })
@@ -110,10 +110,10 @@ struct LyricsSettingsSection: View {
         if spec.usesWindowBackdrop {
             let title = Self.windowBackdropTitle(spec)
             // (with one, black and the cover come to the same: LyricsWindowsPolicy.ground)
-            let kinds = LyricsSpec.WindowBackdrop.allCases.filter { $0 != .cover || !style.usesArtwork }
+            let kinds = LyricsSpec.WindowBackdrop.allCases.filter { $0 != .cover || !style.isItsOwnBackdrop }
             LabeledContent(title) {
                 SettingsPopUp(title: title,
-                              selection: binding({ style.usesArtwork && $0.windowBackdropPreference == .cover ? .black : $0.windowBackdropPreference }) {
+                              selection: binding({ style.isItsOwnBackdrop && $0.windowBackdropPreference == .cover ? .black : $0.windowBackdropPreference }) {
                                   $0.windowBackdrop = $1 == .none ? nil : $1
                               },
                               options: kinds.map { ($0.label, $0) })
@@ -159,7 +159,7 @@ struct LyricsSettingsSection: View {
     }
     private func behind(_ music: MusicSpec) -> LyricsSpec.Backdrop {
         let s = music.lyricsSettings
-        if s.stylePreference.usesArtwork { return .black }
+        if s.stylePreference.isItsOwnBackdrop { return .black }
         if music.showsLyricsLayout { return s.backdropPreference }
         return s.usesWindowBackdrop && s.windowBackdropPreference == .cover ? .cover : .black
     }
