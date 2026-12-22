@@ -746,9 +746,12 @@ enum CoachPlanner {
             let picked = scene.tileSelected || rose || everywhere
             if picked {
                 if let d = scene.done { return CoachDecision(step: .clickDone, target: d, callout: "Click Done") }
-                // macOS 14/15 have no Done: choosing is the last click.
-                if !scene.chooserIsSheet { return CoachDecision(step: .finished) }
-                return CoachDecision(step: .clickDone)
+                if scene.chooserIsSheet { return CoachDecision(step: .clickDone) }
+                // macOS 14/15 have no Done: choosing is the last click, once every display has it.
+                let on = chosenOn ?? 0, of = chosenOf ?? 1
+                if chosenOn == nil || of <= 1 || on >= of { return CoachDecision(step: .finished) }
+                if on > 0 { return CoachDecision(step: .openChooser, situation: .otherDisplay) }
+                // None yet: the store hasn't caught up with the click. The ring waits on the tile.
             }
             if let t = scene.tile { return CoachDecision(step: .chooseTile, target: t, callout: "Click DotStudio") }
             if let a = scene.scrollArea {

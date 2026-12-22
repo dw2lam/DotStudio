@@ -633,6 +633,7 @@ final class SetupCoach: ObservableObject {
             check(d.step == .openChooser && d.target != nil, "matcher finds Screen Saver… in a minimal tree")
             w.close()
             harnessChecks(check)
+            SetupGuideModel.loginChecks(check)
             print(failures == 0 ? "coach self-test: PASS" : "coach self-test: \(failures) FAILED")
             exit(failures == 0 ? 0 : 1)
         }
@@ -747,6 +748,20 @@ final class SetupCoach: ObservableObject {
         coach.testChoice = .chosen(on: 0, of: 1)
         coach.recompute()
         expect(!coach.parked, "setup undone while the guide is open → reads again")
+
+        // macOS 14/15's Screen Saver page (no sheet, no Done), two displays: all set only after both
+        coach.testChoice = .chosen(on: 0, of: 2)
+        now += 0.5; feed(CoachScene(page: .elsewhere))
+        var page = CoachScene(page: .chooser, tile: tile)
+        now += 0.5; feed(page)
+        expect(coach.decision.step == .chooseTile, "14/15, two displays → ring on DotStudio")
+        page.tileSelected = true; coach.testChoice = .chosen(on: 1, of: 2)
+        now += 0.5; feed(page)
+        now += SetupCoach.parkAfter + 0.1; feed(page)
+        expect(coach.decision.situation == .otherDisplay && !coach.parked, "…chosen on the first → now the other display, still reading")
+        coach.testChoice = .chosen(on: 2, of: 2)
+        now += 0.5; feed(page)
+        expect(coach.decision.step == .finished, "…chosen on both → all set")
 
         coach.harness = false   // stop() must not reach a worker/overlay here (there are none)
         coach.stop()
