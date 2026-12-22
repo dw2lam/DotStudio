@@ -182,7 +182,8 @@ struct Beat {
     let notch: Int, of: Int
 }
 /// The styles that get time to play; the knob clicks quickly past the rest.
-let heroes: [LyricsStyle: Double] = [.drift: 1.9, .stack: 1.1, .zoom: 1.2, .tiles: 1.2, .orbit: 1.5, .web: 1.1, .constellation: 1.5, .thread: 1.4, .walk: 1.4]
+let heroes: [LyricsStyle: Double] = [.drift: 1.6, .stack: 1.6, .zoom: 1.0, .tiles: 1.0, .orbit: 1.3, .web: 0.9, .constellation: 1.3, .thread: 1.6, .payments: 1.3,
+                                     .walk: 1.8, .notices: 1.5]
 let placeStyle = LyricsStyle.drift
 let beats: [Beat] = {
     let all = LyricsStyle.allCases, n = all.count
@@ -192,11 +193,11 @@ let beats: [Beat] = {
     }
     let places: [(Place, String)] = [(.saver, "screensaver"), (.lock, "lock screen"), (.desktop, "desktop")]
     for (i, p) in places.enumerated() {
-        b.append(Beat(show: .place(p.0), seconds: 1.6, big: p.1, small: "pick where", notch: i, of: places.count))
+        b.append(Beat(show: .place(p.0), seconds: 1.4, big: p.1, small: "pick where", notch: i, of: places.count))
     }
     let grounds: [(Behind, String)] = [(.wallpaper, "your wallpaper"), (.black, "black"), (.cover, "the album cover")]
     for (i, p) in grounds.enumerated() {
-        b.append(Beat(show: .behind(p.0), seconds: 1.4, big: p.1, small: "pick what’s behind", notch: i, of: grounds.count))
+        b.append(Beat(show: .behind(p.0), seconds: 1.2, big: p.1, small: "pick what’s behind", notch: i, of: grounds.count))
     }
     return b
 }()

@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.9.0 — Lyrics, redrawn
+
+![Turning a knob through the redrawn lyrics styles, then the lock screen and the desktop](https://dotstudio.davidlam.online/media/whatsnew/1.9.0.webp)
+
+### New
+- **Lyrics follow the song.** All 17 styles now react to held notes, the chorus and long breaks, each
+  in its own way. In Drift, a held word grows out of the wall and the chorus fills it.
+- **Five styles redrawn to look like the real thing:**
+  - **Messages:** bubbles in a phone's own proportions, with typing dots and Delivered.
+  - **Walk:** a city map at night with street names, parks and places. The words are on the
+    directions card, and a break zooms out to the whole walk so far.
+  - **Payments:** a wallet with the song's card, what you've spent, and a payment for every line.
+  - **Notifications:** glass notifications under a big clock, and a player during breaks.
+  - **Stack:** light sweeps through each word as it's sung, over the album cover's drifting colours.
+- **A title card** opens each song, and choruses pick up a second colour from the album cover.
+- **A new picture for songs without a cover,** like when Spotify's DJ is talking.
+
+### Changed
+- Stack lines up on the left and has the album cover's colours behind it. To change that, use Behind
+  the lyrics in Settings › Music.
+- No more film grain over album covers, with or without lyrics.
+- Messages and Payments tell the time the way your Mac does, 12 or 24 hours.
+
+Songs that are only timed line by line get a gentler version of these effects.
+
 ## 1.8.2 — Lighter, and easier to set up
 
 ### Changed

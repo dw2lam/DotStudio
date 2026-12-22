@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Draws the 1.8.0 What's New film and the website's lyrics clips, offscreen: the real lyric scenes
+# Draws the lyrics' What's New film (1.8.0, again for 1.9.0) and the website's lyrics clips, offscreen: the real lyric scenes
 # (Shared/Music) playing the demo verse (LyricsDemo: our own words and cover), no window, no player.
 # usage: tools/whatsnew-lyrics/run.sh film  <out.mov> <dark|light>      1280×800, 30 fps, HEVC + a .jpg poster
 #        tools/whatsnew-lyrics/run.sh still <outDir> <dark|light> 1.0,4.2,…   frames of the film as PNGs
@@ -13,7 +13,7 @@ BIN="${WHATSNEW_LYRICS_BUILD:-$ROOT/.dd/whatsnew-lyrics}"
 TMP="$BIN/tmp"
 mkdir -p "$TMP"
 APP="$BIN/whatsnew-lyrics"
-if [[ ! -x "$APP" || "$ROOT/tools/whatsnew-lyrics/main.swift" -nt "$APP" ]]; then
+if [[ ! -x "$APP" || "$ROOT/tools/whatsnew-lyrics/main.swift" -nt "$APP" || -n "$(find "$ROOT/Shared" -name '*.swift' -newer "$APP" -print -quit)" ]]; then
   xcrun -sdk macosx swiftc -O -suppress-warnings -import-objc-header "$ROOT/Shared/Bridging.h" -I "$ROOT/Shared" \
     "$ROOT"/Shared/*.swift "$ROOT"/Shared/Scenes/*.swift "$ROOT"/Shared/Music/*.swift "$ROOT"/Shared/Weather/*.swift \
     "$ROOT"/Shared/Signals/*.swift "$ROOT"/App/Music/*.swift "$ROOT"/tools/whatsnew-lyrics/main.swift -o "$APP"
