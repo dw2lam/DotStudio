@@ -25,6 +25,8 @@ final class TypeShape {
     /// The ink's box, and each glyph's.
     let ink: CGRect
     let boxes: [CGRect]
+    /// The middle of each letter, across.
+    private(set) lazy var middles: [CGFloat] = (0..<letters).map { let b = mapped($0..<$0 + 1) { $0 }.boundingBoxOfPath; return b.midX }
     fileprivate var made: (image: CGImage, box: CGRect)?
 
     convenience init(path: CGPath, advance: CGFloat, boxes: [CGRect]) { self.init([path], advance: advance, boxes: boxes) }
@@ -577,8 +579,8 @@ final class DriftLyricScene: LyricScene {
             take.append(j)
         }
         let items = take.reversed() + (next.map { [$0] } ?? []), n = items.count
-        let shape = items.map { Double(blocks[$0].size.width / blocks[$0].size.height) }, gap = 0.030
-        let want = Double(c.safe.height / c.safe.width) * 0.96, most = want * 0.62
+        let shape = items.map { Double(blocks[$0].size.width / blocks[$0].size.height) }
+        let want = Double(c.safe.height / c.safe.width) * 0.96, most = want * 0.62, gap = 0.032 + 0.030 * max(want - 0.7, 0)
         func high(_ a: Int, _ b: Int) -> Double { (1 - gap * Double(b - a - 1)) / shape[a..<b].reduce(0, +) }
         var best = Double.infinity, breaks: [Int] = [], tall = want * 0.08
         while tall < want {
@@ -1742,37 +1744,53 @@ final class LensLyricScene: LyricScene {
 // MARK: - Stack
 
 /// A centred stack: the line being sung is built word by word, large, and the lines before it step
-/// up, smaller and quieter each time.
+/// up, smaller and quieter each time. Each word lights up letter by letter; a held one swells in a slow
+/// wave with its light behind it. The chorus fills the screen and stays lit. In a break the line leaves
+/// and three dots count the next one in; when the song is over its last lines close up into one stack.
 final class StackLyricScene: LyricScene {
     private struct Word {
         var shape: TypeShape
-        var start: Double, end: Double
-        /// From the row's start, in cap heights; `icon` is drawn first.
-        var x: CGFloat, width: CGFloat
+        var start: Double, voice: LyricsFeel.Voice
+        /// From where its row starts to be read, in cap heights; `icon` is drawn first, `lead` before it.
+        var x: CGFloat, width: CGFloat, lead: CGFloat
         var row: Int
         var icon: LyricsIcons.Glyph?
     }
     private final class Block {
-        let line: TypeLine
+        let line: TypeLine, leading: CGFloat
         var words: [Word] = []
         var rows: [(start: Double, width: CGFloat)] = []
-        /// The capitals' height while it's being sung.
-        var size: CGFloat = 0
-        init(_ l: TypeLine) { line = l }
+        /// The capitals' height while it's being sung, and how far below the middle it then sits.
+        var size: CGFloat = 0, drop: CGFloat = 0
+        /// The colour behind its held words.
+        var glows: [Int: (image: CGImage, box: CGRect)?] = [:]
+        init(_ l: TypeLine) { line = l; leading = l.chorus ? 1.46 : 1.52 }
+    }
+    /// A word on the stage: in one piece, or letter by letter while it's being sung.
+    private final class Cast {
+        let word: Ink, icon: Ink?, halos: [Halo]
+        var letters: [Ink] = [], glow: CALayer?
+        init(_ w: Ink, _ i: Ink?, _ h: [Halo]) { word = w; icon = i; halos = h }
     }
 
     private var blocks: [Block] = []
-    private var inks: [Int: [(word: Ink, icon: Ink?, halos: [Halo])]] = [:]
-    private let box: CGSize
+    private var casts: [Int: [Cast]] = [:]
+    private var spare: [Ink] = []
+    private let box: CGSize, loud: CGSize
     private let clouds = CALayer(), faces = CALayer()
-    /// Row to row, and above a line, in cap heights.
-    private static let leading: CGFloat = 1.52, iconGap: CGFloat = 0.26
+    private let count: LyricsCountIn
+    /// An icon beside its word: a little smaller than the capitals, so it weighs no more than a letter.
+    private static let iconSize: CGFloat = 0.88, iconGap: CGFloat = 0.30, iconLead: CGFloat = 0.10
 
     override init(track: LyricsTrack, context c: LyricSceneContext) {
         box = CGSize(width: c.safe.width * 0.94, height: c.safe.height * min(0.55 * c.typeScale, 0.66))
+        loud = CGSize(width: c.safe.width * 0.97, height: c.safe.height * min(0.82 * c.typeScale, 0.84))
+        count = LyricsCountIn(radius: 0.036 * c.unit, color: c.colors.highlight, track: RGBA(c.colors.highlight.r, c.colors.highlight.g, c.colors.highlight.b, 0.28), scale: c.scale, still: c.reduceMotion)
         super.init(track: track, context: c)
         stack(clouds, faces)
-        blocks = TypeLine.lines(track, TypeSetter(c.font, weight: .bold), feel).map { Block($0) }
+        count.layer.position = CGPoint(x: c.safe.midX, y: c.safe.midY)
+        root.addSublayer(count.layer)
+        blocks = TypeLine.lines(track, TypeSetter(c.font, weight: .bold), chorus: TypeSetter(c.font, weight: .black), feel).map { Block($0) }
         if c.icons { _ = LyricsIcons.glyph("star.fill") }       // the first symbol loads them all
         if let b = blocks.first { lay(b) }
     }
@@ -1806,85 +1824,145 @@ final class StackLyricScene: LyricScene {
 
     private func lay(_ b: Block) {
         guard b.size == 0 else { return }
-        let icons = b.line.words.map { w in context.icons ? LyricsIcons.symbol(for: w.text).flatMap { LyricsIcons.glyph($0) } : nil }
-        let widths = zip(b.line.words, icons).map { w, i in max(w.shape.ink.maxX, 0.1) + (i.map { $0.size.width + Self.iconGap } ?? 0) }
-        // The biggest type that fits, in as few rows as it takes.
-        var size = min((context.isWide ? 0.27 : 0.20) * context.unit * context.typeScale, box.height / Self.leading)
-        var set = LyricsText.wrap(widths, space: b.line.space, width: box.width / size)
+        let c = context, box = b.line.chorus ? loud : box, leading = b.leading, space = b.line.space
+        let icons = b.line.words.map { w in c.icons ? LyricsIcons.symbol(for: w.text).flatMap { LyricsIcons.glyph($0) } : nil }
+        let leads = icons.indices.map { $0 > 0 && icons[$0] != nil ? Self.iconLead : 0 }
+        let widths = b.line.words.indices.map { i in leads[i] + max(b.line.words[i].shape.ink.maxX, 0.1) + (icons[i].map { $0.size.width * Self.iconSize + Self.iconGap } ?? 0) }
+        // The biggest type that fits, in as few rows as it takes. The chorus fills what there is.
+        func tall(_ rows: Int) -> CGFloat { b.line.chorus ? CGFloat(rows) * leading - leading + 1.36 : CGFloat(rows) * leading }
+        let most = min((b.line.chorus ? 0.44 : c.isWide ? 0.27 : 0.20) * c.unit * c.typeScale, box.height / tall(1))
+        var size = most, set = LyricsText.wrap(widths, space: space, width: box.width / size)
         for _ in 0..<60 {
-            if CGFloat(set.lines.count) * Self.leading * size <= box.height, (set.lines.max() ?? 0) * size <= box.width { break }
+            if tall(set.lines.count) * size <= box.height, (set.lines.max() ?? 0) * size <= box.width { break }
             size *= 0.94
-            set = LyricsText.wrap(widths, space: b.line.space, width: box.width / size)
+            set = LyricsText.wrap(widths, space: space, width: box.width / size)
         }
-        set = Self.even(widths, space: b.line.space, rows: set.lines.count) ?? set
-        size = min(size, box.width / max(set.lines.max() ?? 1, 0.1))
+        set = Self.even(widths, space: space, rows: set.lines.count) ?? set
+        size = min(b.line.chorus ? min(most, box.height / tall(max(set.lines.count, 1))) : size, box.width / max(set.lines.max() ?? 1, 0.1))
         for (i, w) in b.line.words.enumerated() {
-            let p = set.place[i], total = set.lines[p.line]
-            b.words.append(Word(shape: w.shape, start: w.start, end: w.end, x: b.line.rightToLeft ? total - p.x - widths[i] : p.x, width: widths[i], row: p.line, icon: icons[i]))
-            if b.rows.count <= p.line { b.rows.append((w.start, total)) }
+            let p = set.place[i]
+            b.words.append(Word(shape: w.shape, start: w.start, voice: w.voice, x: p.x, width: widths[i], lead: leads[i], row: p.line, icon: icons[i]))
+            if b.rows.count <= p.line { b.rows.append((w.start, set.lines[p.line])) }
         }
         b.size = size
+        // Below the middle, to leave room for the line before it if there's any.
+        let high = (CGFloat(b.rows.count) * leading - (leading - 1)) * size
+        b.drop = 0.08 * c.safe.height * CGFloat(LyricsEase.smooth(Double((c.safe.height - high - 0.36 * size) / c.safe.height - 0.20) / 0.10))
+    }
+
+    /// How far the last word is behind us: a line with a while to wait gets out of the way.
+    private func wait(_ j: Int, _ t: Double) -> Double {
+        let l = blocks[j].line
+        if let r = l.rest { return r.end.isFinite ? LyricsEase.smooth(LyricsEase.ramp(t, from: r.start + 0.6, context.reduceMotion ? 0.6 : 1.1)) : 0 }
+        let next = j + 1 < blocks.count ? blocks[j + 1].line.start : .infinity
+        return next - l.end > 2.6 ? 0.5 * LyricsEase.smooth(LyricsEase.ramp(t, from: l.end + 1.0, 1.4)) : 0
     }
 
     override func render(at t: Double) {
         let c = context, u = c.unit, still = c.reduceMotion
         var lo = 0, hi = blocks.count
         while lo < hi { let m = (lo + hi) / 2; if blocks[m].line.start <= t + 0.20 { lo = m + 1 } else { hi = m } }
-        // One icon a frame is drawn ahead, so that no line has to draw all of its own.
-        if c.icons, let b = blocks[min(lo, blocks.count)..<min(lo + 2, blocks.count)].first(where: { $0.size == 0 }) {
-            let names = b.line.words.compactMap { LyricsIcons.symbol(for: $0.text) }
-            if let n = names.first(where: { !LyricsIcons.isReady($0) }) { _ = LyricsIcons.glyph(n) } else { lay(b) }
-        }
-        guard lo > 0 else { return keep([]) }
+        ahead(lo)
+        guard lo > 0 else { count.pose(nil, at: t); return keep([]) }
         let current = lo - 1
         /// How far line `j` has taken the stage.
         func taken(_ j: Int) -> Double {
             let s = t - blocks[j].line.start + 0.20
             return still ? LyricsEase.smooth(s / 0.2) : Settle.step(s, 12)
         }
+        // Over: the last lines, one size, as one stack.
+        var close = 0.0, veil = 1.0
+        if let r = blocks[current].line.rest, !r.end.isFinite {
+            close = LyricsEase.smooth(LyricsEase.ramp(t, from: r.start + 1.6, still ? 1.4 : 2.0))
+            if still { veil = abs(2 * close - 1); close = close < 0.5 ? 0 : 1 }
+        }
+        func small(_ b: Block) -> CGFloat { min(0.050 * u * c.typeScale, b.size * 0.8) }
+        var fit: CGFloat = 1
+        if close > 0 {
+            var tall: CGFloat = 0
+            for b in blocks[max(0, current - 3)...current] { lay(b); tall += (CGFloat(b.rows.count) * b.leading + 0.4) * small(b) + 0.028 * u }
+            fit = min(1, 0.92 * c.safe.height / tall)
+        }
 
         // From the newest line up: each line's size, and where its middle is above the newest's foot.
-        var ids: Set<Int> = [], foot: CGFloat = 0, age = 0.0, quiet = 1.0, focus: CGFloat = 0, left = 1.0
-        struct Pose { var j: Int, size: CGFloat, foot: CGFloat, high: CGFloat, alpha: Double }
+        var ids: Set<Int> = [], foot: CGFloat = 0, age = 0.0, quiet = 1.0, focus: CGFloat = 0, left = 1.0, drop: CGFloat = 0, top: CGFloat = 0
+        struct Pose { var j: Int, size: CGFloat, foot: CGFloat, high: CGFloat, alpha: Double, age: Double }
         var poses: [Pose] = []
         for j in (max(0, current - 4)...current).reversed() {
             let b = blocks[j]
             lay(b)
-            let next = j + 1 < blocks.count ? blocks[j + 1].line.start : .infinity
-            let wait = next - b.line.end > 2.6 ? LyricsEase.smooth(LyricsEase.ramp(t, from: b.line.end + 1.0, 1.4)) : 0
+            let wait = wait(j, t), gone = b.line.rest != nil
             // Sizes the line steps through as it ages.
-            let own = b.size * CGFloat(1 - (still ? 0 : 0.18) * wait)
+            let own = b.size * CGFloat(1 - (still ? 0 : gone ? 0.30 : 0.36) * wait)
             let steps = [own, min(0.046 * u * c.typeScale, b.size * 0.62), min(0.033 * u * c.typeScale, b.size * 0.5), min(0.024 * u * c.typeScale, b.size * 0.4)]
             let n = min(Int(age), 2), f = CGFloat(min(age - Double(n), 1))
-            let size = still && age < 1 ? own : steps[n] * pow(steps[n + 1] / steps[n], f)
-            let tones = [1 - (c.overDesktop ? 0.2 : 0.5) * wait, c.overDesktop ? 0.82 : 0.56, c.overDesktop ? 0.6 : 0.30, 0.13, 0, 0], m = min(Int(age), 4)
-            let alpha = (tones[m] + (tones[m + 1] - tones[m]) * (age - Double(m))) * quiet
+            var size = still && age < 1 ? own : steps[n] * pow(steps[n + 1] / steps[n], f)
+            let tones = [1 - (gone ? 0 : c.overDesktop ? 0.4 : 1) * wait, c.overDesktop ? 0.82 : 0.56, c.overDesktop ? 0.6 : 0.30, 0.13, 0, 0], m = min(Int(age), 4)
+            var alpha = (tones[m] + (tones[m + 1] - tones[m]) * (age - Double(m))) * quiet * (gone ? 1 - wait : 1)      // (what left in a break stays away)
+            if close > 0 {
+                size *= pow(small(b) * fit / size, CGFloat(close))
+                alpha += ([0.95, 0.72, 0.52, 0.34, 0][min(current - j, 4)] - alpha) * close
+            }
             let rows = b.rows.reduce(0.0) { $0 + (still ? 1 : $1.start == b.line.start ? 1 : Settle.step(t - $1.start + 0.14, 12)) }
-            let high = (CGFloat(rows) * Self.leading - (Self.leading - 1)) * size
-            poses.append(Pose(j: j, size: size, foot: foot, high: high, alpha: alpha))
+            let high = (CGFloat(rows) * b.leading - (b.leading - 1)) * size
+            poses.append(Pose(j: j, size: size, foot: foot, high: high, alpha: alpha * veil, age: age))
+            if alpha > 0.05 { top = foot + high }
             let k = taken(j)
             // The eye moves from line to line as each takes over.
             focus += CGFloat(left * k) * (foot + high / 2)
+            drop += CGFloat(left * k) * b.drop * CGFloat(j > 0 ? 1 - min(self.wait(j - 1, t) * 2, 1) : 0) * CGFloat(1 - min(wait * 2, 1))
             left *= 1 - k
             if left > 0, j == max(0, current - 4) || j == 0 { focus += CGFloat(left) * (foot + high / 2) }
-            foot += (high + (Self.leading - 0.55) * size * 0.9 + 0.028 * u) * CGFloat(k)
+            foot += (high + (b.leading - 0.55) * size * 0.9 + 0.028 * u) * CGFloat(k)
             age += k
-            quiet *= 1 - wait
+            quiet *= 1 - min(wait * 2, 1)
         }
-        let middle = c.safe.midY - 0.08 * c.safe.height * CGFloat(min(Double(current), 1) * quiet)
+        let middle = c.safe.midY - drop * CGFloat(1 - close)
+        focus += (top / 2 - focus) * CGFloat(close)
         for p in poses where p.alpha > 0.01 {
-            let y = middle + p.foot - focus
+            let b = blocks[p.j], y = middle + p.foot - focus + (still || b.line.rest == nil ? 0 : 0.10 * c.safe.height * CGFloat(self.wait(p.j, t)))
             let room = p.j == current ? 1 : LyricsEase.smooth(Double((c.safe.maxY - y - p.high - 0.35 * p.size) / (0.04 * u)))
             guard room > 0 else { continue }
             ids.insert(p.j)
-            pose(p.j, size: p.size, foot: y, high: p.high, alpha: p.alpha * room, t: t)
+            // The chorus stays lit until it's over.
+            let tone = b.line.chorus ? c.colors.highlight.mixed(c.colors.text, min(p.age, 1) * (1 - close)) : c.colors.text
+            pose(p.j, size: p.size, foot: y, high: p.high, alpha: p.alpha * room, tone: tone, t: t)
         }
         keep(ids)
+        count.pose(blocks[current].line.rest.map { LyricsFeel.Rest(start: $0.start, end: $0.end, next: 0) }, at: t, after: 1.5)
     }
 
-    private func pose(_ j: Int, size: CGFloat, foot: CGFloat, high: CGFloat, alpha: Double, t: Double) {
-        let c = context, b = blocks[j], still = c.reduceMotion
-        if inks[j] == nil {
+    /// One icon or one glow a frame is drawn ahead, so that no line has to draw all of its own.
+    private func ahead(_ next: Int) {
+        let c = context
+        if c.icons, let b = blocks[min(next, blocks.count)..<min(next + 2, blocks.count)].first(where: { $0.size == 0 }) {
+            let names = b.line.words.compactMap { LyricsIcons.symbol(for: $0.text) }
+            if let n = names.first(where: { !LyricsIcons.isReady($0) }) { _ = LyricsIcons.glyph(n) } else { lay(b) }
+        } else if !c.overDesktop, !c.reduceMotion {
+            for b in blocks[min(next, blocks.count)..<min(next + 1, blocks.count)] where b.size > 0 {
+                if let i = b.words.indices.first(where: { b.words[$0].voice.held > 0.15 && b.glows[$0] == nil }) { _ = glow(b, i); return }
+            }
+        }
+    }
+
+    private func lamp(_ b: Block) -> RGBA { context.colors.highlight(lift: b.line.chorus ? 1 : 0) }
+
+    private func glow(_ b: Block, _ i: Int) -> (image: CGImage, box: CGRect)? {
+        if let g = b.glows[i] { return g }
+        let g = b.words[i].shape.glow(lamp(b))
+        b.glows[i] = .some(g)
+        return g
+    }
+
+    private func spareInk() -> Ink {
+        let i = spare.popLast() ?? Ink(scale: context.scale)
+        faces.addSublayer(i.layer)
+        return i
+    }
+
+    private func pose(_ j: Int, size: CGFloat, foot: CGFloat, high: CGFloat, alpha: Double, tone: RGBA, t: Double) {
+        let c = context, b = blocks[j], still = c.reduceMotion, lamp = lamp(b), rtl = b.line.rightToLeft
+        if casts[j] == nil {
             func make(_ p: CGPath) -> Ink {
                 let i = Ink(scale: c.scale)
                 var m = CGAffineTransform(scaleX: b.size, y: b.size)
@@ -1892,67 +1970,125 @@ final class StackLyricScene: LyricScene {
                 faces.addSublayer(i.layer)
                 return i
             }
-            inks[j] = b.words.map { w in
+            casts[j] = b.words.map { w in
                 // Over a desktop, each word's cloud (and its icon's) lies under all the words.
                 let dark = !c.overDesktop ? [] : [w.shape] + (w.icon.map { [TypeShape(path: $0.path, advance: 0, boxes: [CGRect(origin: .zero, size: $0.size)])] } ?? [])
-                return (make(w.shape.path), w.icon.map { make($0.path) }, dark.compactMap { Halo($0, on: clouds) })
+                return Cast(make(w.shape.path), w.icon.map { make($0.path) }, dark.compactMap { Halo($0, on: clouds) })
             }
         }
-        guard let made = inks[j] else { return }
-        let k = size / b.size
+        guard let made = casts[j] else { return }
+        let k = size / b.size, wide = (b.line.chorus ? loud : box).width
         for r in b.rows.indices {
-            let total = b.rows[r].width
+            // A held word swells, and the others make room for it.
+            let slack = max(wide / size - b.rows[r].width, 0)
+            func swollen(_ w: Word) -> CGFloat { still ? 0 : min(0.12 * CGFloat(w.voice.swell(t)), slack / w.width) }
             // The row is centred on what has landed of it, so it slides over for each new word.
-            var have: CGFloat = 0, reach: CGFloat = 0, soon: CGFloat = 0
+            var have: CGFloat = 0, reach: CGFloat = 0, soon: CGFloat = 0, more: CGFloat = 0
             for w in b.words where w.row == r {
                 let s = still ? 1 : Settle.step(t - w.start + 0.10, 15)
-                let edge = b.line.rightToLeft ? total - w.x : w.x + w.width
+                more += w.width * swollen(w)
+                let edge = w.x + w.width + more
                 have += (edge - reach) * CGFloat(s)
                 soon += (edge - reach) * CGFloat(still ? 1 : LyricsEase.smooth(LyricsEase.ramp(t, from: w.start - 0.16, 0.14)))
                 reach = edge
             }
             // … but never past the edge, when the new word is a long one.
-            let lean = max((soon - have / 2) * size - box.width / 2, 0)
-            let x0 = b.line.rightToLeft ? c.safe.midX + (have / 2 - total) * size + lean : c.safe.midX - have / 2 * size - lean
-            let y0 = foot + high - size - CGFloat(r) * Self.leading * size
+            let lean = max((soon - have / 2) * size - wide / 2, 0)
+            let from = rtl ? c.safe.midX + have / 2 * size + lean : c.safe.midX - have / 2 * size - lean
+            let y0 = foot + high - size - CGFloat(r) * b.leading * size
+            more = 0
             for (i, w) in b.words.enumerated() where w.row == r {
-                let since = t - w.start + 0.03
-                let come = LyricsEase.ramp(since, from: 0, still ? 0.25 : 0.10)
-                let ink = made[i].word
-                ink.opacity(alpha * come)
-                made[i].icon?.opacity(alpha * LyricsEase.ramp(since, from: 0, still ? 0.25 : 0.10))
-                if come <= 0 { made[i].halos.forEach { $0.layer.opacity = 0 } }
-                guard come > 0 else { continue }
-                let sung = LyricsEase.smooth(LyricsEase.ramp(t, from: max(w.end, w.start + 0.16), 0.28))
-                let tint = c.colors.highlight.mixed(c.colors.text, sung)
-                ink.fill(tint)
-                let grow = still ? 1 : CGFloat(0.80 + 0.20 * LyricsEase.spring(since, response: 0.30, damping: 0.72))
-                let rise = still ? 0 : -0.34 * size * CGFloat(1 - Settle.land(since, 0.26))
-                func put(_ ink: Ink, _ x: CGFloat, _ mid: CGPoint, _ s: CGFloat) {
-                    let s = s * k
-                    ink.layer.setAffineTransform(CGAffineTransform(a: s, b: 0, c: 0, d: s, tx: 0, ty: 0))
-                    ink.layer.position = CGPoint(x: x + mid.x * size - mid.x * b.size * s, y: y0 + mid.y * size - mid.y * b.size * s + rise)
+                let grown = 1 + swollen(w), at = w.x + more, since = t - w.start + 0.03
+                more += w.width * (grown - 1)
+                let cast = made[i], come = LyricsEase.ramp(since, from: 0, still ? 0.25 : 0.10), swell = still ? 0 : w.voice.swell(t)
+                // Letter by letter while it's being sung; after that it's one piece.
+                let singing = !still && since > 0 && (t < w.voice.end || since < 0.55 || swell > 0.002)
+                if come <= 0 { cast.halos.forEach { $0.layer.opacity = 0 } }
+                if !singing { rest(cast) }
+                cast.word.opacity(singing ? 0 : alpha * come)
+                guard come > 0 else { cast.icon?.opacity(0); continue }
+                let sung = LyricsEase.smooth(LyricsEase.ramp(t, from: w.voice.end, 0.30)), tint = lamp.mixed(tone, sung)
+                // Down the row to where the word's own ink begins, all of it scaled about its middle.
+                let mid = from + (rtl ? -1 : 1) * (at + w.width * grown / 2) * size
+                func on(_ x: CGFloat) -> CGFloat { mid + (x - w.width / 2) * size * grown }
+                func put(_ ink: Ink, _ x: CGFloat, _ y: CGFloat, _ s: CGFloat) {
+                    ink.layer.setAffineTransform(CGAffineTransform(scaleX: s, y: s))
+                    ink.layer.position = CGPoint(x: x, y: y)
                 }
-                var x = x0 + w.x * size
-                if let g = w.icon, let l = made[i].icon {
+                var x = rtl ? 0 : w.lead
+                if let g = w.icon, let l = cast.icon {
+                    // Bright while its word is sung, then a shade quieter than it.
+                    let pop = still ? 1 : CGFloat(max(0, LyricsEase.spring(since + 0.03, response: 0.34, damping: 0.58))), s = Self.iconSize * pop * grown
                     l.fill(tint)
-                    put(l, x + 0, CGPoint(x: g.size.width / 2, y: g.size.height / 2), still ? 1 : CGFloat(max(0, LyricsEase.spring(since + 0.03, response: 0.30, damping: 0.55))))
-                    l.layer.position.y += (1 - g.size.height) / 2 * size
-                    x += (g.size.width + Self.iconGap) * size
+                    l.opacity(alpha * come * (1 - 0.28 * sung))
+                    put(l, on(x + g.size.width * Self.iconSize / 2) - g.size.width / 2 * s * size, y0 + (0.5 - g.size.height / 2 * s + 0.10 * CGFloat(swell)) * size, s * k)
+                    x += g.size.width * Self.iconSize + Self.iconGap
                 }
-                put(ink, x, CGPoint(x: w.shape.ink.midX, y: 0.4), grow)
-                for (h, l) in zip(made[i].halos, [ink.layer, made[i].icon?.layer].compactMap { $0 }) {
-                    let o = l.position, s = l.affineTransform().a * b.size
+                let left = on(x), up = size * grown, y0 = y0 - (grown - 1) * 0.5 * size      // the word's own origin, and its capitals now
+                if singing { sing(cast, w, b, x: left, y: y0, size: up, alpha: alpha, tone: tone, lamp: lamp, swell: swell, i, t) } else {
+                    cast.word.fill(tint)
+                    put(cast.word, left, y0, k * grown)
+                }
+                for (n, h) in cast.halos.enumerated() {
+                    let o = n == 0 ? CGPoint(x: left, y: y0) : cast.icon!.layer.position, s = n == 0 ? up : cast.icon!.layer.affineTransform().a * b.size
                     h.pose(alpha * come) { CGPoint(x: o.x + $0.x * s, y: o.y + $0.y * s) }
                 }
             }
         }
     }
 
+    /// A word on its way: its letters come up one after another, and light up one after another as they're sung.
+    private func sing(_ cast: Cast, _ w: Word, _ b: Block, x: CGFloat, y: CGFloat, size: CGFloat, alpha: Double, tone: RGBA, lamp: RGBA, swell: Double, _ i: Int, _ t: Double) {
+        let c = context, n = w.shape.letters, since = t - w.start + 0.03, lit = w.voice.sung(t) * Double(n), faint = c.overDesktop ? 0.55 : 0.36
+        if cast.letters.isEmpty {
+            for q in 0..<n {
+                let l = spareInk(), m = w.shape.middles[q]
+                l.layer.path = w.shape.mapped(q..<q + 1) { CGPoint(x: ($0.x - m) * b.size, y: ($0.y - 0.4) * b.size) }
+                cast.letters.append(l)
+            }
+        }
+        let apart = min(0.026, 0.16 / Double(n), 0.5 * (w.voice.end - w.start) / Double(n))
+        for (q, l) in cast.letters.enumerated() {
+            let s = since - Double(q) * apart, on = LyricsEase.smooth(lit - Double(q))
+            // Where the light is just now it's nearly white.
+            let spark = on * (1 - LyricsEase.ramp(lit, from: Double(q) + 1, 1.2)), after = LyricsEase.smooth(LyricsEase.ramp(t, from: w.voice.end, 0.30))
+            l.fill(c.colors.text.mixed(lamp.mixed(.white, 0.45 * spark), on).mixed(tone, after))
+            l.opacity(alpha * LyricsEase.ramp(s, from: 0, 0.09) * (faint + (1 - faint) * on))
+            // Held: a slow swell that runs through the letters.
+            let wave = swell * sin(t * 2 * .pi * 0.46 - Double(q) * 0.85)
+            let grow = CGFloat((0.78 + 0.22 * LyricsEase.spring(max(s, 0), response: 0.30, damping: 0.66)) * (1 + 0.04 * wave)), rise = CGFloat(0.10 * wave - 0.46 * (1 - Settle.land(max(s, 0), 0.30)))
+            l.layer.setAffineTransform(CGAffineTransform(scaleX: grow * size / b.size, y: grow * size / b.size))
+            l.layer.position = CGPoint(x: x + w.shape.middles[q] * size, y: y + (0.4 + rise) * size)
+        }
+        // Its light behind it: one small picture, drawn once.
+        guard w.voice.held > 0.15, !c.overDesktop, let g = glow(b, i) else { return }
+        let light = cast.glow ?? CALayer()
+        if cast.glow == nil {
+            light.bounds = CGRect(origin: .zero, size: g.box.size)
+            light.contents = g.image
+            clouds.addSublayer(light)
+            cast.glow = light
+        }
+        let s = size * CGFloat(1 + 0.06 * swell)
+        light.opacity = Float(alpha * 0.78 * swell * (0.88 + 0.12 * sin(t * 2 * .pi * 0.46)))
+        light.position = CGPoint(x: x + g.box.midX * size, y: y + (g.box.midY + 0.08) * size)
+        light.setAffineTransform(CGAffineTransform(scaleX: s, y: s))
+    }
+
+    /// The word is in one piece again.
+    private func rest(_ cast: Cast) {
+        guard !cast.letters.isEmpty else { return }
+        for l in cast.letters { l.layer.removeFromSuperlayer() }
+        spare += cast.letters
+        cast.letters = []
+        cast.glow?.removeFromSuperlayer()
+        cast.glow = nil
+    }
+
     private func keep(_ ids: Set<Int>) {
-        for (j, all) in inks where !ids.contains(j) {
-            for i in all { i.word.layer.removeFromSuperlayer(); i.icon?.layer.removeFromSuperlayer(); i.halos.forEach { $0.layer.removeFromSuperlayer() } }
-            inks[j] = nil
+        for (j, all) in casts where !ids.contains(j) {
+            for i in all { rest(i); i.word.layer.removeFromSuperlayer(); i.icon?.layer.removeFromSuperlayer(); i.halos.forEach { $0.layer.removeFromSuperlayer() } }
+            casts[j] = nil
         }
     }
 }
