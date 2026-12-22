@@ -16,7 +16,7 @@ final class NoticesLyricScene: LyricScene {
     }
     /// Who's writing: nobody's app, everybody's phone.
     private static let senders: [(symbol: String, name: String, color: RGBA)] = [
-        ("bell.fill", "Reminder", RGBA(1.00, 0.27, 0.23)), ("cloud.moon.fill", "Weather", RGBA(0.04, 0.52, 1.00)),
+        ("bell.fill", "Reminder", RGBA(1.00, 0.27, 0.23)), ("cloud.rain.fill", "Weather", RGBA(0.04, 0.52, 1.00)),
         ("radio.fill", "Night Shift Radio", RGBA(1.00, 0.55, 0.04)), ("calendar", "Calendar", RGBA(1.00, 0.22, 0.37)),
         ("door.left.hand.closed", "Front Door", RGBA(0.52, 0.52, 0.56)), ("tram.fill", "Last Tram", RGBA(0.16, 0.68, 0.72)),
         ("waveform", "Voicemail", RGBA(0.16, 0.76, 0.32)), ("moon.zzz.fill", "Bedtime", RGBA(0.37, 0.36, 0.90)),
@@ -62,7 +62,7 @@ final class NoticesLyricScene: LyricScene {
     /// One of the Lock Screen's points; and the width of a card, its corners, and where its type starts.
     private var pt: CGFloat = 0, wide: CGFloat = 0, radius: CGFloat = 0, edge: CGFloat = 0
     /// The top of the pile, its middle, and the height of the one card it gathers into.
-    private var ceiling: CGFloat = 0, column: CGFloat = 0, gathered: CGFloat = 0
+    private var ceiling: CGFloat = 0, column: CGFloat = 0, gathered: CGFloat = 0, clockScale: CGFloat = 1
     private static let inset: CGFloat = 14, icon: CGFloat = 38, title: CGFloat = 15, figure: CGFloat = 13, gap: CGFloat = 8, kept = 9
     private let header = CALayer(), wash = CALayer()
     private var clock: Clock?
@@ -77,6 +77,8 @@ final class NoticesLyricScene: LyricScene {
         func leave() { pane.layer.removeFromSuperlayer(); sum.removeFromSuperlayer() }
     }
     private var player: Player?
+    /// From the bottom of the gathered card to the song's.
+    private var clear: CGFloat { (context.reduceMotion ? 0 : 16 * pt) + 0.030 * context.unit }
 
     override init(track: LyricsTrack, context c: LyricSceneContext) {
         super.init(track: track, context: c)
@@ -88,9 +90,10 @@ final class NoticesLyricScene: LyricScene {
         wide = min(room * 0.97, (halves ? 1.56 : 1.36) * u)
         column = halves ? s.maxX - s.width / 4 : s.midX
         let head = halves ? s.minX + s.width / 4 : s.midX
-        ceiling = c.overDesktop ? s.maxY - 26 * pt : halves ? s.maxY - 0.02 * u : s.maxY - 0.205 * u * min(small, 1)
+        clockScale = min(small, 1) * (halves ? 1.7 : s.height > 1.15 * s.width ? 1.9 : 1)
+        ceiling = c.overDesktop ? s.maxY - 35 * pt : halves ? s.maxY - 0.02 * u : s.maxY - 0.196 * u * clockScale
         edge = (Self.inset + Self.icon + 11) * pt
-        let em = (halves ? 0.098 : 0.086) * u * c.typeScale, around = 57 * pt, most = ceiling - s.minY
+        let em = (halves ? 0.100 : 0.089) * u * c.typeScale, around = 57 * pt, most = ceiling - s.minY
         var sender = Int(c.seed % UInt64(Self.senders.count)), lastRing = -2
         for (i, line) in track.lines.enumerated() {
             var r = LyricsSeed(c.seed, 3000 + i)
@@ -129,7 +132,8 @@ final class NoticesLyricScene: LyricScene {
         }
         if c.reduceMotion { pages = PhonePages(advance: notices.map { $0.height + gap }, full: notices.map(\.height), room: most) }
 
-        glass = Glass(c, radius: radius, pt: pt)
+        let k = clockScale * u
+        glass = Glass(c, radius: radius, pt: pt, behind: CGPoint(x: head / c.size.width, y: (halves ? s.midY : s.maxY - 0.08 * k) / c.size.height), reach: CGSize(width: 0.36 * k / c.size.width, height: 0.24 * k / c.size.height))
         cover = icon { g, side in Self.draw(cover: c, in: g, side: side) }
         for n in notices where !n.ring && !n.loud && icons[n.sender] == nil {
             let from = Self.senders[n.sender]
@@ -150,8 +154,8 @@ final class NoticesLyricScene: LyricScene {
 
     /// Where the date goes, the song; where the time goes, how long it has played.
     private func lockScreen(_ x: CGFloat, halves: Bool) {
-        let c = context, u = c.unit, s = c.safe, k = min(max(c.typeScale, 0.8), 1) * (halves ? 1.7 : 1), size = 0.036 * u * k, tint = c.colors.highlight
-        let digits = Clock(size: 0.158 * u * k, color: RGBA(1, 1, 1).mixed(tint, 0.18), hair: max(0.0014 * u, 0.5), scale: c.scale)
+        let c = context, u = c.unit, s = c.safe, k = clockScale, size = 0.036 * u * k, tint = c.colors.highlight
+        let digits = Clock(size: 0.149 * u * k, color: RGBA(1, 1, 1).mixed(tint, 0.18), hair: max(0.0014 * u, 0.5), scale: c.scale)
         let top = halves ? s.midY + (size * 1.5 + digits.tall) / 2 : s.maxY - 0.004 * u, base = top - size * 0.80
         let title = PhoneKit.label(c.title, size: size, weight: .semibold, color: RGBA(1, 1, 1).mixed(tint, 0.18).with(0.78), scale: c.scale, width: min(wide, s.width / (halves ? 2.3 : 1)) * 0.8)
         Self.stand(title, CGPoint(x: x - title.bounds.width / 2, y: base))
@@ -273,7 +277,7 @@ final class NoticesLyricScene: LyricScene {
 
     /// The song's own card, and the one that counts the pile.
     private func makePlayer(_ rest: LyricsFeel.Rest, count: Int) -> Player {
-        let c = context, u = c.unit, small = min(max(c.typeScale, 0.8), 1.25), portrait = wide < 1.1 * u, big = (portrait ? 0.0028 : 0.0033) * u * small, pad = 16 * big
+        let c = context, u = c.unit, small = min(max(c.typeScale, 0.8), 1.25), big = min((wide < 1.1 * u ? 0.0028 : 0.0033) * u * small, (ceiling - gathered - clear - c.safe.minY) / 130), pad = 16 * big
         // As the Lock Screen has it: the cover, the names, the bars at the right, and the line that fills until the singing is back.
         let art = 58 * big, open = !rest.isLast, tall = pad * 2 + art + (open ? (13 + 7 + 9 + 10) * big : 0), pane = Pane(CGSize(width: wide, height: tall), glass, loud: false), top = tall - pad
         let shown = PhoneKit.cover(c, side: art, radius: max(radius - pad, 0.16 * art))
@@ -352,13 +356,14 @@ final class NoticesLyricScene: LyricScene {
                     let k = pull(i, i)
                     slot.y -= 0.085 * u * CGFloat(1 - k)
                     grow = 0.90 + 0.10 * k
-                    shade = LyricsEase.smooth(LyricsEase.ramp(x, from: 0, 0.24))
+                    shade = LyricsEase.smooth(LyricsEase.ramp(x, from: 0, 0.13))
+                    slot.content *= LyricsEase.smooth(LyricsEase.ramp(x, from: 0.05, 0.20))      // (its glass first, so two lines are never read through each other)
                 }
                 if first < now { for j in (first + 1)...now { slot.add(rest(j - 1), rest(j), pull(j, i)) } }
                 if hush > 0 {
                     let age = min(now - i, 3)
                     slot.add(slot, Slot(y: 8 * pt * CGFloat(min(age, 2)), height: gathered, scale: 1 - 0.052 * Double(age), content: 0, depth: 0.55 * Double(age), under: Double(age)), hush)
-                    slot.content = min(slot.content, 1 - LyricsEase.smooth(hush * 1.9))
+                    slot.content = min(slot.content, 1 - LyricsEase.smooth(hush * 2.4))
                 }
                 if hold > 0 {
                     if i == now { grow *= 1 + 0.045 * hold } else { slot.y += 0.045 * CGFloat(hold) * notices[now].height; slot.scale *= 1 - 0.035 * hold; slot.depth += 0.9 * hold; slot.content *= 1 - 0.45 * hold }
@@ -391,13 +396,13 @@ final class NoticesLyricScene: LyricScene {
         }
         guard let p = player else { return }
         let come = LyricsEase.smooth(still ? hush * 2 - 1 : hush * 2.2 - 1.2)
-        p.sum.fade(LyricsEase.smooth(still ? hush * 2 - 1 : hush * 2.2 - 0.7))
+        p.sum.fade(LyricsEase.smooth(still ? hush * 2 - 1 : hush * 2.4 - 0.82))
         let line = CGPoint(x: column - wide / 2, y: ceiling - front)
         p.sum.put(line)
         p.under?.put(CGPoint(x: wide / 2, y: 0), 1, dim: 0, seen: CGPoint(x: column, y: line.y))
         // It rises from the bottom of the screen, where the phone keeps it.
         p.pane.layer.fade(come)
-        let below = ceiling - gathered - (still ? 0 : 16 * pt) - 0.030 * u, spare = max(below - s.minY - p.pane.size.height, 0)
+        let below = ceiling - gathered - clear, spare = max(below - s.minY - p.pane.size.height, 0)
         p.pane.put(CGPoint(x: column, y: below - spare * 0.35 - p.pane.size.height / 2 - (still ? 0 : 0.10 * u * CGFloat(1 - come))), still ? 1 : CGFloat(0.92 + 0.08 * come), dim: 0)
         if r.end.isFinite {
             let least = p.bar.bounds.height, k = LyricsEase.clamp((t - r.start) / (r.end - r.start)), w = max(p.length * CGFloat(k), least)
@@ -420,7 +425,8 @@ final class NoticesLyricScene: LyricScene {
         let wash: CGImage?, plain: CGImage?, loud: CGImage?, rim: CGImage?
         let size: CGSize, scale: CGFloat, radius: CGFloat, spill: CGFloat, middle: CGRect
 
-        init(_ c: LyricSceneContext, radius r: CGFloat, pt: CGFloat) {
+        /// `behind` is where the clock is, and `reach` how far around it the screen is kept quiet (shares of the screen).
+        init(_ c: LyricSceneContext, radius r: CGFloat, pt: CGFloat, behind: CGPoint, reach: CGSize) {
             size = c.size; scale = c.scale; radius = r; spill = 17 * pt
             var p = Field(c), far = Field(empty: p.w, p.h)
             let long = max(p.w, p.h)
@@ -428,24 +434,30 @@ final class NoticesLyricScene: LyricScene {
             far = p
             p.blur(max(long / 14, 1))
             let mean = max(p.mean, 0.02), hot = c.colors.highlight, warm = c.colors.accent ?? c.colors.highlight.mixed(.black, 0.3)
-            // Behind: the cover's colours at their own strength, gone towards the edges of the screen. It only ever lies thinly on what's there.
-            let w = Float(p.w), h = Float(p.h), lit = min(0.34 / mean, 2.4)
+            let up = min(0.19 / mean, 1.7), all = far.average, own = Self.vivid(all * (0.100 / max(Self.luma(all), 0.02)), 0.45), hue = Self.vivid(all * (0.30 / max(Self.luma(all), 0.02)), 1.1)
+            /// Light that has to come down goes over to the cover's own colour: a dark yellow is only brown.
+            func settle(_ v: SIMD3<Float>, _ most: Float) -> SIMD3<Float> {
+                let l = Self.luma(v)
+                guard l > most * 0.92 else { return v }
+                let k = min((l - most * 0.92) * 5, 0.75), m = v * (1 - k) + hue * k
+                return m * (most * 0.92 + min((l - most * 0.92) * 0.12, most * 0.08)) / max(Self.luma(m), 0.01)
+            }
+            // Behind: the cover's colours at their own strength, gone towards the edges of the screen. It lies thinly on what's
+            // there, and takes some light from it around the clock (on black, that's nothing).
+            let w = Float(p.w), h = Float(p.h), lit = min(0.34 / mean, 2.4), cx = Float(behind.x), cy = Float(behind.y), rx = Float(reach.width), ry = Float(reach.height)
             wash = c.overDesktop ? nil : p.image { q, x, y in
-                let dx = (x / w - 0.5) / 0.86, dy = (y / h - 0.42) / 0.86, d = min(dx * dx + dy * dy, 1), a = 0.46 * (1 - d) * (1 - d) + 0.03
-                return (Self.vivid(q * lit, 1.35), a)
+                let dx = (x / w - 0.5) / 0.86, dy = (y / h - 0.42) / 0.86, d = min(dx * dx + dy * dy, 1), a = 0.52 * (1 - d) * (1 - d) + 0.03
+                let ex = (x / w - cx) / rx, ey = (y / h - cy) / ry, e = max(1 - ex * ex - ey * ey, 0), full = a + 0.42 * e * e * (1 - a)
+                return (settle(Self.vivid(q * lit, 1.35), 0.36) * (a / full), full)
             }
             // The card: more light, less colour, and never so bright that white type is lost on it.
-            let up = min(0.19 / mean, 1.7)
             plain = far.image { q, _, _ in
-                var v = Self.vivid(q * up, 1.05) * 0.74 + SIMD3(0.098, 0.099, 0.112)
-                let l = Self.luma(v)
-                if l > 0.29 { v *= 0.29 / l }
-                return (v, 1)
+                (settle(Self.vivid(q * up, 1.30) * 0.76 + own, 0.27), 1)
             }
             let a = Self.deep(hot, 0.150), b = Self.deep(warm, 0.062)
             loud = far.image { q, _, y in
-                let k = y / h, v = a + (b - a) * (1 - k) * 0.9, light = min(max(Self.luma(q) / mean, 0.55), 1.5)
-                return (v * (0.74 + 0.26 * light) + SIMD3(repeating: 0.012), 1)
+                let k = y / h, v = a + (b - a) * (1 - k) * 0.9, light = min(max(Self.luma(q) / mean, 0.40), 1.35)
+                return (v * (0.52 + 0.42 * light) + SIMD3(repeating: 0.010), 1)
             }
 
             // One picture for every card: the shadow around it and the light on its rim, stretched in the middle.
@@ -459,7 +471,7 @@ final class NoticesLyricScene: LyricScene {
                 g.addPath(shape); g.setBlendMode(.clear); g.fillPath(); g.setBlendMode(.normal)
                 g.addPath(shape); g.clip()
                 // Strongest along the top, gone down the sides, back along the bottom.
-                for (width, alpha) in [(0.55, 0.15), (1.1, 0.13), (3.4, 0.028), (8.0, 0.018)] as [(CGFloat, CGFloat)] {
+                for (width, alpha) in [(0.55, 0.19), (1.1, 0.15), (3.4, 0.032), (8.0, 0.020)] as [(CGFloat, CGFloat)] {
                     let marks: [(CGFloat, CGFloat)] = [(0, 0.72), (0.20, 0.34), (0.42, 0.20), (0.58, 0.20), (0.80, 0.46), (1, 1)]
                     guard let light = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: marks.map { CGColor(gray: 1, alpha: alpha * $0.1) } as CFArray, locations: marks.map(\.0)) else { continue }
                     g.saveGState()
@@ -513,7 +525,8 @@ final class NoticesLyricScene: LyricScene {
             let p = data.assumingMemoryBound(to: UInt8.self)
             for i in 0..<n * m { px[i] = SIMD3(Float(p[i * 4]), Float(p[i * 4 + 1]), Float(p[i * 4 + 2])) / 255 }
         }
-        var mean: Float { px.reduce(0) { $0 + Glass.luma($1) } / Float(max(px.count, 1)) }
+        var average: SIMD3<Float> { px.reduce(.zero, +) / Float(max(px.count, 1)) }
+        var mean: Float { Glass.luma(average) }
 
         /// Three passes of a running mean, across and down: as good as a Gaussian.
         mutating func blur(_ r: Int) {
@@ -595,10 +608,12 @@ final class NoticesLyricScene: LyricScene {
                 let o = LyricsText.outline(String(ch), font: font), b = o.path.boundingBox
                 // The colon stands in the middle of the figures, and closer to them.
                 var m = CGAffineTransform(translationX: ch == ":" ? -b.minX + 0.055 * size : 0, y: ch == ":" ? tall / 2 - b.midY : 0)
-                g[ch] = (o.path.copy(using: &m) ?? o.path, ch == ":" ? b.width + 0.11 * size : o.width)
+                // (one outline each: where a glyph's strokes overlap, the edge would show)
+                let whole = o.path.normalized(using: .winding)
+                g[ch] = (whole.copy(using: &m) ?? whole, ch == ":" ? b.width + 0.11 * size : o.width)
             }
             glyphs = g
-            layer.fillColor = color.with(0.46).cg
+            layer.fillColor = color.with(0.42).cg
             layer.strokeColor = color.with(0.30).cg
             layer.lineWidth = hair
             layer.contentsScale = scale
