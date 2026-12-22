@@ -5,7 +5,7 @@
 //    • fx_scene_<id> (FX_SCENE_ENTRY below; the list: SceneEntries.metal), with FX_EFFECT the
 //      literal id: the switch folds to that one case, so the function is compiled for that
 //      scene's code alone — its registers and occupancy sized for it, not for the heaviest
-//      case of the über-shader (ScenePipelines.swift: which scenes get one, and why).
+//      case of the über-shader (FXPipelines.swift: which scenes get one, and why).
 //  The parameters (FX_FRAGMENT_PARAMS) are fx_fragment's, so a renderer only swaps pipelines.
 //  Nothing here may depend on FX_EFFECT being a runtime value.
 //  FX_SPAN 1 (SpanEntries.metal): a span's copy, FX_FRAGMENT_SPAN_PARAMS — see Shaders.metal's

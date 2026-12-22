@@ -1120,7 +1120,7 @@ do {
           "…at once, but never the one on screen (\(went))")
 }
 
-// MARK: Signals: where an AI-made signal's host points (Shared/Signals/Fetch/SignalFetch.swift)
+// MARK: Signals: where an AI-made signal's host points (Shared/Signals/Fetch/SignalPolicy.swift)
 // A fake resolver only: no real DNS lookup.
 
 print("signals: DNS policy")

@@ -33,6 +33,27 @@
 
 Songs that are only timed line by line get a gentler version of these effects.
 
+### Fixed in the second build of 1.9.0 (December 22)
+A review of the whole app, and the bugs it found:
+- **Lyrics**
+  - Changes made in the menu bar's Lyrics menu are kept after you quit.
+  - Repeat no longer stutters at each new line with two or more displays.
+  - Lyrics hidden on one display can be turned back on when it's the only one connected, and the
+    other displays of a span no longer show just part of the words.
+  - Branch, Constellation and Walk look right after you skip back or a long break.
+- **Wallpaper**
+  - Turning it off and on again keeps its own style.
+  - Clocks with a sweeping seconds hand stay on time in Low Power Mode.
+  - Each Space gets its own desktop picture back when the wallpaper stops.
+  - Film scenes and videos that aren't on screen stop playing, which saves power.
+- **When rules** keep going past 30 minutes, and editing one keeps the parts you didn't change.
+- **Your library** is never replaced when it can't be read, and an update that runs out of disk space
+  leaves the screensaver you have.
+- **Shared styles** can't bring in files or settings that stop DotStudio from opening.
+- **Privacy:** a signal's API key is only sent to the address you entered it for. Report a Problem opens
+  an empty GitHub page, and you paste the report yourself.
+- **Undo** after an assistant's change keeps what you've changed since.
+
 ## 1.8.2 — Lighter, and easier to set up
 
 ### Changed

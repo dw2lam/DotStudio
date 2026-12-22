@@ -3,7 +3,7 @@
 import Foundation
 
 /// What a display plays when its screensaver or wallpaper is a solid colour or a still picture
-/// (DisplayContent.color / .image, Shared/DisplaySetup.swift) instead of a style: a style with
+/// (DisplayContent.color / .image) instead of a style: a style with
 /// no effects over a source — a gradient whose two colours are the same (no drift), or the
 /// picture as an `.image` source in its fill / fit / stretch. Fixed ids, so a renderer handed
 /// the same again never sees a new style. Nothing in either changes over time: the hosts draw

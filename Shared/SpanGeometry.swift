@@ -1,6 +1,6 @@
 //  SpanGeometry.swift — where each display's part of a spanned picture is (#5).
 //
-//  A span group (DisplaySetup.swift: SpanGroup) plays one style across several displays as one
+//  A span group (SpanGroup.swift) plays one style across several displays as one
 //  continuous picture, sized by each panel's PHYSICAL size: two 27" monitors, one 4K and one
 //  1080p, show the picture at the same size on both. This file is the pure solver: it takes plain
 //  values (what NSScreen + CGDisplayScreenSize say about each display — `SpanDisplay`, with a
