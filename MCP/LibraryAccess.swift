@@ -62,7 +62,8 @@ final class LibraryAccess {
             defaultLibrary = d
             return d
         case .corrupt(let backup):
-            throw ToolError("DotStudio's library.json can't be read (a backup was saved as \(backup?.lastPathComponent ?? "—")). Open DotStudio to recover it; no changes were made.")
+            let saved = backup.map { " A copy was saved as \($0.lastPathComponent)." } ?? ""
+            throw ToolError("DotStudio's library.json couldn't be read, so it was left as it is. No changes were made.\(saved) Open DotStudio to see what to do about it.")
         }
     }
 

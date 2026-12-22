@@ -169,6 +169,32 @@ enum SelfChecks {
         now.takeBack(before, after)
         check(now.rules?.map(\.name) == ["Mine", "Other", "Since"] && now.rules?[0] == mine, "rules: edited, deleted and added go back; the user's new one stays")
         check(now.presets[0].effects[0].inputs == a.effects[0].inputs, "a disconnected scene input is connected again")
+        now = after
+        now.rules?[0].name = "Mine, renamed"
+        now.activeID = b.id
+        now.takeBack(before, after)
+        check(now.rules?.first?.name == "Mine, renamed" && now.rules?.first?.enabled == true && now.activeID == b.id,
+              "a rule the user renamed since is switched on again and keeps the new name")
+
+        // Signals: Undo gives back an address together with who chose it, and never a key's use elsewhere.
+        var s = Signal(name: "Keyed")
+        s.url = "https://api.example.com/v1"
+        s.auth = SignalAuth(placement: .header, name: "X-Key")
+        before.signals = [s]
+        after = before
+        after.signals?[0].auth = nil
+        after.signals?[0].url = "https://one.example/v1"
+        after.signals?[0].createdBy = "ai"
+        now = after
+        now.takeBack(before, after)
+        check(now.signals == [s], "a signal's address, its key's place and who chose them go back together")
+        now = after
+        now.signals?[0].url = "https://two.example/v1"                // changed once more by an assistant, without a notice
+        now.takeBack(before, after)
+        let store = FakeKeys()
+        store.items[s.id] = ("k", SignalKeys.address(s)!)
+        check(now.signals?[0].url == "https://two.example/v1" && now.signals?[0].createdByAI == true, "an address changed again stays an assistant's")
+        check(SignalKeys.key(for: now.signals![0], in: store) == .needsReentry, "and the saved key isn't used there")
         let was = WallpaperChoice(enabled: false, presetID: a.id), then = WallpaperChoice(enabled: true, presetID: a.id)
         let since = WallpaperChoice(enabled: true, presetID: b.id)
         check(since.takingBack(was, then) == WallpaperChoice(enabled: false, presetID: b.id), "the wallpaper goes off again; the style picked since stays")

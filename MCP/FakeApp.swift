@@ -27,7 +27,7 @@ enum FakeApp {
         case .loaded(let l): lib = l
         default: lib = DefaultPresets.makeLibrary()
         }
-        store.save(lib)
+        store.save(lib, overwriting: true)      // as the app saves: its library in memory is the one that counts
         var wall = LibraryAccess.loadWallpaper(dir)
         var prefs = PrefsStore.load(dir)
         // What only the running app can read, as the real app would report it.
@@ -66,7 +66,7 @@ enum FakeApp {
                     if r.ok { wall = choice.merged(into: wall) }
                 }
                 if r.ok, req.op != .ping, req.op != .testSignal {
-                    store.save(lib)
+                    store.save(lib, overwriting: true)
                     LibraryAccess.saveWallpaper(wall, dir)
                 }
                 r.appVersion = "fake-app"
@@ -82,7 +82,7 @@ enum FakeApp {
         if let ms = arg("--clobber-ms") {
             let t = DispatchSource.makeTimerSource(queue: q)
             t.schedule(deadline: .now() + .milliseconds(ms), repeating: .milliseconds(ms))
-            t.setEventHandler { store.save(lib) }
+            t.setEventHandler { store.save(lib, overwriting: true) }
             t.resume()
             _clobber = t
         }
@@ -93,7 +93,7 @@ enum FakeApp {
                 var s = before
                 if w[0] == "key" { keys.save(w[2], for: id, address: "") } else { s.url = w[2]; _ = lib.upsertSignal(s, forAI: false) }
                 SignalKeys.savedInSettings(s, before: before, in: keys)
-                store.save(lib)
+                store.save(lib, overwriting: true)
                 print("user \(w[0])")
                 fflush(stdout)
             }
