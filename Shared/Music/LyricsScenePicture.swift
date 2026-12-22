@@ -1961,9 +1961,10 @@ private final class BranchPicture: PictureScene {
             p.layer.size(1, turn: CGFloat(p.phase + 0.8 * sin(t * 0.9 + p.phase)))
             p.layer.fade(air * p.light * min(1, sin(y * .pi) * 3))
         }
+        // (It lies over the title too, and the song may have gone back to its start.)
+        if back == nil, plant != nil { plant!.picture.removeFromSuperlayer(); plant = nil }
         guard opening > 0 else { return }
         if let back { whole(back, t); return }
-        if plant != nil { plant!.picture.removeFromSuperlayer(); plant = nil }
         view.move(.zero); view.size(1)
         climb(t, onStage(t) ?? 0)
     }
@@ -3187,7 +3188,7 @@ private final class ConstellationPicture: PictureScene {
             let k = CGFloat(a), far = CGFloat(pow(0.50, a))
             f.layer.move(CGPoint(x: f.recede.x * k * (1 + 0.35 * k), y: f.recede.y * k * (1 + 0.2 * k)))
             f.layer.size(far, turn: f.turn * k)
-        }
+        } else { f.layer.move(.zero); f.layer.size(1) }       // (it may be coming from among the others, small)
         pose(f, i, t)
     }
 

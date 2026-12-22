@@ -979,7 +979,8 @@ final class WalkLyricScene: LyricScene {
             a.posed = (zoom, o)
             for (l, w) in zip(a.strokes, a.widths) { l.lineWidth = w / k }
             // The stops keep their size on the screen; the more of them, the smaller.
-            let q = 1 + (a.pinSize - 1) * up, d = 0.0225 * u * q, all = CGMutablePath()
+            // (With Reduce Motion the view is there at once, and so is their size.)
+            let q = 1 + (a.pinSize - 1) * (still ? 1 : up), d = 0.0225 * u * q, all = CGMutablePath()
             for i in 0...a.stop { let p = project(stops[i].pin); all.addEllipse(in: CGRect(x: p.x - d / 2, y: p.y - d / 2, width: d, height: d)) }
             a.pins.path = all; a.pins.lineWidth = 0.0054 * u * q
             a.goal.size(q, q)
