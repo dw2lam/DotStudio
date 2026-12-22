@@ -326,7 +326,8 @@ private struct LyricsStyleGallery: View {
     private var preview: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.s, style: .continuous)
         let look = LyricsLook(style: selection, colors: spec.colors(palette: song.state.palette ?? []), font: spec.fontPreference,
-                              typeScale: spec.scale, icons: spec.showsIcons, overDesktop: !fillsScreen)
+                              typeScale: spec.scale, icons: spec.showsIcons, overDesktop: !fillsScreen,
+                              paintsBackdrop: selection.blursArtwork && behind == .albumArt)
         return ZStack {
             if behind == .cover, let art = song.artwork {
                 Color.black

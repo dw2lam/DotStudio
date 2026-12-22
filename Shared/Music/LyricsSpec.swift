@@ -57,7 +57,7 @@ enum LyricsStyle: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .drift: return "Words land one by one on a wall that drifts in space."
         case .lens: return "Three words at a time, bulging through a lens."
-        case .stack: return "A centred stack that builds line by line."
+        case .stack: return "The song in one column, each word lighting up as it's sung."
         case .zoom: return "The cover fills the screen, sharp in the middle and rushing outward in a blur."
         case .expand: return "The cover grows until it fills the screen, melting into a blur under the words."
         case .tiles: return "The cover repeated into the distance, with the words in front."
@@ -81,6 +81,8 @@ enum LyricsStyle: String, Codable, CaseIterable, Identifiable {
     var takesAppearance: Bool { family != .phone }
     /// Draws the song's cover over the whole screen itself: "Behind the lyrics" has no effect.
     var usesArtwork: Bool { family == .cover }
+    /// Draws "Album Cover, Blurred" itself: the cover's colours, drifting under its words.
+    var blursArtwork: Bool { self == .stack }
     /// Gets the cover to draw with, if only as a small picture on its screen.
     var takesArtwork: Bool { usesArtwork || self == .thread || self == .payments || self == .notices }
 }
@@ -169,7 +171,10 @@ struct LyricsSpec: Codable, Equatable {
 
     static let sizes: ClosedRange<Double> = 0.6...1.6
     var stylePreference: LyricsStyle { style ?? .drift }
-    var backdropPreference: Backdrop { backdrop ?? .black }
+    /// (Stack is drawn for the cover's colours, so it has them until something else is chosen.)
+    var backdropPreference: Backdrop { backdrop ?? (stylePreference.blursArtwork ? .albumArt : .black) }
+    /// The style paints what's behind the words, so nothing else does.
+    var paintsBackdrop: Bool { stylePreference.usesArtwork || stylePreference.blursArtwork && backdropPreference == .albumArt }
     var fontPreference: LyricsFont { font ?? .system }
     var scale: Double { min(max(size ?? 1, Self.sizes.lowerBound), Self.sizes.upperBound) }
     var showsIcons: Bool { icons ?? true }

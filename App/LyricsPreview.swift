@@ -36,14 +36,16 @@ struct LyricsLook: Equatable {
     var icons = true
     /// Shown as it floats over the desktop (a cover stays a card), not as the screen itself.
     var overDesktop = false
+    /// The style paints the cover's colours behind its words (LyricsSpec.paintsBackdrop).
+    var paintsBackdrop = false
 
     func context(_ song: LyricsSong, size: CGSize, scale: CGFloat, reduceMotion: Bool) -> LyricSceneContext {
-        let m = 0.05 * MusicGeometry.unit(size)
+        let m = 0.05 * MusicGeometry.unit(size), usesArt = style.takesArtwork || paintsBackdrop && !overDesktop
         return LyricSceneContext(
             size: size, safe: CGRect(origin: .zero, size: size).insetBy(dx: m, dy: m), scale: scale,
             colors: colors, font: font, typeScale: typeScale, icons: icons, reduceMotion: reduceMotion,
             seed: LyricsSeed.of(song.id), title: song.state.title ?? "", artist: song.state.artist ?? "",
-            artwork: style.takesArtwork ? song.artwork : nil, palette: style.takesArtwork ? song.state.palette ?? [] : [],
+            artwork: usesArt ? song.artwork : nil, palette: usesArt ? song.state.palette ?? [] : [],
             overDesktop: overDesktop)
     }
 }
@@ -301,7 +303,7 @@ final class LyricsStills: ObservableObject {
         guard let style = LyricsStyle.allCases.first(where: { !drawn.contains($0) }) else { loading = false; return }
         DispatchQueue.main.async { [self] in
             let of = song
-            let look = LyricsLook(style: style, colors: LyricsSpec().colors(palette: of.state.palette ?? []))
+            let look = LyricsLook(style: style, colors: LyricsSpec().colors(palette: of.state.palette ?? []), paintsBackdrop: style.blursArtwork)
             guard let image = Self.draw(look, of) else { loading = false; return }
             images[style] = image
             drawn.insert(style)
