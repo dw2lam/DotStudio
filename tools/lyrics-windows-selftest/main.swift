@@ -204,6 +204,49 @@ func write(playing: Bool, lyrics: Bool = true, pausedAgo: Double = 0) {
     try! JSONEncoder().encode(s).write(to: store.baseDir.appendingPathComponent(MusicState.fileName), options: .atomic)
     spin(1.4)                       // the feed looks once a second
 }
+
+// MARK: The app's music feed between songs (App/MusicFeedHub.swift)
+
+print("feed")
+do {
+    let now = Date(), t = now.timeIntervalSince1970
+    func song(playing: Bool, pausedAgo: Double = 0, heardAgo: Double = 0) -> MusicState {
+        var s = MusicState(); s.title = "A"; s.duration = 600; s.isPlaying = playing
+        s.positionAt = t - heardAgo; s.updatedAt = t - heardAgo; s.pausedAt = playing ? nil : t - pausedAgo
+        return s
+    }
+    check(MusicFeedHub.rests(nil, at: now), "no song: at rest")
+    check(!MusicFeedHub.rests(song(playing: true), at: now), "playing: looks every second")
+    check(!MusicFeedHub.rests(song(playing: false, pausedAgo: 14 * 60), at: now), "paused for less than the longest Settings keeps it: still looks")
+    check(MusicFeedHub.rests(song(playing: false, pausedAgo: 16 * 60), at: now), "…for longer: at rest")
+
+    write(playing: false, pausedAgo: 3600)
+    var looks = 0, title: String?, playing = false
+    var token: MusicFeedHub.Token? = MusicFeedHub.shared.subscribe(store: store) { snap, _ in
+        looks += 1; title = snap.state?.title; playing = snap.state?.isPlaying == true
+    }
+    check(looks == 1 && title == LyricsDemo.title && !playing, "a listener hears the current song at once")
+    spin(3)
+    check(looks <= 2, "paused an hour ago: not every second (\(looks - 1) in 3 s)")
+    let before = looks
+    try! Data("x".utf8).write(to: store.baseDir.appendingPathComponent("other.json"), options: .atomic)
+    spin(0.5)
+    check(looks <= before + 1, "another file in the folder isn't a song")
+    let began = Date()
+    var heard: Double?
+    var s = song(playing: true); s.title = "B"
+    try! JSONEncoder().encode(s).write(to: store.baseDir.appendingPathComponent(MusicState.fileName), options: .atomic)
+    while heard == nil, Date().timeIntervalSince(began) < 5 { spin(0.02); if title == "B" { heard = Date().timeIntervalSince(began) } }
+    check(playing && (heard ?? 9) < 1, String(format: "a new song is heard at once (%.0f ms)", (heard ?? 9) * 1000))
+    let then = looks
+    spin(3.4)
+    check(looks >= then + 2, "…and followed every second while it plays (\(looks - then) in 3.4 s)")
+    token = nil
+    let last = looks
+    spin(1.5)
+    check(looks == last && token == nil, "no listener: nothing runs")
+}
+
 let screens = NSScreen.screens.count
 if screens == 0 {
     check(false, "needs a display connected")
