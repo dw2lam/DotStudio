@@ -23,6 +23,12 @@
 - No more film grain over album covers, with or without lyrics.
 - Messages and Payments tell the time the way your Mac does, 12 or 24 hours.
 
+### Fixed
+- Turning music off for one display, or keeping it to another, now turns off that display's lyrics
+  too. A smaller copy of them could stay on the desktop.
+- More songs light up at the right moment. When a song only has times for its lines, DotStudio now
+  takes the times of its words from another release of the same song, if one has them.
+
 Songs that are only timed line by line get a gentler version of these effects.
 
 ## 1.8.2 — Lighter, and easier to set up

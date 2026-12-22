@@ -19,6 +19,46 @@ import QuartzCore
 
 // MARK: - The cover, prepared
 
+/// A cover without its own film grain, for the styles that magnify it.
+enum CalmCover {
+    /// `i` smoothed where it's nearly flat and left alone where there's anything to see: each pixel goes to the mean
+    /// around it by how little the picture varies there (a guided filter, the picture its own guide).
+    static func of(_ i: CGImage) -> CGImage {
+        let w = i.width, h = i.height, r = 5, eps: Float = 0.0015
+        guard w > 2 * r, h > 2 * r else { return i }
+        let g = CoverArt.canvas(w, h)
+        g.draw(i, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let p = g.data!.assumingMemoryBound(to: UInt8.self), row = g.bytesPerRow, side = Float(2 * r + 1)
+        // Colour, and its squares summed, averaged over (2r + 1)² by running sums, along then down.
+        var a = [SIMD4<Float>](repeating: .zero, count: w * h), b = a
+        a.withUnsafeMutableBufferPointer { a in b.withUnsafeMutableBufferPointer { b in
+            func at(_ x: Int, _ y: Int) -> SIMD4<Float> {
+                let q = p + y * row + x * 4, c = SIMD3<Float>(Float(q[0]), Float(q[1]), Float(q[2])) / 255
+                return SIMD4(c, (c * c).sum())
+            }
+            for y in 0..<h {
+                var s = at(0, y) * Float(r)
+                for x in 0...r { s += at(x, y) }
+                for x in 0..<w { a[y * w + x] = s / side; s += at(min(x + r + 1, w - 1), y) - at(max(x - r, 0), y) }
+            }
+            for x in 0..<w {
+                var s = a[x] * Float(r)
+                for y in 0...r { s += a[y * w + x] }
+                for y in 0..<h { b[y * w + x] = s / side; s += a[min(y + r + 1, h - 1) * w + x] - a[max(y - r, 0) * w + x] }
+            }
+            var n: UInt32 = 1
+            for y in 0..<h { for x in 0..<w {
+                let m = b[y * w + x], mean = SIMD3(m.x, m.y, m.z), vary = max(m.w - (mean * mean).sum(), 0) / 3, k = vary / (vary + eps)
+                let q = p + y * row + x * 4, c = SIMD3<Float>(Float(q[0]), Float(q[1]), Float(q[2])) / 255
+                n = n &* 1_664_525 &+ 1_013_904_223
+                let o = (mean + (c - mean) * k) * 255 + Float(n >> 8) / 16_777_216          // (rounded up or down at random: no bands)
+                q[0] = UInt8(min(max(o.x, 0), 255)); q[1] = UInt8(min(max(o.y, 0), 255)); q[2] = UInt8(min(max(o.z, 0), 255))
+            } }
+        } }
+        return g.makeImage()!
+    }
+}
+
 /// One cover and the bitmaps made from it, shared by every scene that shows it.
 private final class CoverArt {
     /// Square, sRGB, opaque.
@@ -201,12 +241,8 @@ private final class CoverArt {
         return f.outputImage!
     }
 
-    /// The picture without its own film grain, edges kept: what's sharpened starts from it, or the grain would come up too.
-    private lazy var smooth: CIImage = {
-        let f = CIFilter.noiseReduction()
-        f.inputImage = source; f.noiseLevel = 0.03; f.sharpness = 0
-        return f.outputImage!
-    }()
+    /// The picture without its own film grain: magnified and sharpened, it would be all you see of a plain sky.
+    private lazy var smooth: CIImage = CIImage(cgImage: CalmCover.of(image))
 
     /// The picture resampled and sharpened for a layer `pixels` wide — up to 2048; itself when it's big enough.
     func crisp(for pixels: CGFloat) -> CGImage {

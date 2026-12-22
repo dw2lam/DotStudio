@@ -55,13 +55,13 @@ private final class CutCover {
         let raw = lumas.reduce(0, +) / 256
         let calm = 0.24 * LyricsEase.smooth((raw - 0.52) / 0.4)
         peak = lumas.sorted()[250] * (1 - calm)
-        square = Cut.draw(n, n) { g in
+        square = CalmCover.of(Cut.draw(n, n) { g in
             let box = CGRect(x: 0, y: 0, width: n, height: n)
             g.setFillColor(CGColor(gray: 0, alpha: 1)); g.fill(box)
             g.interpolationQuality = n == crop ? .none : .medium
             fill(g, CGFloat(n))
             if calm > 0.01 { g.setFillColor(CGColor(gray: 0, alpha: calm)); g.fill(box) }
-        }
+        })
         let dark = c.palette.min { max($0.r, $0.g, $0.b) < max($1.r, $1.g, $1.b) } ?? .black
         let k = min(1, 0.13 / max(dark.r, dark.g, dark.b, 0.001))
         deep = RGBA(dark.r * k, dark.g * k, dark.b * k)

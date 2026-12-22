@@ -234,19 +234,21 @@ func knob(_ c: CGContext, _ at: CGPoint, _ r: CGFloat, _ deg: Double, _ b: Beat,
 
 let display = CGRect(x: 192, y: 216, width: 896, height: 560)
 
-/// When the knob turns from "which style" to "where".
-let whereFrom: Double = {
-    var t = 0.0
-    for b in beats { if case .place = b.show { return t }; t += b.seconds }
-    return t
-}()
-
-/// Where in the verse the film is: straight through it, and back to its fuller lines for the places.
+/// Where in the verse the film is: straight through it, then for each place, and what's behind the
+/// words there, into a line that's being sung for as long as it shows.
 func lyricTime(_ time: Double, _ b: Beat) -> Double {
+    let lines: [Double]
     switch b.show {
-    case .place, .behind: return 6.4 + max(0, time - whereFrom)
+    case .place: lines = [4.0, 6.6, 9.6]
+    case .behind: lines = [19.1, 22.2, 25.2]
     default: return time + 1.3
     }
+    var from = 0.0
+    for other in beats {
+        if other.big == b.big { break }
+        from += other.seconds
+    }
+    return lines[b.notch] + max(0, time - from)
 }
 
 func draw(_ b: Beat, into c: CGContext, at time: Double) {

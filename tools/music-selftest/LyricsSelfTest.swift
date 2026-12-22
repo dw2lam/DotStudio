@@ -306,17 +306,17 @@ extension MusicSelfTest {
         check(only([lines, record(2, "Paper Song - Guest Remix", duration: 212)])?.timing == .line, "…nor from another version")
         // Kept by an older build: lines are looked up again, and still used when they can't be.
         let again = FakeLyricsService { e, _ in e == "get" ? notFound() : .init(body: [lines, record(2, "Paper Song", album: "Long", duration: 212)]) }
-        let (old, dirOld) = make(again)
-        check(found(ask(old, request()))?.timing == .word && again.asked.count == 2, "looked up")
-        let keptAt = dirOld.appendingPathComponent(MusicLyricsResolver.key(request()) + ".json")
+        let (aged, dirAged) = make(again)
+        check(found(ask(aged, request()))?.timing == .word && again.asked.count == 2, "looked up")
+        let keptAt = dirAged.appendingPathComponent(MusicLyricsResolver.key(request()) + ".json")
         func plant() {
             guard let t = LyricsRecord(lines)?.track, let e = try? JSONEncoder().encode(t), let o = try? JSONSerialization.jsonObject(with: e) else { return check(false, "an older answer") }
             try? JSONSerialization.data(withJSONObject: ["kind": "lyrics", "until": Date().timeIntervalSince1970 + 9_999, "track": o] as [String: Any]).write(to: keptAt)
         }
         plant()
-        check(found(ask(old, request()))?.timing == .word && again.asked.count == 4, "an older build's line times are looked up again")
+        check(found(ask(aged, request()))?.timing == .word && again.asked.count == 4, "an older build's line times are looked up again")
         plant(); again.set { _, _ in .init(status: 500) }
-        check(found(ask(old, request()))?.timing == .line, "…and still used while the service can't be asked")
+        check(found(ask(aged, request()))?.timing == .line, "…and still used while the service can't be asked")
 
         let busy = FakeLyricsService { _, _ in .init(status: 429, headers: ["Retry-After": "1"]) }
         let (d, _) = make(busy)

@@ -175,7 +175,7 @@ do {
     check(alone["A"].map { $0.part.width == $0.size.width } ?? true, "one of the span's displays alone shows all the words")
     // Settings › Displays: music off on one display, or on one display only.
     var own = DefaultPresets.makeLibrary(), pair = DisplaySetup(displays: ["A", "B"], names: [:])
-    own.music = MusicSpec(); own.music!.show = .lyrics; own.music!.cardOnWallpaper = true
+    own.music = MusicSpec(); own.music!.setDisplay(.fullScreen); own.music!.fullLayout = .lyrics; own.music!.cardOnWallpaper = true
     func quiet() -> Set<String> { own.displaySetups = [pair]; return LyricsWindows.withoutMusic(own, displays: [a, b]) }
     check(quiet().isEmpty, "music on every display: lyrics may show on each")
     pair.mode = .custom
@@ -189,7 +189,7 @@ do {
         check(quiet() == ["B"], "music on A only, the others \(others.rawValue): no lyrics window on B")
     }
     pair.music = nil
-    own.music!.show = .off
+    own.music!.setDisplay(.off)
     check(quiet().isEmpty, "Show music off for all of them: the lyrics windows have their own switches")
 
     setup.spans[setup.spans.firstIndex { $0.id == gid }!].covers = .screensaver
