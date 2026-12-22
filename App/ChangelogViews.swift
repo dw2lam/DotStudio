@@ -9,7 +9,7 @@
 //                             one collapsible row each; the installed one marked and open.
 //    • ChangelogReleaseBody — a release's clip (if it has one) and its sections and bullets
 //                             (both of the above).
-//    • ChangelogClip        — a release's bundled film (WhatsNewClip, WhatsNew.swift).
+//    • ChangelogClip        — a release's bundled film (WhatsNewClip, Changelog.swift).
 
 import SwiftUI
 import AppKit
