@@ -718,7 +718,14 @@ final class AppModel: ObservableObject {
                 p.effects = p.effects.map { var e = $0; e.id = UUID(); return e }
                 library.presets.append(p)
                 selectedID = p.id
-                if let source, library.source.kind == .gradient { library.source = source }
+                if let source, library.source.kind == .gradient {
+                    // The gradient alone: the photo, video or slideshow picked before stays, for
+                    // switching back to it.
+                    var s = library.source
+                    s.colorA = source.colorA; s.colorB = source.colorB
+                    s.gradientAngle = source.gradientAngle; s.gradientDrift = source.gradientDrift
+                    library.source = s
+                }
                 added += 1
                 skippedEffects += skipped
             } catch {

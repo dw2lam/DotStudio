@@ -21,10 +21,13 @@ struct PresetExport: Codable {
         }
         // A shared file can say anything: every param clamped to its range (SafeNumbers).
         var preset = doc.preset
+        preset.source = nil          // (the old per-style source: only ever read from a library)
         preset.sanitize()
-        var source = doc.source
-        if let s = source?.slideSeconds, !s.isFinite { source?.slideSeconds = nil }
-        if let m = source?.motion, !m.isFinite { source?.motion = nil }
+        // …and only a gradient travels: a file's word never picks a picture on this Mac.
+        var source = doc.source?.kind == .gradient ? doc.source : nil
+        source?.mediaFilename = nil
+        source?.mediaFilenames = nil
+        source?.sanitize()
         return (preset, preset.unknownEffects.count, source)
     }
 

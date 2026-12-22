@@ -240,7 +240,11 @@ final class SharedStore {
 
     // MARK: Media
 
-    func mediaURL(_ filename: String) -> URL { mediaDir.appendingPathComponent(filename) }
+    /// Where a stored file is: always directly inside media/. The names come out of files (the
+    /// library, a shared style), so one that isn't a plain file name leads to nothing.
+    func mediaURL(_ filename: String) -> URL {
+        mediaDir.appendingPathComponent(DisplayImage.isSafeName(filename) ? filename : "unavailable")
+    }
 
     /// Copy an imported file into the shared media folder, returning the stored filename.
     @discardableResult
