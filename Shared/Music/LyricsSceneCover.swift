@@ -1753,7 +1753,7 @@ final class RoamLyricScene: CoverLyricScene {
     private func stand(_ s: CGSize, _ p: Place) -> CGRect {
         let r = safe.insetBy(dx: 0.022 * u, dy: 0.014 * u)
         return CGRect(x: p.align == .left ? r.minX : p.align == .right ? r.maxX - s.width : r.midX - s.width / 2,
-                      y: p.level < 0 ? r.minY : p.level > 0 ? r.maxY - s.height : r.midY - s.height / 2, width: s.width, height: s.height)
+                      y: p.level < 0 ? r.minY + 0.036 * u : p.level > 0 ? r.maxY - s.height : r.midY - s.height / 2, width: s.width, height: s.height)
     }
 
     /// How a line is set: one word large — the longest held, or else the last — and the rest small about it.
@@ -1880,6 +1880,16 @@ final class RoamLyricScene: CoverLyricScene {
         return CGPoint(x: c.x * side + d.x * cos(p.tilt) + d.y * sin(p.tilt), y: c.y * side - d.x * sin(p.tilt) + d.y * cos(p.tilt))
     }
 
+    /// Where line `i` sits on the picture. It rides along with it, but no further than the edge of the safe area: there it
+    /// waits, and the picture goes on behind it.
+    private func seat(_ l: CoverLine, _ i: Int) -> CGPoint {
+        let (pose, place, _) = lines[i], at = stand(l.size, place), home = onPicture(CGPoint(x: at.midX, y: at.midY), pose)
+        let m = type.affineTransform(), c = home.applying(m), k = hypot(m.a, m.b) / pose.zoom, turn = abs(atan2(m.b, m.a) - pose.tilt)
+        let w = (l.size.width + l.size.height * turn) * k / 2, h = (l.size.height + l.size.width * turn) * k / 2
+        let p = CGPoint(x: 2 * w > safe.width ? safe.midX : min(max(c.x, safe.minX + w), safe.maxX - w), y: 2 * h > safe.height ? safe.midY : min(max(c.y, safe.minY + h), safe.maxY - h))
+        return p == c ? home : p.applying(m.inverted())
+    }
+
     /// The part of the picture (its unit square) under `r`.
     private func patch(_ r: CGRect, _ p: Pose) -> CGRect {
         let a = onPicture(CGPoint(x: r.midX, y: r.midY), p), w = r.width / p.zoom / side, h = r.height / p.zoom / side
@@ -1893,7 +1903,6 @@ final class RoamLyricScene: CoverLyricScene {
         let l = CoverLine(track.lines[i], voices: feel.voices[i], font: context.font, setting: how.setting, target: how.target * fit, room: how.room, rows: how.rows,
                           align: place.align, next: ink.sung.withAlpha(0.30), now: now(i), scale: context.scale * pose.zoom)
         let at = stand(l.size, place)
-        l.block.position = onPicture(CGPoint(x: at.midX, y: at.midY), pose)
         l.block.setAffineTransform(CGAffineTransform(rotationAngle: -pose.tilt).scaledBy(x: 1 / pose.zoom, y: 1 / pose.zoom))
         // A held word takes its light from the picture: each letter the colour of what the camera sees above or below it.
         let seen = half(pose.zoom, pose.tilt), c = kept(pose.c, pose.zoom, pose.tilt), own = now(i)
@@ -1928,6 +1937,8 @@ final class RoamLyricScene: CoverLyricScene {
         let gone = 1 - LyricsEase.smooth(LyricsEase.ramp(t, from: min(spans[i].leave, cut ? off - 0.24 : off), cut ? 0.22 : 0.34))
         fade(l.shade!.layer, min(presence(i, at: t, over: 0.25), gone) * l.shade!.opacity)
         fade(l.block, gone)
+        let seat = seat(l, i)
+        if l.block.position != seat { l.block.position = seat }
         for w in l.words {
             let x = t - w.start + 0.08, held = still ? 0 : w.voice.swell(t)
             fade(w.layer, LyricsEase.smooth(LyricsEase.ramp(x, from: 0, still ? 0.3 : 0.16)))
