@@ -4,7 +4,7 @@
 //  Every blur is rendered ONCE, with Core Image, into a small bitmap whose fall-off is baked into
 //  its alpha (CoverArt); a frame only moves, scales and fades plain layers. Covers are small
 //  (640–1400 px) beside a display, so the picture is never shown large, sharp and still: it is
-//  resampled and sharpened once, kept moving, melted into its own blur, and under a little grain.
+//  resampled and sharpened once, kept moving, and melted into its own blur.
 //
 //  Words read on any cover because what's under them is the picture itself printed deeper
 //  (CoverArt.toned): what's too bright for type comes down as more of its own colour, never as
@@ -157,9 +157,9 @@ private final class CoverArt {
     }
 
     /// The picture drawn `side` wide about `center`.
-    private func placed(_ side: CGFloat, _ center: CGPoint) -> CIImage {
+    private func placed(_ side: CGFloat, _ center: CGPoint, of i: CIImage? = nil) -> CIImage {
         let k = side / CGFloat(px)
-        return source.clampedToExtent().transformed(by: CGAffineTransform(a: k, b: 0, c: 0, d: k, tx: center.x - side / 2, ty: center.y - side / 2))
+        return (i ?? source).clampedToExtent().transformed(by: CGAffineTransform(a: k, b: 0, c: 0, d: k, tx: center.x - side / 2, ty: center.y - side / 2))
     }
 
     private static func masked(_ i: CIImage, _ mask: CIImage, over back: CIImage = .empty()) -> CIImage {
@@ -201,15 +201,22 @@ private final class CoverArt {
         return f.outputImage!
     }
 
+    /// The picture without its own film grain, edges kept: what's sharpened starts from it, or the grain would come up too.
+    private lazy var smooth: CIImage = {
+        let f = CIFilter.noiseReduction()
+        f.inputImage = source; f.noiseLevel = 0.03; f.sharpness = 0
+        return f.outputImage!
+    }()
+
     /// The picture resampled and sharpened for a layer `pixels` wide — up to 2048; itself when it's big enough.
     func crisp(for pixels: CGFloat) -> CGImage {
         guard pixels > CGFloat(px) * 1.25 else { return image }
         return once("crisp") {
             let n: CGFloat = 2048
             let up = CIFilter.lanczosScaleTransform()
-            up.inputImage = source.clampedToExtent(); up.scale = Float(n / CGFloat(px)); up.aspectRatio = 1
+            up.inputImage = smooth.clampedToExtent(); up.scale = Float(n / CGFloat(px)); up.aspectRatio = 1
             let s = CIFilter.unsharpMask()
-            s.inputImage = up.outputImage!; s.radius = Float(1.6 * n / CGFloat(px)); s.intensity = 0.55
+            s.inputImage = up.outputImage!; s.radius = Float(1.6 * n / CGFloat(px)); s.intensity = 0.45
             return Self.bake(s.outputImage!, Int(n), Int(n))
         }
     }
@@ -289,7 +296,7 @@ private final class CoverArt {
         let n = min(max(pixels.rounded(.up), 64), 1200)
         return once("open \(Int(n)) \(across) \(down)") {
             let s = CIFilter.unsharpMask(), all = CGRect(x: 0, y: 0, width: n, height: n), f = n * 0.16
-            s.inputImage = placed(n, CGPoint(x: n / 2, y: n / 2)); s.radius = Float(1.4 * max(n / CGFloat(px), 1)); s.intensity = 0.4
+            s.inputImage = placed(n, CGPoint(x: n / 2, y: n / 2), of: smooth); s.radius = Float(1.4 * max(n / CGFloat(px), 1)); s.intensity = 0.4
             var i = s.outputImage!.cropped(to: all)
             if across { i = Self.masked(Self.masked(i, Self.ramp(.zero, CGPoint(x: f, y: 0))), Self.ramp(CGPoint(x: n, y: 0), CGPoint(x: n - f, y: 0))) }
             if down { i = Self.masked(Self.masked(i, Self.ramp(.zero, CGPoint(x: 0, y: f))), Self.ramp(CGPoint(x: 0, y: n), CGPoint(x: 0, y: n - f))) }
@@ -401,7 +408,7 @@ private final class CoverArt {
         return once("focus \(Int(n))") {
             let c = CGPoint(x: n / 2, y: n / 2)
             let s = CIFilter.unsharpMask()
-            s.inputImage = placed(n, c); s.radius = Float(1.4 * max(n / CGFloat(px), 1)); s.intensity = 0.4
+            s.inputImage = placed(n, c, of: smooth); s.radius = Float(1.4 * max(n / CGFloat(px), 1)); s.intensity = 0.4
             return Self.bake(Self.masked(s.outputImage!, Self.ring(c, n * 0.22, n * 0.39)), Int(n), Int(n))
         }
     }
@@ -501,22 +508,6 @@ private final class CoverArt {
             p[(y * n + x) * 4 + 3] = UInt8(LyricsEase.smooth(((u * u + v * v).squareRoot() - 0.45) / 0.95) * 255)
         } }
         return g.makeImage()!
-    }()
-
-    /// Film grain: specks of white and black, clear between.
-    static let grain: CGImage = {
-        let n = 1024
-        let noise = CIFilter.randomGenerator().outputImage!.settingAlphaOne(in: CGRect(x: 0, y: 0, width: n, height: n))
-        func specks(_ channel: CIVector, _ white: CGFloat) -> CIImage {
-            let f = CIFilter.colorMatrix()                                  // alpha = 0.6 × (channel − 0.62); colour after it
-            f.inputImage = noise
-            f.rVector = CIVector(x: 0, y: 0, z: 0, w: white); f.gVector = f.rVector; f.bVector = f.rVector
-            f.aVector = channel; f.biasVector = CIVector(x: 0, y: 0, z: 0, w: -0.62 * 0.6)
-            let clamp = CIFilter.colorClamp()
-            clamp.inputImage = f.outputImage!
-            return clamp.outputImage!.clampedToExtent().applyingGaussianBlur(sigma: 0.6)
-        }
-        return bake(specks(CIVector(x: 0.6, y: 0, z: 0, w: 0), 1).composited(over: specks(CIVector(x: 0, y: 0.6, z: 0, w: 0), 0)), n, n)
     }()
 
     /// A cover of our own from the song's colours, until its own is known: a low sun over folded hills.
@@ -888,7 +879,7 @@ private final class CoverLine {
 
 // MARK: - What the three share
 
-/// The picture's stage, the lines' comings and goings, the title card, the grain.
+/// The picture's stage, the lines' comings and goings, the title card.
 class CoverLyricScene: LyricScene {
     fileprivate let art: CoverArt
     fileprivate let ink: CoverInk
@@ -912,8 +903,6 @@ class CoverLyricScene: LyricScene {
     private var set: [Int: CoverLine] = [:]
     private var shown: [Int] = []
 
-    private var grains: [CALayer] = []
-    private var grainTile: CGFloat = 1
 
     /// How long before its first word a line may appear, and how long it stays after its last.
     fileprivate class var lead: Double { 0.45 }
@@ -987,21 +976,6 @@ class CoverLyricScene: LyricScene {
     fileprivate static func shadowFrame(_ r: CGRect) -> CGRect {
         let m = min(r.width, r.height)
         return r.insetBy(dx: -0.20 * m, dy: -0.20 * m).offsetBy(dx: 0, dy: -0.05 * m)
-    }
-
-    /// Grain over everything but the words. Call where it belongs in the stacking.
-    fileprivate func addGrain(to l: CALayer, opacity: Double) {
-        let tile = 1024 * max(1.25, min(size.height * context.scale / 1100, 2)) / context.scale
-        grainTile = tile
-        let box = CALayer()
-        box.frame = CGRect(origin: .zero, size: size)
-        box.opacity = Float(opacity * min(max(Double(size.height * context.scale) / 900, 0.35), 1))
-        for y in 0...Int(size.height / tile) + 1 { for x in 0...Int(size.width / tile) + 1 {
-            let g = picture(CoverArt.grain, CGRect(x: CGFloat(x - 1) * tile, y: CGFloat(y - 1) * tile, width: tile, height: tile))
-            box.addSublayer(g)
-        } }
-        l.addSublayer(box)
-        grains = [box]
     }
 
     /// The song's name under a centred cover, as the Stage layout sets it; `top` is the cover's bottom edge.
@@ -1147,11 +1121,6 @@ class CoverLyricScene: LyricScene {
     }
 
     fileprivate func renderFrame(at t: Double) {
-        if let g = grains.first, !still {
-            // A new sheet of grain twelve times a second, like film.
-            var r = LyricsSeed(context.seed, 7919 &* Int((max(min(t, 1e6), -1e6) * 12).rounded(.down)))
-            g.position = CGPoint(x: size.width / 2 + CGFloat(r.next()) * grainTile * 0.98, y: size.height / 2 + CGFloat(r.next()) * grainTile * 0.98)
-        }
         if context.overDesktop {
             // The host's title leaves the middle first.
             let first = spans.first?.start ?? 0
@@ -1215,7 +1184,6 @@ final class ZoomLyricScene: CoverLyricScene {
         for l in [focus, clear] { l.frame = middle; view.addSublayer(l) }
         view.addSublayer(plain(ink.shade, all, opacity: min(dim * 0.6, 0.12)))
         view.addSublayer(picture(CoverArt.vignette, all, opacity: 0.26))
-        addGrain(to: view, opacity: 0.45)
         if !context.overDesktop, (spans.first?.start ?? 0) >= 2 {
             let box = CALayer()
             box.frame = all
@@ -1366,7 +1334,7 @@ final class ZoomLyricScene: CoverLyricScene {
         for w in l.words {
             let x = t - w.start + 0.12, held = still ? 0 : w.voice.swell(t)
             fade(w.layer, LyricsEase.ramp(x, from: 0, still ? 0.3 : 0.14))
-            guard x > 0 else { continue }
+            guard x > 0 else { for b in w.beams { fade(b, 0) }; continue }       // (skipped back to before it)
             l.light(w, at: t, ink, heat: 0.30 * held)
             guard !still else { continue }
             let k = CGFloat(LyricsEase.spring(x, response: 0.44, damping: 0.80)), near = 0.84 + 0.16 * k
@@ -1489,7 +1457,6 @@ final class ExpandLyricScene: CoverLyricScene {
             dawn.bounds = CGRect(x: 0, y: 0, width: 2.4 * u, height: 0.42 * u)
             cover.addSublayer(dawn)
         }
-        addGrain(to: cover, opacity: 0.5)
         view.addSublayer(cover)
         if !context.overDesktop { let b = titleBlock(top: closed.minY); view.addSublayer(b); title = b }
         view.addSublayer(type)
@@ -1716,7 +1683,6 @@ final class RoamLyricScene: CoverLyricScene {
         view.addSublayer(plain(ink.shade, all, opacity: 0.40 * dim))
         view.addSublayer(picture(CoverArt.vignette, all, opacity: 0.26))
         view.addSublayer(beds)
-        addGrain(to: view, opacity: 0.5)
         view.addSublayer(type)
         veil.contents = art.ground(size); veil.frame = all; veil.isHidden = true
         if still { view.addSublayer(veil) }

@@ -22,6 +22,6 @@
                                          vivid, mean, deep, u.colorA.rgb, u.colorB.rgb);
             col = mix(old, col, fade);
         }
-        col += filmGrain(px, t) * 0.011 + bandDither(px);
+        col += bandDither(px);
         return float4(saturate(col), 1.0);
     }

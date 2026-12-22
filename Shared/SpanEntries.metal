@@ -230,7 +230,7 @@ fragment float4 fx_music_span(VOut in [[stage_in]],
     float2 luv = (uv - music.xy) / max(music.zw, float2(1e-6));
     if (layout == 2 && all(luv >= float2(-1e-4)) && all(luv <= float2(1.0 + 1e-4))) f = 1.0;
     col = linearToSrgb(mix(field, srgbToLinear(col), f));
-    col += filmGrain(px, t) * 0.011 + bandDither(px);
+    col += bandDither(px);
     return float4(saturate(col), 1.0);
 }
 
