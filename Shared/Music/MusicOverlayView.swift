@@ -55,10 +55,26 @@ final class MusicOverlayView: NSView {
     /// The timer also takes over from a link that fired and then went quiet (over the lock
     /// screen). Elsewhere a quiet link means nobody can see the view.
     var timerBacksLink = false
+    /// The app's lyrics windows: whether nothing of this can be seen. (The link keeps firing under
+    /// other windows.) The words then stop, once it has lasted a moment: a Space switch reports it
+    /// mid-swipe too. The next `update` in sight poses them for the present and starts them again.
+    var isCovered: (() -> Bool)?
+    static let coverGrace = 1.5
+    private var coveredSince: Double?
     private var frameRate: Float { maxFrameRate ?? (overlay.ambientMotion ? 60 : 30) }
 
+    private var rests: Bool {
+        guard isCovered?() == true else { coveredSince = nil; return false }
+        let now = CACurrentMediaTime(), since = coveredSince ?? now
+        coveredSince = since
+        return now - since > Self.coverGrace
+    }
+
+    /// Tools: frames are being drawn.
+    var isAnimating: Bool { link != nil || timer != nil }
+
     private func syncFrames() {
-        guard overlay.wantsFrames, window != nil else { stopFrames(); return }
+        guard overlay.wantsFrames, window != nil, !rests else { stopFrames(); return }
         if link == nil {
             let fps = frameRate
             let l = displayLink(target: self, selector: #selector(linkFrame))
@@ -69,7 +85,7 @@ final class MusicOverlayView: NSView {
             linkFired = false
         } else if !linkFired || timerBacksLink, timer == nil,
                   CACurrentMediaTime() - (linkFired ? linkLast : linkStarted) > 0.7 {
-            let t = Timer(timeInterval: 1 / Double(frameRate), repeats: true) { [weak self] _ in self?.overlay.lyricsFrame() }
+            let t = Timer(timeInterval: 1 / Double(frameRate), repeats: true) { [weak self] _ in self?.frame() }
             t.tolerance = 0.002
             RunLoop.main.add(t, forMode: .common)
             timer = t
@@ -81,12 +97,16 @@ final class MusicOverlayView: NSView {
         timer?.invalidate(); timer = nil
     }
 
+    private func frame(now: Date = Date()) {
+        if rests { stopFrames() } else { overlay.lyricsFrame(now: now) }
+    }
+
     @objc private func linkFrame(_ l: CADisplayLink) {
         linkFired = true
         linkLast = CACurrentMediaTime()
         if timer != nil { timer?.invalidate(); timer = nil }
         // Posed for when this frame reaches the glass.
-        overlay.lyricsFrame(now: Date(timeIntervalSinceNow: max(l.targetTimestamp - CACurrentMediaTime(), 0)))
+        frame(now: Date(timeIntervalSinceNow: max(l.targetTimestamp - CACurrentMediaTime(), 0)))
     }
 
     override func viewDidChangeBackingProperties() {
