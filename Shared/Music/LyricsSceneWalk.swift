@@ -23,7 +23,7 @@ final class WalkLyricScene: LyricScene {
         /// Where the camera stands to show the pin and its card, and how close.
         var view: CGPoint, zoom: CGFloat
         /// The way here from the stop before.
-        var way: [CGPoint], length: CGFloat, walked: CGFloat
+        var way: [CGPoint], length: CGFloat, walked: CGFloat, box: CGRect
         /// When the camera comes here.
         var leave: Double, arrive: Double
         var turn = Turn.arrive
@@ -32,10 +32,12 @@ final class WalkLyricScene: LyricScene {
         let pin: CALayer, card: CALayer, text: PhoneText, ring: CAShapeLayer, spot: CALayer, far: WalkFigures?
         init(pin: CALayer, card: CALayer, text: PhoneText, ring: CAShapeLayer, spot: CALayer, far: WalkFigures?) { self.pin = pin; self.card = card; self.text = text; self.ring = ring; self.spot = spot; self.far = far }
     }
-    /// The light of one held note, spreading from where the walker was through the streets, in rings.
+    /// The light of one held note, spreading from where the walker was: a beam up each arm of each street, and the places it reaches.
     private final class Spread {
-        let layer = CALayer(), line: Int, word: Int, rings: [(streets: CAShapeLayer, windows: CAShapeLayer)]
-        init(line: Int, word: Int, rings: [(streets: CAShapeLayer, windows: CAShapeLayer)]) { self.line = line; self.word = word; self.rings = rings }
+        let layer = CALayer(), line: Int, word: Int
+        /// How far off each begins, by the way it takes to get there; how long a beam gets.
+        var beams: [(layer: CALayer, from: CGFloat, long: CGFloat)] = [], lights: [(layer: CALayer, from: CGFloat)] = []
+        init(line: Int, word: Int) { self.line = line; self.word = word; layer.allowsGroupOpacity = false }
     }
     /// The places along one leg, which come on as the walk passes.
     private final class Row { let layer = CALayer(); var lights: [(layer: CALayer, along: CGFloat)] = [] }
@@ -163,7 +165,7 @@ final class WalkLyricScene: LyricScene {
                 stops[i - 1].turn = Self.turn(from: stops[i - 1].way, onto: way)
             }
             stops.append(Stop(text: text, line: line, card: card, pin: pin, view: CGPoint(x: pin.x + up.x, y: pin.y + up.y),
-                              zoom: CGFloat(0.96 + 0.13 * r.next()), way: way, length: length, walked: walked, leave: leave, arrive: arrive))
+                              zoom: CGFloat(0.96 + 0.13 * r.next()), way: way, length: length, walked: walked, box: way.reduce(CGRect(origin: pin, size: .zero)) { $0.union(CGRect(origin: $1, size: .zero)) }, leave: leave, arrive: arrive))
             starts.append(max(line.start - 0.22, i > 0 ? lines[i - 1].start + 0.05 : 0))
             comes.append(leave)
         }
@@ -431,46 +433,60 @@ final class WalkLyricScene: LyricScene {
         return plate
     }
 
-    /// The rings of light around `o`: what each lights of the streets and the places, by the way it takes to get there.
+    /// The streets around the walker and the places in them, by the way it takes to get there.
     private func makeSpread(_ line: Int, _ word: Int) -> Spread {
-        let u = unit, o = spotted(walker(feel.voice(line, word).start).gone), step = 0.040 * u, n = 20
-        let streets = (0..<n).map { _ in CGMutablePath() }, windows = (0..<n).map { _ in CGMutablePath() }, reach = step * CGFloat(n)
+        let u = unit, o = spotted(walker(feel.voice(line, word).start).gone), reach = Self.reach * u, made = Spread(line: line, word: word), bit = 0.02 * u
+        func beam(_ start: CGPoint, _ angle: CGFloat, _ wide: CGFloat, from: CGFloat, free: (CGPoint) -> Bool) {
+            // As far as the first water or park.
+            var long: CGFloat = 0
+            while from + long < reach, free(CGPoint(x: o.x + start.x + cos(angle) * (long + bit), y: o.y + start.y + sin(angle) * (long + bit))) { long += bit }
+            guard long > bit else { return }
+            let l = CALayer()
+            l.anchorPoint = CGPoint(x: 0, y: 0.5)
+            l.bounds = CGRect(x: 0, y: 0, width: 0, height: wide)
+            l.contents = ray
+            l.position = start
+            if angle != 0 { l.setAffineTransform(CGAffineTransform(rotationAngle: angle)) }
+            l.fade(0)
+            made.layer.addSublayer(l)
+            made.beams.append((l, from, long))
+        }
         for vertical in [true, false] {
             let mid = vertical ? o.x : o.y
             for (s, wide) in city.streets(from: mid - reach, to: mid + reach, vertical: vertical) {
-                let off = s - mid, w = city.width(wide) * 0.62
-                for k in 0..<n {
-                    let a = max(CGFloat(k) * step - abs(off), 0), b = CGFloat(k + 1) * step - abs(off)
-                    guard b > 0 else { continue }
-                    for side in [CGFloat(1), -1] {
-                        let far = side * (a + b) / 2, low = side > 0 ? a : -b
-                        let at = vertical ? CGPoint(x: s, y: o.y + far) : CGPoint(x: o.x + far, y: s)
-                        if wide != .avenue && city.inPark(at) || !(vertical && wide == .avenue) && city.nearWater(at) { continue }
-                        streets[k].addRect(vertical ? CGRect(x: off - w / 2, y: low, width: w, height: b - a) : CGRect(x: low, y: off - w / 2, width: b - a, height: w))
-                    }
+                let off = s - mid, w = city.width(wide) * 0.66
+                for side in [CGFloat(0), .pi] {
+                    beam(vertical ? CGPoint(x: off, y: 0) : CGPoint(x: 0, y: off), side + (vertical ? .pi / 2 : 0), w, from: abs(off)) { p in (wide == .avenue || !city.inPark(p)) && (vertical && wide == .avenue || !city.nearWater(p)) }
                 }
             }
         }
         // The boulevards run corner to corner.
-        let size = city.size, ease = size.height / size.width, bit = step / 2, half = 0.0115 * u, d = hypot(size.width, size.height), nx = -size.height / d * half, ny = size.width / d * half
+        let size = city.size, ease = size.height / size.width, slope = atan(ease)
         for q in Int(((o.y - reach - (o.x + reach) * ease) / size.height).rounded(.down))...Int(((o.y + reach - (o.x - reach) * ease) / size.height).rounded(.up)) {
-            for i in -Int(reach / bit)..<Int(reach / bit) {
-                let x = CGFloat(i) * bit, a = CGPoint(x: x, y: (o.x + x) * ease + CGFloat(q) * size.height - o.y), b = CGPoint(x: x + bit, y: a.y + bit * ease), k = Int((abs(a.x + b.x) + abs(a.y + b.y)) / 2 / step)
-                if k < n { streets[k].addLines(between: [CGPoint(x: a.x + nx, y: a.y + ny), CGPoint(x: a.x - nx, y: a.y - ny), CGPoint(x: b.x - nx, y: b.y - ny), CGPoint(x: b.x + nx, y: b.y + ny)]); streets[k].closeSubpath() }
-            }
+            let x = (o.y - CGFloat(q) * size.height) / ease - o.x
+            if abs(x) < reach { for side in [CGFloat(0), .pi] { beam(CGPoint(x: x, y: 0), slope + side, 0.026 * u, from: abs(x)) { _ in true } } }
         }
-        let z = 0.0092 * u
-        city.eachWindow(near: o, reach) { p, _ in
-            let k = Int((abs(p.x) + abs(p.y)) / step)
-            if k < n { windows[k].addEllipse(in: CGRect(x: p.x - z / 2, y: p.y - z / 2, width: z, height: z)) }
+        var found: [(at: CGPoint, tone: Int)] = []
+        city.eachWindow(near: o, reach) { p, tone in if abs(p.x) + abs(p.y) < reach { found.append((p, tone)) } }
+        var r = LyricsSeed(context.seed, 9700 + line * 31 + word)
+        let keep = 90 / Double(max(found.count, 1)), w = 0.046 * u
+        for f in found where r.next() < keep {
+            let l = CALayer()
+            l.bounds = CGRect(x: 0, y: 0, width: w, height: w); l.contents = sparks[f.tone % sparks.count]; l.position = f.at
+            l.fade(0)
+            made.layer.addSublayer(l)
+            made.lights.append((l, abs(f.at.x) + abs(f.at.y)))
         }
-        let made = Spread(line: line, word: word, rings: (0..<n).map { k in
-            (PhoneKit.shape(streets[k], fill: RGBA(0.36, 0.66, 1, 0.92), scale: context.scale), PhoneKit.shape(windows[k], fill: RGBA(1, 0.72, 0.42), scale: context.scale))
-        })
-        for r in made.rings { r.windows.strokeColor = RGBA(0.120, 0.150, 0.205).cg; r.windows.lineWidth = 0.0018 * u }
-        for r in made.rings { made.layer.addSublayer(r.streets); made.layer.addSublayer(r.windows) }
         made.layer.position = o
         return made
+    }
+    /// How far a held note's light runs.
+    private static let reach: CGFloat = 0.80
+    /// Light up a street: gone at its far end.
+    private lazy var ray = PhoneKit.picture(CGSize(width: 64, height: 1), 1) { g in
+        let stops = [0.95, 0.80, 0.62, 0.40, 0].map { RGBA(0.34, 0.65, 1, $0).cg }
+        guard let fall = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: stops as CFArray, locations: [0, 0.3, 0.6, 0.82, 1]) else { return }
+        g.drawLinearGradient(fall, start: .zero, end: CGPoint(x: 64, y: 0), options: [])
     }
 
     /// The places on the way to stop `i`, and how far along it each is.
@@ -488,7 +504,7 @@ final class WalkLyricScene: LyricScene {
             if best.off < 0.085 * u, best.off > 0.016 * u { found.append((p, best.along, tone)) }
         }
         var r = LyricsSeed(context.seed, 9500 + i)
-        let keep = 22 / Double(max(found.count, 1)), w = 0.040 * u
+        let keep = 18 / Double(max(found.count, 1)), w = 0.040 * u
         for f in found where r.next() < keep {
             let l = CALayer()
             l.bounds = CGRect(x: 0, y: 0, width: w, height: w)
@@ -714,8 +730,11 @@ final class WalkLyricScene: LyricScene {
             for j in -1...4 { let p = spotted(min(max(d + CGFloat(j) * 0.05 * u, own.walked), stops[i + 1].walked)); to.x += p.x / 6; to.y += p.y / 6 }
             // Never so far that the card leaves the screen.
             let v = turned(CGPoint(x: to.x - own.pin.x, y: to.y - own.pin.y)), room = CGSize(width: max((s.width - own.card.width) / 2 - 0.02 * u, 0.001), height: max((s.height - own.card.height - stem) / 2 - 0.02 * u, 0.001))
-            func held(_ x: CGFloat, _ most: CGFloat) -> CGFloat { most * tanh(x * 0.17 / most) }
-            let lean = unturned(CGPoint(x: held(v.x, room.width), y: held(v.y, room.height)))
+            func held(_ x: CGFloat, _ most: CGFloat, _ pull: CGFloat = 0.17) -> CGFloat { most * tanh(x * pull / most) }
+            // Beside a wide card it has to follow more closely, or the walker would be gone before the next stop.
+            let next = stops[i + 1].pin, end = abs(turned(CGPoint(x: next.x - own.pin.x, y: next.y - own.pin.y)).x), need = min(end - (s.width / 2 - 0.12 * u), 0.96 * room.width)
+            let pull = need > 0 ? max(0.17, room.width * atanh(need / room.width) / end) : 0.17
+            let lean = unturned(CGPoint(x: held(v.x, room.width, pull), y: held(v.y, room.height)))
             return CGPoint(x: own.view.x + lean.x, y: own.view.y + lean.y)
         }
         var eye = stand(k), zoom = stop.zoom, dip = 1.0
@@ -787,9 +806,13 @@ final class WalkLyricScene: LyricScene {
 
         let n = started(starts, t), shown = max(n - 5, 0)..<n
         let taken = CGSize(width: s.minX + pill.width + 0.01 * u, height: s.minY + pill.height + 0.01 * u)
-        // The route past the stops still near and on to the next few, drawn about the first of them so its
-        // numbers stay small however long the walk. It's one path: the walker is where the two colours meet.
-        let first = max(walk.stop - 7, 0), last = min(walk.stop + 3, stops.count - 1), o = stops[first].pin, near = far < 1
+        // The route, as much of it as is in the picture, drawn about its first stop so its numbers stay small however
+        // long the walk. The way ahead lies over the way gone, from the walker on.
+        let view = CGRect(x: eye.x - half.width, y: eye.y - half.height, width: 2 * half.width, height: 2 * half.height), wider = view.insetBy(dx: -0.03 * u, dy: -0.03 * u)
+        var first = max(walk.stop - 1, 0), last = min(walk.stop, stops.count - 1)
+        for i in max(walk.stop - 8, 1)..<max(walk.stop, 1) where stops[i].box.intersects(wider) { first = min(first, i - 1) }
+        for i in walk.stop..<min(walk.stop + 5, stops.count) where stops[i].box.intersects(wider) { last = max(last, i) }
+        let o = stops[first].pin, near = far < 1
         if near, drawn != (first, last) {
             drawn = (first, last)
             let path = CGMutablePath()
@@ -800,8 +823,7 @@ final class WalkLyricScene: LyricScene {
         let long = max(stops[last].walked - stops[first].walked, 0.001), part = min(max((walk.gone - stops[first].walked) / long, 0), 1)
         for (i, l) in route.enumerated() {
             l.fade(1 - far)
-            guard near else { continue }
-            if i < 2 { if l.strokeEnd != part { l.strokeEnd = part } } else if l.strokeStart != part { l.strokeStart = part }
+            if near, i > 1, l.strokeStart != part { l.strokeStart = part }
         }
         // In the chorus the way burns brighter.
         let burn = Int((lift * 10).rounded())
@@ -859,7 +881,7 @@ final class WalkLyricScene: LyricScene {
             if let f = node.far { f.set(left(past < 0.6 && !still ? min(max(stops[i + 1].walked - walk.gone, 0), stops[i + 1].length) : stops[i + 1].length)) }
             stop.text.pose(t, .tint(Ink.sung, Ink.text), still: still)
         }
-        name(CGRect(x: eye.x - half.width, y: eye.y - half.height, width: 2 * half.width, height: 2 * half.height), LyricsEase.smooth(Double((zoom - 0.70) / 0.16)) * (still ? 1 - far : 1), here, lift, solid, project)
+        name(view, LyricsEase.smooth(Double((zoom - 0.70) / 0.16)) * (still ? 1 - far : 1), here, lift, solid, project)
     }
 
     /// The names on the map: gone as the camera rises, never under a card, and a place grows as the walk passes it.
@@ -868,7 +890,11 @@ final class WalkLyricScene: LyricScene {
         guard shown > 0 else { return }
         let cells = self.cells(view)
         for (c, b) in boards where !cells.contains(c) { b.layer.removeFromSuperlayer(); boards[c] = nil }
-        for c in cells where boards[c] == nil { let b = makeBoard(c); labels.addSublayer(b.layer); boards[c] = b }
+        for c in cells where boards[c] == nil {
+            // Always in the same order, however the song got here: a name may lie over another's edge.
+            let b = makeBoard(c), under = boards.keys.filter { ($0.x, $0.y) < (c.x, c.y) }.count
+            labels.insertSublayer(b.layer, at: UInt32(under)); boards[c] = b
+        }
         let u = unit, still = context.reduceMotion
         for b in boards.values {
             for n in b.names {
@@ -896,7 +922,7 @@ final class WalkLyricScene: LyricScene {
         let range = max(walk.stop - 3, 1)..<(walk.stop + 1), pace = Double(walk.stop) - 1 + Double(walk.share)
         for (i, r) in rows where !range.contains(i) { r.layer.removeFromSuperlayer(); rows[i] = nil }
         for i in range {
-            if rows[i] == nil { let r = makeRow(i); lights.addSublayer(r.layer); rows[i] = r }
+            if rows[i] == nil { let r = makeRow(i); lights.insertSublayer(r.layer, at: UInt32(rows.keys.filter { $0 < i }.count)); rows[i] = r }
             guard let row = rows[i] else { continue }
             row.layer.fade(1 - LyricsEase.smooth((pace - Double(i) - 1) / 1.9))
             for l in row.lights {
@@ -923,15 +949,20 @@ final class WalkLyricScene: LyricScene {
             spread = made
         }
         guard let spread else { return }
-        let v = feel.voice(on.0, on.1), long = v.end - v.start, n = Double(spread.rings.count), still = context.reduceMotion
+        let v = feel.voice(on.0, on.1), long = v.end - v.start, still = context.reduceMotion, u = unit
         // It goes on spreading for as long as the note lasts; a short one doesn't get as far.
-        let reach = n * (0.55 + 0.45 * LyricsEase.clamp(long / 2.4)), front = still ? reach : reach * (1 - pow(1 - LyricsEase.clamp((t - v.start) / long), 2.6)) + 1.5
-        let gone = LyricsEase.smooth(LyricsEase.ramp(t, from: v.end, 1.1)), strong = (0.45 + 0.55 * v.held) * (still ? LyricsEase.ramp(t, from: v.start, 0.4) : 1) * (1 - gone) * (1 - away)
+        let most = Double(Self.reach) * (0.55 + 0.45 * LyricsEase.clamp(long / 2.4)), front = CGFloat(still ? most : 0.06 + most * (1 - pow(1 - LyricsEase.clamp((t - v.start) / long), 2.6))) * u
+        let gone = LyricsEase.smooth(LyricsEase.ramp(t, from: v.end, 1.1))
         shining = v.held * LyricsEase.smooth((t - v.start) / 0.8) * (1 - gone)
-        for (i, r) in spread.rings.enumerated() {
-            let d = Double(i), there = LyricsEase.smooth((front - d) / 3), crest = max(0, 1 - abs(front - d - 3) / 3.5), fall = 1 - 0.70 * d / n
-            r.streets.fade(strong * there * (0.62 * fall + 0.38 * crest) * fall)
-            r.windows.fade(strong * there * (0.55 + 0.45 * fall))
+        spread.layer.fade((0.45 + 0.55 * v.held) * (still ? LyricsEase.ramp(t, from: v.start, 0.4) : 1) * (1 - gone) * (1 - away))
+        for b in spread.beams {
+            // Round a corner it's faint first: the light that brings it is, that far out.
+            let w = min(max(front - b.from * 1.10, 0), b.long)
+            if b.layer.bounds.width != w { b.layer.bounds.size.width = w; b.layer.fade((1 - 0.72 * Double(b.from / (Self.reach * u))) * (b.from > 0 ? LyricsEase.smooth(Double(w / (0.12 * u))) : 1)) }
+        }
+        for l in spread.lights {
+            let k = LyricsEase.smooth(Double((front - l.from) / (0.09 * u)))
+            l.layer.fade(k); l.layer.size(CGFloat(0.4 + 0.6 * k), CGFloat(0.4 + 0.6 * k))
         }
     }
 
@@ -1361,7 +1392,7 @@ private final class PhoneCity {
             let u = unit, w = size.width, h = size.height
             return PhoneKit.picture(drawn, min(sharp, (3_600_000 / (w * h)).squareRoot())) { c in
                 var r = LyricsSeed(LyricsSeed.of("evening"), windows.count)
-                for (p, a) in zip(fronts, [0.13, 0.24]) { c.addPath(p); c.setFillColor(RGBA(1, 0.52, 0.26, a).cg); c.fillPath() }
+                for (p, a) in zip(fronts, [0.075, 0.175]) { c.addPath(p); c.setFillColor(RGBA(1, 0.54, 0.32, a).cg); c.fillPath() }
                 // Not the water, the boulevard or the parks.
                 c.setBlendMode(.clear)
                 for (path, wide) in [(stream(from: -0.1 * w, to: 1.1 * w), 2 * river.half + 0.012 * u), ({ let p = CGMutablePath(); p.move(to: CGPoint(x: -w, y: -h)); p.addLine(to: CGPoint(x: 2 * w, y: 2 * h)); return p }(), boulevard)] { c.addPath(path); c.setLineWidth(wide); c.setLineJoin(.round); c.strokePath() }
