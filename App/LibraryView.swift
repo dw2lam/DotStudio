@@ -43,7 +43,7 @@ struct LibraryView: View {
                 ToolbarItemGroup(placement: .primaryAction) {
                     UpdateReadyButton()
                     newMenu
-                    MCPToolbarButton()      // connect an AI assistant (AIConnect.swift)
+                    MCPToolbarButton()      // connect an AI assistant (MCPPopover.swift)
                     Button { model.openSettings() } label: {
                         Label("Settings", systemImage: "gearshape")
                     }

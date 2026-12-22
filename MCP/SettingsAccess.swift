@@ -8,7 +8,7 @@
 import CoreFoundation
 import Foundation
 
-/// The app's preferences (AppPrefs, App/AppPresence.swift) as dotstudio-mcp reaches them: the
+/// The app's preferences (AppPrefs, App/AppPrefs.swift) as dotstudio-mcp reaches them: the
 /// app's own defaults domain when the store is the real one, else `<store>/app-prefs.json` —
 /// where the app keeps them under DOTSTUDIO_STORE_DIR, so a test store never touches the
 /// user's real preferences.

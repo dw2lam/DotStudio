@@ -75,7 +75,7 @@ struct DotStudioApp: App {
         WeatherService.shared.attach(model: model)        // started in applicationDidFinishLaunching
         SignalService.shared.attach(model: model)         // Signals + When rules (App/Signals); started there too
         AppPresence.shared.attach(model: model)
-        SetupGuidePanel.shared.attach(model: model)        // Help ▸ Set Up Screensaver… (SetupGuide.swift)
+        SetupGuidePanel.shared.attach(model: model)        // Help ▸ Set Up Screensaver… (SetupGuidePanel.swift)
         LoginNudge.shared.attach(model: model)             // started in applicationDidFinishLaunching
         LyricsNudge.shared.attach(model: model)            // (as is this)
         AIBridgeHost.shared.start(model: model)            // AI assistants' changes (AIBridgeHost.swift)

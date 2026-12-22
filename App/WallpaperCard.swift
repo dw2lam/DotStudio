@@ -54,7 +54,7 @@ struct WallpaperCard: View {
                     .opacity(1 - 0.4 * progress)
             }
         } banner: {
-            LoginNudgeBanner(kind: .wallpaper)   // once, after turning it on (SetupGuide.swift)
+            LoginNudgeBanner(kind: .wallpaper)   // once, after turning it on (LoginItem.swift)
         }
         .motion(Motion.smooth, value: slot.styleID)
         .motion(Motion.snappy, value: mode)

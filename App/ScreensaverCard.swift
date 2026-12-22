@@ -48,7 +48,7 @@ struct ScreensaverCard: View {
                     .transition(.reveal(reduceMotion: reduceMotion, edge: .bottom))
             }
             DisplaysBanner()                 // a new display, a setup restored, "Not set on …" (DisplaysSettingsConnect.swift)
-            LoginNudgeBanner(kind: .music)   // once, after turning the music display on (SetupGuide.swift)
+            LoginNudgeBanner(kind: .music)   // once, after turning the music display on (LoginItem.swift)
             LyricsNudgeBanner()              // once, while a song plays: music has lyrics (LyricsNudge.swift)
         }
         .motion(Motion.smooth, value: lineup)

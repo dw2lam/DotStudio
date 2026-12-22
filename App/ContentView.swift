@@ -14,7 +14,7 @@ struct ContentView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var hero
-    /// The one-time What's New sheet after an update (Changelog.swift).
+    /// The one-time What's New sheet after an update (WhatsNew.swift).
     @ObservedObject private var whatsNew = WhatsNew.Center.shared
     /// This window is on screen (not a login launch's window being put away): checked a moment
     /// after it appears, before What's New may show on it.

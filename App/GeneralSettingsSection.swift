@@ -6,7 +6,7 @@ import SwiftUI
 /// default — AppPresence), and whether it opens at login (quietly in the menu bar in
 /// menu-bar mode, else with its window — the footer says which). Also the way back into the
 /// guided setup ("Run Setup Again"), and the one-time "start at login" suggestion when the
-/// wallpaper or music display was just turned on (SetupGuide.swift).
+/// wallpaper or music display was just turned on (LoginItem.swift).
 struct GeneralSettingsSection: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject private var presence = AppPresence.shared
