@@ -11,6 +11,11 @@ on:
 permissions:
   contents: write
 
+# A tag moved while its release is still building waits for it: two runs never publish at once.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   release:
     # The app uses Liquid Glass (macOS 26 SDK APIs behind #available), so it needs
@@ -140,6 +145,33 @@ jobs:
           codesign --verify --deep --strict "$MNT/DotStudio.app"
           hdiutil detach "$MNT"
 
+      - name: Get Sparkle's tools
+        # Checked against the SHA-256 GitHub lists for this file before it's unpacked, and in a
+        # step without the signing key. A new version: change both lines.
+        run: |
+          SPARKLE_VERSION=2.9.4
+          SPARKLE_SHA256=ce89daf967db1e1893ed3ebd67575ed82d3902563e3191ca92aaec9164fbdef9
+          curl -fsSL -o sparkle.tar.xz "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-${SPARKLE_VERSION}.tar.xz"
+          echo "$SPARKLE_SHA256  sparkle.tar.xz" | shasum -a 256 -c -
+          mkdir sparkle-tools && tar -xf sparkle.tar.xz -C sparkle-tools
+
+      - name: Name the update's DMG
+        # The appcast's signature fits one exact file. A new release's is DotStudio.dmg. A re-cut of
+        # a published version gets a name from its own contents, so publishing it never changes the
+        # file the live appcast names.
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          UPDATE_DMG=DotStudio.dmg
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            SUM=$(shasum -a 256 dist/DotStudio.dmg)
+            UPDATE_DMG="DotStudio-${SUM:0:12}.dmg"
+          fi
+          echo "$UPDATE_DMG"
+          mkdir feed
+          cp dist/DotStudio.dmg "feed/$UPDATE_DMG"
+          echo "UPDATE_DMG=$UPDATE_DMG" >> "$GITHUB_ENV"
+
       - name: Generate Sparkle appcast
         env:
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
@@ -148,21 +180,16 @@ jobs:
             echo "::error::SPARKLE_ED_PRIVATE_KEY secret not set — without an appcast, installed apps can't auto-update to this release"
             exit 1
           fi
-          SPARKLE_VERSION=2.9.4
-          curl -sL -o sparkle.tar.xz "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-${SPARKLE_VERSION}.tar.xz"
-          mkdir sparkle-tools && tar -xf sparkle.tar.xz -C sparkle-tools
           echo "$SPARKLE_ED_PRIVATE_KEY" | ./sparkle-tools/bin/generate_appcast --ed-key-file - \
             --download-url-prefix "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/" \
             --link "https://github.com/${GITHUB_REPOSITORY}" \
-            dist/
-          test -f dist/appcast.xml
+            feed/
+          grep -q "/$UPDATE_DMG\"" feed/appcast.xml
 
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          ASSETS="dist/DotStudio.dmg"
-          [ -f dist/appcast.xml ] && ASSETS="$ASSETS dist/appcast.xml"
           # A beta tag (v1.5.0-beta.1) is a pre-release, never "latest": SUFeedURL reads
           # releases/latest/download/appcast.xml, so installed apps aren't offered a beta.
           BETA=""; HEAD="Already installed? It updates itself — no download needed."
@@ -171,16 +198,18 @@ jobs:
             HEAD="**Beta.** Installed copies aren't offered this update — download the DMG to try it. It updates itself to the final release when that ships.";;
           esac
           # A hotfix re-cut under the same version (the tag moved to a fixed commit, a higher
-          # build number): the release stays published and "latest" throughout — the DMG is
-          # replaced first and the appcast last, so the feed never names a missing file, and
-          # installed copies of the earlier build are offered the new one (Sparkle compares
+          # build number): the release stays published and "latest" throughout. The new DMG goes
+          # up under its own name, then the appcast that names it, and only then the DotStudio.dmg
+          # people download by hand: wherever this stops, the live appcast matches its file.
+          # Installed copies of the earlier build are offered the new one (Sparkle compares
           # build numbers).
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+          if [ "$UPDATE_DMG" != DotStudio.dmg ]; then
+            gh release upload "$GITHUB_REF_NAME" "feed/$UPDATE_DMG"
+            gh release upload "$GITHUB_REF_NAME" feed/appcast.xml --clobber
             gh release upload "$GITHUB_REF_NAME" dist/DotStudio.dmg --clobber
-            [ -f dist/appcast.xml ] && gh release upload "$GITHUB_REF_NAME" dist/appcast.xml --clobber
             exit 0
           fi
-          gh release create "$GITHUB_REF_NAME" $ASSETS $BETA \
+          gh release create "$GITHUB_REF_NAME" dist/DotStudio.dmg feed/appcast.xml $BETA \
             --title "DotStudio ${GITHUB_REF_NAME#v}" \
             --generate-notes \
             --notes "> **New install:** DotStudio isn't notarized. Drag it to Applications, open it once, then go to **System Settings → Privacy & Security** and click **Open Anyway**. $HEAD
