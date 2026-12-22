@@ -183,6 +183,12 @@ enum LyricsMenuEdits {
         s.size = min(max(v, LyricsSpec.sizes.lowerBound), LyricsSpec.sizes.upperBound)
     }
 
+    /// Which displays show them is a choice with several, and with one that's hidden: the other may
+    /// have been unplugged since, and this is the way to have them back.
+    static func offersDisplays(_ s: LyricsSpec, connected: [String]) -> Bool {
+        connected.count > 1 || connected.contains { !s.shows(onDisplay: $0) }
+    }
+
     /// Other displays' choices stay, connected or not.
     static func show(_ s: inout LyricsSpec, _ on: Bool, display key: String) {
         var hidden = (s.hiddenDisplays ?? []).filter { $0 != key }

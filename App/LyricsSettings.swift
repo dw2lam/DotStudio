@@ -39,7 +39,7 @@ struct LyricsSettingsSection: View {
             if spec.usesWindows {
                 Toggle("Keep the screen awake while music plays", isOn: binding(\.keepsAwake) { $0.keepAwake = $1 })
                     .formSwitchSize()
-                if roster.isMulti {
+                if LyricsMenuEdits.offersDisplays(spec, connected: roster.displays.map(\.key)) {
                     ForEach(roster.displays) { d in
                         Toggle("Show on \(menuName(d.name))", isOn: display(d.key))
                             .formSwitchSize()

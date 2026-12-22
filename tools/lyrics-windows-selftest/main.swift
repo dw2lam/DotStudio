@@ -151,6 +151,10 @@ do {
     check(l.hiddenDisplays == ["gone", "A"], "a display off, once; an unplugged one keeps its choice")
     LyricsMenuEdits.show(&l, true, display: "A"); LyricsMenuEdits.show(&l, true, display: "gone")
     check(l.hiddenDisplays == nil, "every display back on: nothing stored")
+    check(LyricsMenuEdits.offersDisplays(l, connected: ["A", "B"]) && !LyricsMenuEdits.offersDisplays(l, connected: ["A"]), "which displays: asked with several, not with one")
+    LyricsMenuEdits.show(&l, false, display: "A")
+    check(LyricsMenuEdits.offersDisplays(l, connected: ["A"]), "…with one that's hidden (the other was unplugged): the way to have them back")
+    check(!LyricsMenuEdits.offersDisplays(l, connected: ["B"]) && !LyricsMenuEdits.offersDisplays(l, connected: []), "…not for one that isn't connected")
 }
 
 // MARK: Across a span (the wallpaper's)
