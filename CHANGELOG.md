@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.8.2 — Lighter, and easier to set up
+
+### Changed
+- **Setup on macOS 27.3.** Guide Me now asks macOS to let DotStudio see System Settings, and nothing
+  else, until tomorrow. Its steps match your version of macOS.
+- **Lighter.** The live wallpaper keeps less memory after crossfades, Looks, music and lock screen
+  pictures, and closing the gallery frees what it was using. The app also wakes your Mac less often
+  when no song is playing, or while the wallpaper is covered.
+
+### Fixed
+- On macOS 14 and 15, setup opens the Screen Saver page instead of Wallpaper.
+- A song that starts after a quiet spell shows up right away instead of up to a second later.
+
 ## 1.8.1 — Lyrics across your displays
 
 ### New
