@@ -932,7 +932,9 @@ final class WallpaperController: ObservableObject {
             //  alone, its backdrop its own picture unless the others continue it, #9)
             let plan = role.hostPlan(own: resolve(style, spec), shown: shown, placed: placedKey != nil, others: others,
                                      legacyScene: style?.musicScene != nil) { SpanHosting.presentation($0, key: h.key, plans: spanPlans) }
-            let p = plan.presentation
+            var p = plan.presentation
+            // "Show on <display>" off: no lyrics on that desktop, whichever of us would draw them.
+            if p.overlay == .lyrics, let k = h.key, ms.lyricsSettings.showsWhileUnlocked, !ms.lyricsSettings.shows(onDisplay: k) { p = .none }
             if let sl = plan.musicSpan { musicSpans[h.displayID] = sl }
             if plan.unspanned { unspanned.insert(h.displayID) }
             next[h.displayID] = p
@@ -964,6 +966,8 @@ final class WallpaperController: ObservableObject {
             h.setMusic(mode: mode, canvas: canvas, music: musicSnapshot,
                        settings: specs[h.displayID] ?? ms, animated: animated)
         }
+        let words = lyricsDisplays
+        if words != appliedLyricsDisplays { appliedLyricsDisplays = words; onLyricsDisplays() }
     }
 
     /// Music on one display's wallpaper: Settings › Displays' Off / Compact / Full Screen for it
@@ -1151,6 +1155,10 @@ final class WallpaperController: ObservableObject {
         lockWork = w
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: w)
     }
+
+    /// Called when `lyricsDisplays` changes: LyricsWindows takes over, or makes way.
+    var onLyricsDisplays: () -> Void = {}
+    private var appliedLyricsDisplays: Set<String> = []
 
     /// The displays whose wallpaper is showing a song's lyrics now (LyricsWindows leaves those be).
     var lyricsDisplays: Set<String> {

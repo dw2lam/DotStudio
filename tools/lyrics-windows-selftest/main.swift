@@ -79,6 +79,11 @@ do {
     check(plan { $0.showing = .lockScreen; $0.settings.whileUnlocked = nil } == Policy.Plan(), "unlocked with floating off: nothing left")
     check(plan { $0.settings.hiddenDisplays = ["A"] }.displays == ["B"], "a display turned off has no window")
     check(plan { $0.settings.hiddenDisplays = ["A", "B"] } == Policy.Plan(), "every display off: nothing, not followed")
+    for m in [Policy.Mode.desktop, .floating, .lockScreen] {
+        let off = plan { $0.settings.overWindows = m == .floating; $0.locked = m == .lockScreen; $0.withoutMusic = ["A"] }
+        check(off.mode == m && off.displays == ["B"], "\(m): none on a display whose music is off")
+    }
+    check(plan { $0.withoutMusic = ["A", "B"] } == Policy.Plan(), "music off on every display: nothing, not followed")
     check(!plan { $0.settings.keepAwake = false }.awake, "Keep Screen Awake off: never awake")
     check(Policy.frameRate(onBattery: false, lowPower: false, hot: false) == 60, "60 fps on power")
     check(Policy.frameRate(onBattery: true, lowPower: false, hot: false) == 30 && Policy.frameRate(onBattery: false, lowPower: true, hot: false) == 30,
@@ -168,6 +173,25 @@ do {
     } else { check(false, "on the lock screen they keep clear of the clock and the password") }
     let alone = LyricsWindows.canvases(lib, displays: [a, b, c], shown: ["A", "C"], insets: [:])
     check(alone["A"].map { $0.part.width == $0.size.width } ?? true, "one of the span's displays alone shows all the words")
+    // Settings › Displays: music off on one display, or on one display only.
+    var own = DefaultPresets.makeLibrary(), pair = DisplaySetup(displays: ["A", "B"], names: [:])
+    own.music = MusicSpec(); own.music!.show = .lyrics; own.music!.cardOnWallpaper = true
+    func quiet() -> Set<String> { own.displaySetups = [pair]; return LyricsWindows.withoutMusic(own, displays: [a, b]) }
+    check(quiet().isEmpty, "music on every display: lyrics may show on each")
+    pair.mode = .custom
+    for (music, off) in [(MusicSpec.Display?.none, false), (.off, true), (.corner, true), (.fullScreen, false)] {
+        own.knownDisplays = [KnownDisplay(key: "B", name: "B", own: DisplayOverrides(music: music))]
+        check(quiet() == (off ? ["B"] : []), "B's own Music \(music?.label ?? "same as others"): \(off ? "no lyrics window there" : "lyrics there")")
+    }
+    own.knownDisplays = nil
+    for others in MusicPlacement.Others.allCases {
+        pair.music = MusicPlacement(target: .one("A"), others: others)
+        check(quiet() == ["B"], "music on A only, the others \(others.rawValue): no lyrics window on B")
+    }
+    pair.music = nil
+    own.music!.show = .off
+    check(quiet().isEmpty, "Show music off for all of them: the lyrics windows have their own switches")
+
     setup.spans[setup.spans.firstIndex { $0.id == gid }!].covers = .screensaver
     lib.displaySetups = [setup]
     check(LyricsWindows.canvases(lib, displays: [a, b, c], shown: ["A", "B", "C"], insets: [:]).isEmpty, "a span of the screensaver only leaves the desktop's alone")

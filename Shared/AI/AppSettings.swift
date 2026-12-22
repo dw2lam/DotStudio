@@ -217,7 +217,7 @@ enum AppSettings {
                    meaning: "Keep the displays from sleeping while a song plays and the lock-screen, desktop (unless windows cover it) or floating lyrics show. Uses more battery. Only with music.lyrics.onLockScreen or .whileUnlocked on.",
                    type: .bool, store: .library),
         SettingDef(key: "music.lyrics.hiddenDisplays", label: "Displays without lyrics", place: lyricsSection,
-                   meaning: "Displays the lock-screen, desktop and floating lyrics stay off (the app shows a switch per display); [] = they show on every one. The screensaver's own music per display is displays.music and display.<key>.music.",
+                   meaning: "Displays the lock-screen, desktop and floating lyrics stay off, and the live wallpaper's while music.lyrics.whileUnlocked is on (the app shows a switch per display); [] = they show on every one. A display whose own music is off or corner, or that isn't the one displays.music names, has none either. The screensaver's own music per display is displays.music and display.<key>.music.",
                    type: .displayKeys, store: .library),
         SettingDef(key: "music.lyrics.pinned", label: "Keep in the menu bar", place: lyricsSection,
                    meaning: "The lyrics styles pinned to DotStudio's menu-bar menu, to switch from there.",

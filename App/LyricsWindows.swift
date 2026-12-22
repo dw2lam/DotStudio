@@ -50,6 +50,8 @@ enum LyricsWindowsPolicy {
         var showing: Mode?
         /// The connected displays' keys.
         var displays: [String] = []
+        /// Those the owner keeps music off (LyricsWindows.withoutMusic).
+        var withoutMusic: Set<String> = []
         /// Those whose live wallpaper shows the lyrics already.
         var onWallpaper: Set<String> = []
         /// Every desktop window is behind others: nobody can see the words.
@@ -77,7 +79,7 @@ enum LyricsWindowsPolicy {
         guard !i.away, !i.screensaver else { return p }
         let possible: Mode? = i.locked ? (s.showsOnLockScreen && i.lockScreenSupported ? .lockScreen : nil)
             : (s.showsWhileUnlocked ? (s.floatsOverWindows ? .floating : .desktop) : nil)
-        let allowed = i.displays.filter(s.shows(onDisplay:))
+        let allowed = i.displays.filter { s.shows(onDisplay: $0) && !i.withoutMusic.contains($0) }
         guard let possible, !allowed.isEmpty else { return p }
         p.follows = true
         let displays = possible == .desktop ? allowed.filter { !i.onWallpaper.contains($0) } : allowed
@@ -549,7 +551,9 @@ final class LyricsWindows: ObservableObject {
     func start() {
         guard !started, let libraries else { return }
         started = true
-        desks = libraries.removeDuplicates { $0.displaySetups == $1.displaySetups }
+        desks = libraries.removeDuplicates {
+            $0.displaySetups == $1.displaySetups && $0.knownDisplays == $1.knownDisplays && $0.musicSettings == $1.musicSettings
+        }
             .sink { [weak self] in self?.desk = $0; self?.evaluate() }
         library = libraries.map(\.musicSettings).removeDuplicates()
             .sink { [weak self] in self?.apply($0) }
@@ -606,6 +610,9 @@ final class LyricsWindows: ObservableObject {
     }
 
     // MARK: Apply the policy
+
+    /// The displays whose wallpaper shows the lyrics aren't the same any more.
+    func wallpaperChanged() { evaluate() }
 
     private func evaluate() {
         guard isRunning, store != nil else { return }
@@ -680,6 +687,18 @@ final class LyricsWindows: ObservableObject {
         return out
     }
 
+    /// The displays the owner keeps music off in Settings › Displays: their own Music is Off (or
+    /// Compact: the card, not the words), or the desk shows music on another display. No lyrics
+    /// window opens there: it would only put back what was turned off.
+    static func withoutMusic(_ lib: Library, displays: [SpanDisplay]) -> Set<String> {
+        let connected = displays.map(\.key)
+        return Set(connected.filter { key in
+            guard case .foreground = lib.musicRole(display: key, displays: displays, surface: .wallpaper) else { return true }
+            let own = lib.effectiveOverrides(display: key, connected: connected, surface: .wallpaper).music
+            return own == .off || own == .corner
+        })
+    }
+
     private func plan(_ s: WallpaperPowerMonitor.State, displays: [String]) -> LyricsWindowsPolicy.Plan {
         let now = Date()
         let state = music.state
@@ -695,6 +714,7 @@ final class LyricsWindows: ObservableObject {
         i.words = LyricsWindowsPolicy.words(music)
         i.showing = windows.isEmpty ? nil : mode
         i.displays = displays
+        i.withoutMusic = desk.displaySetups?.isEmpty == false ? Self.withoutMusic(desk, displays: SpanDisplay.current()) : []
         i.onWallpaper = wallpaperShowsLyrics()
         i.covered = !dryRun && mode == .desktop && !windows.isEmpty
             && !windows.values.contains { $0.panel.occlusionState.contains(.visible) }

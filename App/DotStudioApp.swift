@@ -69,6 +69,7 @@ struct DotStudioApp: App {
         MusicLifecycle.shared.attach(model: model)        // started in applicationDidFinishLaunching
         LyricsWindows.shared.attach(store: model.store, library: model.$library)   // started there too
         LyricsWindows.shared.wallpaperShowsLyrics = { WallpaperController.shared.lyricsDisplays }
+        WallpaperController.shared.onLyricsDisplays = { LyricsWindows.shared.wallpaperChanged() }
         WeatherService.shared.attach(model: model)        // started in applicationDidFinishLaunching
         SignalService.shared.attach(model: model)         // Signals + When rules (App/Signals); started there too
         AppPresence.shared.attach(model: model)
