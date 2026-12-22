@@ -131,8 +131,10 @@ final class ThreadLyricScene: LyricScene {
             }
             let speaks = i + 1 == lines.count || mine[i + 1] != mine[i]
             let next = lines.indices.first { $0 > i && mine[$0] }.map { max(lines[$0].start - Self.lead, line.end + 0.6) } ?? .infinity
-            let delivered = mine[i] && speaks && ends - line.end > 0.9 && r.next() < 0.75 ? (line.end + 0.35)...next : nil
-            let stampHeight = stamp.map { small * ($0.over == nil ? 2.2 : 3.5) + (i == 0 ? 0 : 0.5 * em) } ?? 0
+            var delivered: ClosedRange<Double>?
+            if mine[i], speaks, ends - line.end > 0.9, r.next() < 0.75 { delivered = (line.end + 0.35)...next }
+            var stampHeight: CGFloat = 0
+            if let stamp { stampHeight = small * (stamp.over == nil ? 2.2 : 3.5) + (i == 0 ? 0 : 0.5 * em) }
             var gap = i == 0 || stamp != nil ? 0 : Self.pt(mine[i] == mine[i - 1] ? 2 : 10.3) * em
             if reaction != nil { gap = max(gap, react * (stamp == nil ? 0.95 : 0.6)) }
             depth += stamp != nil ? 1 : min(Double((gap - (reaction == nil ? 0 : react * 0.8)) / (Self.pt(10.3) * em)), 1)
@@ -428,7 +430,8 @@ final class ThreadLyricScene: LyricScene {
                 foot = floor + push(i)
                 // At the top it goes under the song's name; one that's clear of the name dims on its way out beside it.
                 let peak = foot + b.size.height - (i < now ? boom + taller : 0)
-                shade = b.under ? LyricsEase.smooth(1 + Double((s.maxY - lid - peak) / (0.022 * u))) : LyricsEase.smooth(Double((s.maxY + 0.035 * u - peak) / (0.045 * u)))
+                let clear: CGFloat = b.under ? 1 + (s.maxY - lid - peak) / (0.022 * u) : (s.maxY + 0.035 * u - peak) / (0.045 * u)
+                shade = LyricsEase.smooth(Double(clear))
                 if sent, let coda, coda.alone { shade *= 1 - LyricsEase.ramp(t, from: coda.at, 0.4) }
             }
             e.layer.fade(shade * quiet)

@@ -721,8 +721,10 @@ final class DriftLyricScene: LyricScene {
                     if c < cost[b] { cost[b] = c; from[b] = a; high[b] = high[a] + h * 1.22 }
                 }
             }
-            let off = log(high[n] / shape), rowsUsed = Double(sequence(first: n) { from[$0] > 0 ? from[$0] : nil }.reduce(0) { k, _ in k + 1 })
-            let score = cost[n] / rowsUsed + (off > 0 ? 1.1 : 0.5) * off * off
+            let off: Double = log(high[n] / shape)
+            var used = 1, row = n
+            while from[row] > 0 { used += 1; row = from[row] }
+            let score: Double = cost[n] / Double(used) + (off > 0 ? 1.1 : 0.5) * off * off
             if score < best {
                 best = score
                 breaks = []

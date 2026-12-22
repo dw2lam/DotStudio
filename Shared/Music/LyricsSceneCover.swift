@@ -39,12 +39,20 @@ enum CalmCover {
             for y in 0..<h {
                 var s = at(0, y) * Float(r)
                 for x in 0...r { s += at(x, y) }
-                for x in 0..<w { a[y * w + x] = s / side; s += at(min(x + r + 1, w - 1), y) - at(max(x - r, 0), y) }
+                for x in 0..<w {
+                    a[y * w + x] = s / side
+                    let new = min(x + r + 1, w - 1), old = max(x - r, 0)
+                    s += at(new, y); s -= at(old, y)
+                }
             }
             for x in 0..<w {
                 var s = a[x] * Float(r)
                 for y in 0...r { s += a[y * w + x] }
-                for y in 0..<h { b[y * w + x] = s / side; s += a[min(y + r + 1, h - 1) * w + x] - a[max(y - r, 0) * w + x] }
+                for y in 0..<h {
+                    b[y * w + x] = s / side
+                    let new = min(y + r + 1, h - 1) * w + x, old = max(y - r, 0) * w + x
+                    s += a[new]; s -= a[old]
+                }
             }
             var n: UInt32 = 1
             for y in 0..<h { for x in 0..<w {
@@ -1565,7 +1573,12 @@ final class ExpandLyricScene: CoverLyricScene {
         for w in l.words {
             // A held word floats, its letters riding the swell one after another.
             let held = still ? 0 : w.voice.swell(t)
-            l.light(w, at: t, ink, heat: 0.25 * held, wave: w.voice.held > 0 && !still ? { held * 0.030 * sin((t - w.start) * 2 * .pi / 2.3 - Double($0) * 0.62) } : nil)
+            var wave: ((Int) -> Double)?
+            if w.voice.held > 0, !still {
+                let turn: Double = (t - w.start) * 2 * Double.pi / 2.3
+                wave = { (n: Int) -> Double in held * 0.030 * sin(turn - Double(n) * 0.62) }
+            }
+            l.light(w, at: t, ink, heat: 0.25 * held, wave: wave)
             guard !still else { continue }
             let x = max(t - w.start + 0.05, 0), k = x < 2 ? x / 0.16 * exp(1 - x / 0.16) : 0
             w.pose(CGPoint(x: w.at.x, y: w.at.y + (CGFloat(k) * 0.045 + CGFloat(held) * 0.05) * w.em), scale: w.grown(0.03 * CGFloat(k)))

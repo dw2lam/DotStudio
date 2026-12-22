@@ -381,7 +381,8 @@ final class SkyLyricScene: PictureScene {
         for b in birds {
             // A few beats, then a glide.
             let c = still ? 0.8 : t * 0.9 + b.beat, beating = E.smooth(sin(c) * 1.6 + 0.5), flap = still ? 0.8 : 0.72 + 0.42 * beating * sin(t * 9 + b.beat * 3)
-            b.layer.move(b.at.x, b.at.y + (still ? 0 : CGFloat(sin(t * 0.7 + b.beat)) * 0.004 * u))
+            let bob: CGFloat = still ? 0 : CGFloat(sin(t * 0.7 + b.beat)) * 0.004 * u
+            b.layer.move(b.at.x, b.at.y + bob)
             b.layer.size(1, CGFloat(flap))
         }
     }
@@ -674,7 +675,8 @@ private enum SkyPaint {
                     guard x0 <= x1 else { continue }
                     for X in x0...x1 {
                         let dx = Float(X) - p.x, q = max(1 - (dx * dx + dy * dy) / (R * R), 0), a = q * q * (3 - 2 * q) * p.k
-                        let lit = 0.5 + 0.625 * (dx * 0.507 + dy * 0.862) / R, l = min(max(-0.06 + 0.92 * lit * (0.55 + 0.45 * hi) + 0.24 * hi, 0.17), 1)
+                        let lit: Float = 0.5 + 0.625 * (dx * 0.507 + dy * 0.862) / R
+                        let bright: Float = -0.06 + 0.92 * lit * (0.55 + 0.45 * hi) + 0.24 * hi, l = min(max(bright, 0.17), 1)
                         var x = X % w; if x < 0 { x += w }
                         let i = y * w + x
                         A[i] = a + A[i] * (1 - a); L[i] = l * a + L[i] * (1 - a)
@@ -691,14 +693,22 @@ private enum SkyPaint {
                     let v = Float(y) / H, thin = 1 - min(max((v - (foot < 1 ? foot - 0.30 : 0.90)) / (foot < 1 ? 0.30 : 0.10), 0), 1)
                     for x in 0..<wide {
                         let X = Float(x) * scale, Y = Float(y) * scale
-                        let sx = (n.at(X, Y, cells) - 0.5) * (round ? 0.13 : 0.30) + (n.at(X * 2, Y * 2 + 60, cells * 2) - 0.5) * 0.12 + (n.at(X * 4, Y * 4 + 130, cells * 4) - 0.5) * (round ? 0.08 : 0.07)
-                        let sy = (n.at(X, Y + 77, cells) - 0.5) * 0.10 + (n.at(X * 2, Y * 2 + 11, cells * 2) - 0.5) * 0.09 + (n.at(X * 4, Y * 4 + 190, cells * 4) - 0.5) * (round ? 0.06 : 0.05)
+                        var sx: Float = (n.at(X, Y, cells) - 0.5) * (round ? 0.13 : 0.30)
+                        sx += (n.at(X * 2, Y * 2 + 60, cells * 2) - 0.5) * 0.12
+                        sx += (n.at(X * 4, Y * 4 + 130, cells * 4) - 0.5) * (round ? 0.08 : 0.07)
+                        var sy: Float = (n.at(X, Y + 77, cells) - 0.5) * 0.10
+                        sy += (n.at(X * 2, Y * 2 + 11, cells * 2) - 0.5) * 0.09
+                        sy += (n.at(X * 4, Y * 4 + 190, cells * 4) - 0.5) * (round ? 0.06 : 0.05)
                         let px = Float(x) + sx * H * 0.5, py = min(max(Float(y) + sy * H * 0.5, 0), H - 2), xf = px.rounded(.down), yf = py.rounded(.down), kx = px - xf, ky = py - yf
                         var i0 = Int(xf), i1 = i0 + 1
                         if round { i0 = (i0 % w + w) % w; i1 = (i1 % w + w) % w } else { i0 = min(max(i0, 0), w - 1); i1 = min(max(i1, 0), w - 1) }
                         let r0 = Int(yf) * w, r1 = r0 + w
-                        let p = (A[r0 + i0] * (1 - kx) + A[r0 + i1] * kx) * (1 - ky) + (A[r1 + i0] * (1 - kx) + A[r1 + i1] * kx) * ky
-                        let q = (L[r0 + i0] * (1 - kx) + L[r0 + i1] * kx) * (1 - ky) + (L[r1 + i0] * (1 - kx) + L[r1 + i1] * kx) * ky
+                        func between(_ m: UnsafeBufferPointer<Float>) -> Float {
+                            let up: Float = m[r0 + i0] * (1 - kx) + m[r0 + i1] * kx
+                            let down: Float = m[r1 + i0] * (1 - kx) + m[r1 + i1] * kx
+                            return up * (1 - ky) + down * ky
+                        }
+                        let p = between(A), q = between(L)
                         // One copy fades in over the last one's end before that goes: no seam.
                         var side: Float = 1
                         if round { side = min(Float(x) / (Float(lap) * 0.5), min((Float(wide - x)) / (Float(lap) * 0.5), 1)); side = side * side * (3 - 2 * side) }
@@ -809,12 +819,22 @@ private enum SkyPaint {
     static func rays(_ c: RGBA, seed: UInt64) -> CGImage? {
         let n = 320, v = vector(c) * 255
         var r = LyricsSeed(seed, 9)
-        let beams = (0..<8).map { i in (at: Float(0.16 + 0.68 * (Double(i) + 0.5 + r.range(-0.28, 0.28)) / 8), wide: Float(r.range(0.018, 0.040)), strong: Float(r.range(0.45, 1))) }
+        var beams: [(at: Float, wide: Float, strong: Float)] = []
+        for i in 0..<8 {
+            let place: Double = Double(i) + 0.5 + r.range(-0.28, 0.28)
+            let at = Float(0.16 + 0.68 * place / 8), wide = Float(r.range(0.018, 0.040)), strong = Float(r.range(0.45, 1))
+            beams.append((at: at, wide: wide, strong: strong))
+        }
         return picture(n, n) { px in
             for y in 0..<n / 2 { for x in 0..<n {
                 let dx = (Float(x) + 0.5) / Float(n) * 2 - 1, dy = 1 - (Float(y) + 0.5) / Float(n) * 2, d = (dx * dx + dy * dy).squareRoot()
                 guard d < 1, d > 0.01 else { continue }
-                let a = atan2(dy, dx) / .pi, beam = beams.reduce(Float(0)) { $0 + $1.strong * exp(-($1.at - a) * ($1.at - a) / (2 * $1.wide * $1.wide)) }
+                let a: Float = atan2(dy, dx) / Float.pi
+                var beam: Float = 0
+                for b in beams {
+                    let off: Float = b.at - a, spread: Float = 2 * b.wide * b.wide
+                    beam += b.strong * exp(-off * off / spread)
+                }
                 let q = 1 - d, k = 0.26 * min(beam, 1) * q * min(d / 0.22, 1), p = v * k + 0.5, i = (y * n + x) * 4
                 px[i] = UInt8(p.x); px[i + 1] = UInt8(p.y); px[i + 2] = UInt8(p.z); px[i + 3] = UInt8(k * 255 + 0.5)
             } }

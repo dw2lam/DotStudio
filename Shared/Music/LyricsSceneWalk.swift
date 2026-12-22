@@ -1683,7 +1683,8 @@ private final class PhoneCity {
             c.strokePath()
             // Places still open, down there.
             for _ in 0..<420 {
-                let p = CGPoint(x: 2 * half.width * CGFloat(s.next()), y: 2 * half.height * CGFloat(s.next())), d = CGFloat(s.range(0.0020, 0.0036)) * u, tone = Tone.lights[s.next() < 0.7 ? 0 : 1]
+                let x = 2 * half.width * CGFloat(s.next()), y = 2 * half.height * CGFloat(s.next())
+                let p = CGPoint(x: x, y: y), d = CGFloat(s.range(0.0020, 0.0036)) * u, tone = Tone.lights[s.next() < 0.7 ? 0 : 1]
                 c.setFillColor(RGBA(tone.r, tone.g, tone.b, s.range(0.25, 0.85)).cg); c.fillEllipse(in: CGRect(x: p.x, y: p.y, width: d, height: d))
             }
         }
