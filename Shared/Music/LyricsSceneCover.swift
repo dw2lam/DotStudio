@@ -451,15 +451,6 @@ private final class CoverArt {
         return g.makeImage()!
     }()
 
-    /// A soft pool, black with the fall-off in its alpha — full over the middle third, rounding off to nothing
-    /// at the edges: shades and (as a mask) patches.
-    static let pool: CGImage = {
-        let n = 128, g = canvas(n, n), p = g.data!.assumingMemoryBound(to: UInt8.self)
-        let e = (0..<n).map { pow(abs((Double($0) + 0.5) / Double(n) * 2 - 1), 2.5) }
-        for y in 0..<n { for x in 0..<n { p[(y * n + x) * 4 + 3] = UInt8(LyricsEase.smooth((1 - pow(e[x] + e[y], 0.4)) / 0.62) * 255) } }
-        return g.makeImage()!
-    }()
-
     /// Light along a horizon in this colour: nearly white where it's brightest, deeper as it falls off.
     static func dawn(_ c: RGBA) -> CGImage {
         let w = 256, h = 96, g = canvas(w, h), p = g.data!.assumingMemoryBound(to: UInt8.self), top = max(c.r, c.g, c.b, 0.05)
@@ -580,8 +571,6 @@ private struct CoverInk {
     /// What shades are made of: the cover's own colour, all but black (or white).
     let shade: RGBA
     let dark: Bool
-    /// A pool of it.
-    let pool: CGImage
     /// The brightest (darkest) the picture may stay under the words.
     static let ceiling = 0.385, floor = 0.80
 
@@ -605,7 +594,6 @@ private struct CoverInk {
         let low = min(m.r, m.g, m.b) * 0.55, top = max(max(m.r, m.g, m.b) - low, 0.02)
         let hue = RGBA((m.r - low) / top, (m.g - low) / top, (m.b - low) / top), deep = 0.17 * LyricsEase.clamp(max(m.r, m.g, m.b) * 2.5)
         shade = dark ? RGBA(hue.r * deep, hue.g * deep, hue.b * deep) : RGBA.white.mixed(hue, 0.06)
-        pool = CoverArt.inked(CoverArt.pool, shade)
         self.hue = hue
         sung = reads(c.text, 4.5); now = reads(c.highlight, 3.2); next = sung.withAlpha(0.42)
         high = c.accent.map { reads($0, 3.2) } ?? now
@@ -1250,9 +1238,9 @@ final class ZoomLyricScene: CoverLyricScene {
     /// The scene hushed just around `r`, no deeper than it must be to read.
     private func bed(_ r: CGRect) -> CALayer {
         let lit = art.range(CGRect(x: r.minX / size.width, y: r.minY / size.height, width: r.width / size.width, height: r.height / size.height), light)
-        // (over a cover that's pale all round it spreads, or it would look like a box)
+        // (over a cover that's pale all round, or the bright sides of a span, it spreads, or it would look like a box)
         let mean = art.luma.reduce(0, +) / Double(art.luma.count), pale = CGFloat(LyricsEase.smooth(((ink.dark ? mean : 1 - mean) - 0.60) / 0.2))
-        let i = patch(hush, size, around: r.insetBy(dx: -0.35 * r.width * pale, dy: 0.10 * r.height), soft: (0.17 + 0.20 * pale) * u, shade: max(ink.cover(lit), 0.05))
+        let i = patch(hush, size, around: r.insetBy(dx: -0.35 * r.width * pale, dy: 0.10 * r.height), soft: (0.17 + 0.20 * max(pale, min(max(size.width / size.height - 2.2, 0), 1))) * u, shade: max(ink.cover(lit), 0.05))
         return picture(i.image, i.frame)
     }
 
