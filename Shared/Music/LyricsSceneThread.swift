@@ -43,6 +43,8 @@ final class ThreadLyricScene: LyricScene {
         var pad: CGSize
         /// The song's name is over it when it's at the top.
         var under: Bool
+        /// How far down the thread it is for a shove travelling up it: bubbles that all but touch move nearly as one.
+        var depth: Double
     }
     private struct Stamp { var over: String?, day: String, time: String }
 
@@ -87,7 +89,7 @@ final class ThreadLyricScene: LyricScene {
         buildHeader()
 
         var coin = LyricsSeed(c.seed, 1)
-        var side = coin.next() < 0.5, left = 0, lastReaction = -3, lastStamp = 0, y: CGFloat = 0
+        var side = coin.next() < 0.5, left = 0, lastReaction = -3, lastStamp = 0, y: CGFloat = 0, depth = 0.0
         let lines = track.lines
         // Whose each line is: runs of one to three.
         var mine: [Bool] = []
@@ -133,10 +135,11 @@ final class ThreadLyricScene: LyricScene {
             let stampHeight = stamp.map { small * ($0.over == nil ? 2.2 : 3.5) + (i == 0 ? 0 : 0.5 * em) } ?? 0
             var gap = i == 0 || stamp != nil ? 0 : Self.pt(mine[i] == mine[i - 1] ? 2 : 10.3) * em
             if reaction != nil { gap = max(gap, react * (stamp == nil ? 0.95 : 0.6)) }
+            depth += stamp != nil ? 1 : min(Double((gap - (reaction == nil ? 0 : react * 0.8)) / (Self.pt(10.3) * em)), 1)
             let advance = stampHeight + gap + size.height, edge = size.width + small, x = mine[i] ? column.maxX - edge : column.minX + edge
             bubbles.append(Bubble(text: text, size: size, mine: mine[i], speaks: speaks, loud: loud, reaction: reaction, reactAt: reactAt, delivered: delivered, stamp: stamp,
                                   end: y + advance, advance: advance, at: at, typing: dots, stampAt: dots ?? at, stampHeight: stampHeight, line: line, pad: pad,
-                                  under: mine[i] ? x < over.upperBound : x > over.lowerBound))
+                                  under: mine[i] ? x < over.upperBound : x > over.lowerBound, depth: depth))
             y += advance
             starts.append(dots ?? at)
         }
@@ -310,11 +313,11 @@ final class ThreadLyricScene: LyricScene {
 
     /// The day and the time, and over them who's singing.
     private func stampLayer(_ s: Stamp) -> CALayer {
-        let c = context, l = onGround([PhoneKit.label(s.day, size: small, weight: .semibold, color: Ink.small, scale: c.scale), PhoneKit.label(s.time, size: small, weight: .regular, color: Ink.small, scale: c.scale)])
-        guard let who = s.over else { return l }
-        let up = onGround([PhoneKit.label(who, size: small, weight: .regular, color: Ink.small, scale: c.scale, width: column.width * 0.6)])
-        up.position = CGPoint(x: l.bounds.midX, y: l.bounds.midY + small * Self.pt(14) * 17 / 11)
-        l.addSublayer(up)
+        let c = context, step = small * Self.pt(14) * 17 / 11
+        let who = s.over.map { PhoneKit.label($0, size: small, weight: .regular, color: Ink.small, scale: c.scale, width: column.width * 0.6) }
+        let l = onGround([PhoneKit.label(s.day, size: small, weight: .semibold, color: Ink.small, scale: c.scale), PhoneKit.label(s.time, size: small, weight: .regular, color: Ink.small, scale: c.scale)],
+                         width: (who?.bounds.width ?? 0) + small * 1.1, more: who == nil ? 0 : step)
+        if let who { who.position = CGPoint(x: l.bounds.midX, y: l.bounds.midY + step); l.addSublayer(who) }
         return l
     }
 
@@ -350,12 +353,12 @@ final class ThreadLyricScene: LyricScene {
         PhoneKit.symbol(s, box: react * 0.54, color: s == "heart.fill" ? (blue ? RGBA(1, 0.70, 0.80) : RGBA(1, 0.36, 0.55)) : s.hasPrefix("s") ? RGBA(1, 0.84, 0.04) : Ink.text, scale: context.scale)
     }
 
-    /// Small type on the backdrop itself, in a row.
-    private func onGround(_ type: [CALayer]) -> CALayer {
-        let l = CALayer(), space = small * 0.27, wide = type.reduce(-space) { $0 + $1.bounds.width + space }, b = CGRect(x: 0, y: 0, width: wide + small * 1.1, height: small * 1.5)
+    /// Small type on the backdrop itself, in a row; the ground under it can be wider, and go up by `more`.
+    private func onGround(_ type: [CALayer], width: CGFloat = 0, more: CGFloat = 0) -> CALayer {
+        let l = CALayer(), space = small * 0.27, row = type.reduce(-space) { $0 + $1.bounds.width + space }, b = CGRect(x: 0, y: 0, width: max(row + small * 1.1, width), height: small * 1.5)
         l.bounds = b
-        l.addSublayer(PhoneKit.ground(b, radius: small, context))
-        var x = small * 0.55
+        l.addSublayer(PhoneKit.ground(CGRect(x: 0, y: 0, width: b.width, height: b.height + more), radius: small * 0.75, context))
+        var x = b.midX - row / 2
         for t in type { t.position = CGPoint(x: x + t.bounds.width / 2, y: b.midY); l.addSublayer(t); x += t.bounds.width + space }
         return l
     }
@@ -396,18 +399,19 @@ final class ThreadLyricScene: LyricScene {
         }
         // How far the thread has been pushed up under the bubble `i`: each arrival shoves the one above
         // it, and the shove takes a moment to travel up the stack.
+        func late(_ i: Int, _ depth: Double, _ far: CGFloat) -> Double { 0.018 * min(depth - bubbles[i].depth, 7) * min(Double(0.2 * u * c.typeScale / max(far, 1)), 1) }
         func push(_ i: Int) -> CGFloat {
             guard let last else { return 0 }
             var y = last.end - bubbles[i].end
             for j in max(i, n - 9)..<n {
-                let b = bubbles[j], back = Double(min(j - i, 7)), late = 0.020 * back
+                let b = bubbles[j], late = late(i, b.depth, b.advance)
                 if let d = b.delivered, t > d.lowerBound, t < d.upperBound + 3 { y += noted * CGFloat(soft(t - d.lowerBound - late) - soft(t - d.upperBound - late)) }
                 if j == i || t - b.at > 3 { continue }
                 y -= b.stampHeight * CGFloat(1 - soft(t - b.stampAt - late, 0.5, 0.95))
-                y -= (b.advance - b.stampHeight) * CGFloat(1 - soft(t - b.at - late, 0.50 + 0.012 * back))
+                y -= (b.advance - b.stampHeight) * CGFloat(1 - soft(t - b.at - late))
             }
-            if i < now { y += waiting(0.020 * Double(min(now - i, 7))) + taller + boom }
-            if sent, let coda { y += coda.advance * CGFloat(soft(t - coda.at - 0.020 * Double(min(n - i, 7)), 0.55)) }
+            if i < now { y += waiting(late(i, last.depth, dotsRow)) + taller + boom }
+            if sent, let coda { y += coda.advance * CGFloat(soft(t - coda.at - late(i, last.depth + 1, coda.advance), 0.55)) }
             return y
         }
         // The lines that still show.
@@ -430,13 +434,13 @@ final class ThreadLyricScene: LyricScene {
                 foot = floor + push(i)
                 // At the top it goes under the song's name; one that's clear of the name dims on its way out beside it.
                 let peak = foot + b.size.height - (i < now ? boom : 0)
-                shade = b.under ? LyricsEase.smooth(1 + Double((s.maxY - lid - peak) / (0.040 * u))) : LyricsEase.smooth(Double((s.maxY - peak) / (0.10 * u)))
+                shade = b.under ? LyricsEase.smooth(1 + Double((s.maxY - lid - peak) / (0.022 * u))) : LyricsEase.smooth(Double((s.maxY + 0.035 * u - peak) / (0.045 * u)))
                 if sent, let coda, coda.alone { shade *= 1 - LyricsEase.ramp(t, from: coda.at, 0.4) }
             }
             e.layer.fade(shade * quiet)
             guard shade > 0 else { continue }
             let side = b.mine ? column.maxX : column.minX, rest = foot
-            var sx: CGFloat = 1, sy: CGFloat = 1, morph: CGFloat = 1, shown = LyricsEase.ramp(t, from: b.at, still ? 0.25 : 0.10)
+            var sx: CGFloat = 1, sy: CGFloat = 1, morph: CGFloat = 1, shown = still ? LyricsEase.ramp(t, from: b.at + 0.06, 0.2) : LyricsEase.ramp(t, from: b.at, 0.10)
             if !still, x < 2.5 {
                 if b.typing != nil {      // the dots' bubble becomes the line's
                     morph = CGFloat(soft(x, 0.32, 0.80)); shown = x < 0 ? 0 : 1
@@ -475,14 +479,13 @@ final class ThreadLyricScene: LyricScene {
                 node.tone = lit
                 if b.mine { node.body.colors = [blues[lit.0], blues[lit.1]]; node.tail?.fillColor = blues[lit.0] } else { node.disc?.fillColor = blues[lit.1] }
             }
-            let inset = PhoneText.isRTL(b.line.text) ? b.size.width - b.text.size.width - b.pad.width : min(b.pad.width, (b.size.width - b.text.size.width) / 2)
-            node.words.put(CGPoint(x: inset - (b.mine ? wider : 0), y: (b.size.height - b.text.size.height) / 2 + up * 0.35))
+            node.words.put(CGPoint(x: (b.size.width - b.text.size.width) / 2 - (b.mine ? wider : 0), y: (b.size.height - b.text.size.height) / 2 + up * 0.35))
             b.text.pose(t, .rise, still: still)
             if let r = node.reaction {
                 let k = CGFloat(still ? 1 : soft(t - b.reactAt, 0.38, 0.56)), d = react, way: CGFloat = b.mine ? -1 : 1
                 // It goes under the song's name, or off the top, before its bubble does.
-                let mid = side + way * (body.width - d * 0.088), roof = over.contains(mid) ? s.maxY - lid : s.maxY + 0.02 * u
-                let left = Double((roof - foot - body.height - d * 0.81) / (0.022 * u)), clear = pages != nil ? 1 : LyricsEase.smooth(1 + left)
+                let mid = side + way * (body.width - d * 0.088), roof = over.overlaps((mid - d * 0.45)...(mid + d * 0.45)) ? s.maxY - lid : s.maxY + 0.02 * u
+                let left = Double((roof - foot - body.height - d * 0.81) / (0.008 * u)), clear = pages != nil ? 1 : LyricsEase.smooth(1 + left)
                 r.fade(LyricsEase.ramp(t, from: b.reactAt, still ? 0.25 : 0.10) * clear)
                 // It comes out of its smallest dot.
                 let from = CGPoint(x: way * 0.521 * d * (1 - k), y: -0.690 * d * (1 - k))
@@ -542,7 +545,8 @@ final class ThreadLyricScene: LyricScene {
         var y = floor, k: CGFloat = 1
         if let pages { y = s.maxY - lid - pages.offset[bubbles.count] - coda.advance }
         if !still {
-            if coda.mine { y -= min(coda.size.height * 0.5, y - (c.overDesktop ? s.minY : 0)) * CGFloat(1 - soft(x, 0.55)); k = 0.90 + 0.10 * CGFloat(soft(x, 0.46, 0.80)) } else { k = CGFloat(0.42 + 0.58 * soft(x, 0.48, 0.74)) }
+            // It comes the way any line does.
+            if coda.mine, !c.overDesktop { y -= coda.advance * CGFloat(1 - soft(x, 0.55)); k = 0.94 + 0.06 * CGFloat(soft(x, 0.46, 0.80)) } else { k = CGFloat(0.12 + 0.88 * soft(x - 0.02, 0.55)) }
         }
         l.put(CGPoint(x: coda.mine ? column.maxX : column.minX, y: y))
         l.size(k, k)
