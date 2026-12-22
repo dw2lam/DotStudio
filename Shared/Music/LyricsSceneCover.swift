@@ -410,7 +410,7 @@ private final class CoverArt {
     /// (heights), a blur that deepens down from there and is printed deep enough for words from `top` on; and, where the
     /// screen is wider than the picture, its edges dissolving into the same blur. With how much of `size`'s height it takes, from the bottom.
     func melt(_ size: CGSize, side: CGFloat, top: CGFloat, rise: CGFloat, _ ink: CoverInk) -> (image: CGImage, height: CGFloat) {
-        let (w, h, k) = Self.small(size, 832)
+        let (w, h, k) = Self.small(size, 640)
         let s = side * k, c = CGPoint(x: w / 2, y: h / 2), open = s < w - 1
         let tall = open ? h : min(((top + rise) * k).rounded(.up) + 2, h)       // (only the part with something on it)
         let i = once("melt \(Int(w))x\(Int(h)) \(Int(s)) \(Int(top * k)) \(Int(rise * k)) \(ink.dark)") {
