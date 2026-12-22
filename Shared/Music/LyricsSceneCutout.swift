@@ -1258,7 +1258,8 @@ final class SlicesLyricScene: LyricScene {
 // MARK: - Orbit
 
 /// The cover pressed as a picture disc, larger than the screen has room for, with the line set round its edge. The
-/// ring eases round so the word being sung is upright, near the top; a finished line spreads outwards like a ripple.
+/// ring eases round so the word being sung is upright, near the top; where there's room, finished lines spread outwards
+/// like ripples.
 /// A held word stretches along its arc while rings run out through the grooves; the chorus fills the disc with rings
 /// of its line, each turning at its own speed; in a break the view draws back to the whole record, and a ring round
 /// its edge closes as the next line comes.
@@ -1613,7 +1614,7 @@ final class OrbitLyricScene: LyricScene {
     }
 
     private func pose(_ i: Int, now: Int, _ t: Double, held: CutNote?) {
-        let still = context.reduceMotion, desk = context.overDesktop
+        let still = context.reduceMotion
         // −1 behind the disc, 0 the line being sung, then further out with every line since.
         var out = -1.0
         for j in i...now {
@@ -1621,7 +1622,7 @@ final class OrbitLyricScene: LyricScene {
             out += LyricsEase.smooth((t - clock.appear[j]) / min(0.62, max(room, 0.05)))
         }
         var a = out < 0 ? LyricsEase.smooth((out + 1) * 1.6 - 0.35) : 0
-        if out >= 0 { a = still || !roomy ? 1 - LyricsEase.smooth(out * (desk || still ? 1.6 : 1.15)) : out < 1 ? 1 - 0.58 * out : out < 2 ? 0.42 - 0.24 * (out - 1) : 0.18 * (3 - out) }
+        if out >= 0 { a = still || !roomy ? 1 - LyricsEase.smooth(out * 1.6) : out < 1 ? 1 - 0.58 * out : out < 2 ? 0.42 - 0.24 * (out - 1) : 0.18 * (3 - out) }
         let ends = (1 - LyricsEase.smooth((t - quiet[i]) / 1.2)) * (1 - LyricsEase.smooth(back(t) * 2.7))
         a *= ends
         guard a > 0.004 else { if let r = rings[i] { Cut.set(r.layer, 0); for e in r.echoes { Cut.set(e.layer, 0) } }; return }
@@ -1632,7 +1633,8 @@ final class OrbitLyricScene: LyricScene {
             Cut.set(e.layer, (1 - abs(min(out, 1))) * ends * (n == 1 ? 0.78 : 0.92))
             if !e.layer.isHidden { e.layer.setAffineTransform(CGAffineTransform(rotationAngle: -CGFloat((e.speed * t + 0.8 * Double(n)).truncatingRemainder(dividingBy: 2 * .pi)))) }
         }
-        let k = still ? 1 : CGFloat(pow(Self.spread, out))
+        // Without room for it further out, a finished line only starts on its way, fading as one.
+        let k = still ? 1 : roomy || out < 0 ? CGFloat(pow(Self.spread, out)) : 1 + 0.05 * CGFloat(out)
 
         var turn = r.turns[0]
         if !still {
@@ -1663,9 +1665,9 @@ final class OrbitLyricScene: LyricScene {
             let up = lo < 0 && hi > 0 ? 1 : max(cos(lo), cos(hi)), down = min(cos(lo), cos(hi)), side = lo < -.pi / 2 && hi > -.pi / 2 || lo < .pi / 2 && hi > .pi / 2 ? 1 : max(abs(sin(lo)), abs(sin(hi)))
             let safe = context.safe, dx = abs(mid.x - safe.midX)
             let room = min(safe.width / 2 - dx - far * CGFloat(side), safe.maxY - mid.y - far * CGFloat(up), mid.y + far * CGFloat(down) - safe.minY)
-            o *= LyricsEase.smooth(Double(room / (0.05 * context.unit)) + 0.9 - 0.7 * min(max(out, 0) * 4, 1))
+            o *= LyricsEase.smooth(Double(room / (0.05 * context.unit)) + 0.9 - (roomy ? 0.7 * min(max(out, 0) * 4, 1) : 0))
             // Round the back, a long line never meets itself; a finished one keeps only what can be read.
-            if !still { o *= 1 - LyricsEase.smooth((abs(at) - 2.35 + 1.1 * min(max(out, 0) * 2, 1)) / 0.5) }
+            if !still { o *= 1 - LyricsEase.smooth((abs(at) - 2.35 + (roomy ? 1.1 * min(max(out, 0) * 2, 1) : 0)) / 0.5) }
             let pop = still ? 1 : 1 + min(0.06, 0.055 * w.half.height / w.half.width) * CGFloat(lit * (1 - done))      // (never into its neighbour)
             func color(_ lit: Double) -> CGColor {
                 lit <= 0 ? cWait : done >= 1 ? cText : lit < 1 ? colors.secondary.mixed(bright, lit).cg : done <= 0 ? cBright : bright.mixed(colors.text, done).cg
