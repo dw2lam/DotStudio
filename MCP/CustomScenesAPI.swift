@@ -181,8 +181,6 @@ struct CustomScenesBridge: CustomScenesAPI {
 
 // MARK: - Stand-ins
 
-struct CustomScenesUnavailable: Error {}
-
 /// A build without the custom-scene engine (kept for the protocol's sake; every DotStudio build
 /// since 1.5 has the engine).
 struct UnavailableCustomScenes: CustomScenesAPI {
