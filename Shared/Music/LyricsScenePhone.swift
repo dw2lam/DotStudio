@@ -834,7 +834,9 @@ final class ThreadLyricScene: LyricScene {
             guard let last else { return 0 }
             var y = bubbles[from].top - (bubbles[from].advance - bubbles[from].size.height)
             for j in from..<n {
-                let b = bubbles[j], back = Double(min(max(j - i, 0), 7)), late = 0.022 * back, soft = 0.43 + 0.012 * back
+                let b = bubbles[j]
+                if t - b.at > 3, !b.delivered || t - b.line.end > 3 { y += b.advance + (b.delivered ? small * 1.7 : 0); continue }
+                let back = Double(min(max(j - i, 0), 7)), late = 0.022 * back, soft = 0.43 + 0.012 * back
                 y += b.stampHeight * CGFloat(spring(t - b.stampAt - late, 0.5, 0.95))
                 y += (b.advance - b.stampHeight) * CGFloat(spring(t - b.at - late, soft, b.loud ? 0.58 : 0.64))
                 if b.delivered { y += small * 1.7 * CGFloat(spring(t - b.line.end - 0.35 - late, 0.5, 0.95)) }
@@ -865,7 +867,7 @@ final class ThreadLyricScene: LyricScene {
                 if let next { shade = 1 - LyricsEase.ramp(t, from: comes(next), 0.14) }
             } else {
                 top = floor + scroll(i) - b.top
-                shade = LyricsEase.smooth(1 + Double((s.maxY - lid - (b.reaction == nil ? 0.008 : 0.030) * u - top) / (0.050 * u)))
+                shade = LyricsEase.smooth(1 + Double((s.maxY - lid - (b.reaction == nil ? 0.008 : 0.014) * u - top) / (0.034 * u)))
             }
             e.layer.fade(shade * quiet)
             guard shade > 0 else { continue }
@@ -1057,19 +1059,19 @@ final class PaymentsLyricScene: LyricScene {
         root.addSublayer(deck.layer)
 
         // What it has come to.
-        let grey = RGBA(0.62, 0.63, 0.68), topY = c.isWide ? s.midY + panelHeight / 2 : s.maxY
+        let grey = RGBA(0.62, 0.63, 0.68), edge = c.overDesktop ? 0.020 * u : 0, topY = (c.isWide ? s.midY + panelHeight / 2 : s.maxY) - edge * 0.6      // over a desktop it stands on a ground of its own
         let title = PhoneKit.label("Spent tonight", size: minor * 1.1, weight: .medium, color: grey, scale: c.scale, width: panelWidth * 0.6)
         total = PhoneReels(size: big, width: c.isWide ? panelWidth : wide * 0.60, most: sum, color: .white, scale: c.scale, still: still)
         count = PhoneFigures(size: minor * 1.1, weight: .medium, color: grey, scale: c.scale, fromRight: true, extra: "payments of")
-        title.position = CGPoint(x: left + title.bounds.width / 2, y: topY - title.bounds.height / 2)
+        title.position = CGPoint(x: left + edge + title.bounds.width / 2, y: topY - title.bounds.height / 2)
         // The figures stand on the same line as the bars.
-        total.layer.position = CGPoint(x: left - total.height * 0.02, y: topY - head - total.height)
+        total.layer.position = CGPoint(x: left + edge - total.height * 0.02, y: topY - head - total.height)
         let base = total.layer.position.y + total.base
-        bars = c.isWide ? CGRect(x: left, y: base - 0.27 * u, width: panelWidth, height: 0.17 * u)
-            : CGRect(x: left + wide * 0.66, y: base, width: wide * 0.34, height: total.height * 0.76)
-        count.layer.position = CGPoint(x: left + panelWidth, y: title.position.y - minor * 0.38)
+        bars = c.isWide ? CGRect(x: left + edge, y: base - 0.27 * u, width: panelWidth - 2 * edge, height: 0.17 * u)
+            : CGRect(x: left + wide * 0.66, y: base, width: wide * 0.34 - edge, height: total.height * 0.76)
+        count.layer.position = CGPoint(x: left + panelWidth - edge, y: title.position.y - minor * 0.38)
         let n = payments.count, step = bars.width / CGFloat(max(n, 12)), low = min(bars.minY, total.layer.position.y)
-        panel.addSublayer(PhoneKit.ground(CGRect(x: left, y: low, width: panelWidth, height: topY - low).insetBy(dx: -0.018 * u, dy: -0.014 * u), radius: 0.036 * u, c))
+        panel.addSublayer(PhoneKit.ground(CGRect(x: left, y: low, width: panelWidth, height: topY + edge * 0.6 - low).insetBy(dx: -0.018 * u, dy: -0.014 * u), radius: 0.036 * u, c))
         let stubs = CGMutablePath()
         for i in 0..<n { stubs.addRect(CGRect(x: bars.minX + CGFloat(i) * step, y: bars.minY, width: step * 0.66, height: max(0.003 * u, 0.5))) }
         panel.addSublayer(PhoneKit.shape(stubs, fill: RGBA(1, 1, 1, 0.20), scale: c.scale))
@@ -1238,7 +1240,8 @@ final class PaymentsLyricScene: LyricScene {
             e.node.amount.set(PhoneReels.money(Int((Double(p.cents) * paidShare(p, t)).rounded())))
             // A held note: the amount runs up, and grows as it does.
             let swell = still ? 0 : CGFloat(p.text.swell(t))
-            e.node.amount.layer.size(1 + 0.42 * swell, 1 + 0.42 * swell)
+            let big = 1 + (under ? 0.24 : 0.42) * swell
+            e.node.amount.layer.size(big, big)
         }
         // The total rolls with the payment being made.
         guard n > 0 else { total.set(0); count.set(""); paid.path = nil; paying.isHidden = true; barsFor = -1; return }
@@ -1283,10 +1286,12 @@ final class PaymentsLyricScene: LyricScene {
         let y = (top - size.height / 2) - low - (top - low) * CGFloat(1 - k) - (still ? 0 : (size.height + 0.08 * u) * CGFloat(torn))
         receipt.paper.put(CGPoint(x: bounds.width / 2, y: y))
         receipt.paper.setAffineTransform(CGAffineTransform(rotationAngle: still ? 0 : -0.10 * CGFloat(torn)))
-        receipt.paper.fade(still ? LyricsEase.smooth(begun / 0.4) * (1 - torn) : 1)
+        // Where nothing moves they take turns: the cards go before it comes, and it goes before they're back.
+        let away = LyricsEase.clamp(1 - left / 0.50)
+        receipt.paper.fade(still ? LyricsEase.smooth((begun - 0.25) / 0.4) * (1 - LyricsEase.smooth(away * 2)) : 1)
         let done = r.end.isFinite ? LyricsEase.clamp((t - r.start) / (r.end - 0.45 - r.start)) : LyricsEase.smooth(begun / 3)
         receipt.ink.bounds = CGRect(x: 0, y: 0, width: receipt.code.width * CGFloat(done), height: receipt.code.height)
-        return LyricsEase.smooth(begun / 0.7) * (1 - torn)
+        return still ? LyricsEase.smooth(begun / 0.3) * (1 - LyricsEase.smooth(away * 2 - 1)) : LyricsEase.smooth(begun / 0.7) * (1 - torn)
     }
 }
 
@@ -2668,6 +2673,11 @@ final class NoticesLyricScene: LyricScene {
             last.insert(ring, at: 0); last.insert(t, at: 1)
             at += side * 0.72
         }
+        if c.reduceMotion {      // no pile has gathered under it
+            let b = body(CGSize(width: wide, height: gathered), loud: notices[count - 1].loud)
+            b.card.position = CGPoint(x: wide / 2, y: 0)
+            p.sum.addSublayer(b.card)
+        }
         for l in last { p.sum.addSublayer(l) }
         let label = PhoneKit.label(count == 1 ? "1 notification" : "\(count) notifications", size: minor * 1.55, weight: .semibold, color: Ink.text, scale: c.scale, width: wide * 0.6)
         label.position = CGPoint(x: at + gathered * 0.60 * 0.28 + pad * 0.6 + label.bounds.width / 2, y: 0)
@@ -2690,7 +2700,8 @@ final class NoticesLyricScene: LyricScene {
             return x <= 0 ? 0 : x > 2.5 ? 1 : LyricsEase.spring(x, response: 0.46, damping: notices[j].loud ? 0.52 : 0.66)
         }
         // Nobody sings: the pile gathers under one card. A held note: the newest is held down too, and the rest step back.
-        let hush = feel.calm(at: t, after: 0.8, rise: 1.3, fall: 0.8), hold = still ? 0 : notices[now].text.swell(t)
+        let hush = feel.calm(at: t, after: 0.8, rise: 1.3, fall: 0.6), hold = still ? 0 : notices[now].text.swell(t)
+        var front: CGFloat = 0      // how far down the newest card hangs
         for (i, e) in deck.nodes {
             let a = notices[i], node = e.node, x = t - a.at
             var slot = Slot(), shade = 1.0, grow = 1.0
@@ -2712,7 +2723,7 @@ final class NoticesLyricScene: LyricScene {
                 if hush > 0 {
                     let age = min(now - i, 3), tall = age == 0 ? gathered : gathered * 0.8
                     slot.add(slot, Slot(y: age == 0 ? 0 : gathered + 0.020 * u * CGFloat(min(age, 2)) - tall, height: tall, scale: 1 - 0.055 * Double(age), content: 0, depth: Double(age)), hush)
-                    slot.content = min(slot.content, 1 - LyricsEase.smooth(hush * 2.2))
+                    slot.content = min(slot.content, 1 - LyricsEase.smooth(hush * 1.9))
                 }
                 if hold > 0 {
                     if i == now { grow *= 1 + 0.045 * hold } else { slot.y += 0.045 * CGFloat(hold) * notices[now].height; slot.scale *= 1 - 0.035 * hold; slot.depth += 1.5 * hold; slot.content *= 1 - 0.45 * hold }
@@ -2720,6 +2731,7 @@ final class NoticesLyricScene: LyricScene {
             }
             e.layer.fade(shade)
             guard !e.layer.isHidden else { continue }
+            if i == now, pages == nil { front = slot.y }
             // The card keeps its own height inside a slot that has scaled it.
             let k = CGFloat(slot.scale * grow), h = max(slot.height / CGFloat(slot.scale), 1)
             if node.card.bounds.height != h { resize(node.card, node.shade, node.edge, node.face, CGSize(width: wide, height: h)) }
@@ -2750,8 +2762,8 @@ final class NoticesLyricScene: LyricScene {
         }
         guard let p = player, let card = p.layer.sublayers?.first else { return }
         let come = LyricsEase.smooth(still ? hush * 2 - 1 : hush * 2.2 - 1.2)
-        p.sum.fade(LyricsEase.smooth(hush * 2.4 - 1.1))
-        p.sum.put(CGPoint(x: s.midX - wide / 2, y: ceiling - gathered / 2))
+        p.sum.fade(LyricsEase.smooth(still ? hush * 2 - 1 : hush * 2.2 - 0.7))
+        p.sum.put(CGPoint(x: s.midX - wide / 2, y: ceiling - front - gathered / 2))
         p.layer.fade(come)
         let below = ceiling - gathered - 0.075 * u, spare = max(below - s.minY - card.bounds.height, 0)
         card.put(CGPoint(x: s.midX, y: below - spare * 0.35 - (still ? 0 : 0.10 * u * CGFloat(1 - come))))
