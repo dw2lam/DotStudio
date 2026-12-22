@@ -482,6 +482,8 @@ final class WallpaperRenderLoop {
         setPlans()
     }
 
+    private static let pipelineRetry: TimeInterval = 0.25
+
     /// What one display's frames should do now.
     private func plan(for s: Surface) -> WallpaperPacing.Plan {
         guard state.canDraw, state.visible.contains(s.id) else { return .none }
@@ -506,13 +508,20 @@ final class WallpaperRenderLoop {
                 if s.leader != nil { pauseLink(s) }
                 else { runLink(s, at: WallpaperPacing.rate(target: fps, step: step, refresh: s.config.refreshRate)) }
                 s.due = .distantFuture
-            case .after(let delay):
+            case .after(let next):
                 pauseLink(s)
+                let delay = s.renderer.awaitsCustomPipelines ? min(next, Self.pipelineRetry) : next
                 s.due = now.addingTimeInterval(delay)
                 soonest = min(soonest ?? delay, delay)
             case .none:
                 pauseLink(s)
                 s.due = .distantFuture
+                // Held on a Custom Scene's stand-in: drawn again until its own pipeline is built
+                // (or has failed), then left alone.
+                if s.renderer.awaitsCustomPipelines, state.canDraw, state.visible.contains(s.id) {
+                    s.due = now.addingTimeInterval(Self.pipelineRetry)
+                    soonest = min(soonest ?? Self.pipelineRetry, Self.pipelineRetry)
+                }
             }
             setMediaPaused(s, !p.isContinuous)
         }

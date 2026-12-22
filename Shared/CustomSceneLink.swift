@@ -229,10 +229,26 @@ final class CustomSceneLink {
         return entries.values.first { $0.prepared?.hash == hash }?.prepared?.packageDir
     }
 
-    /// Pauses (or resumes) every film this link plays (the hosts' media pause).
+    /// Pauses (or resumes) every film this link plays (the hosts' media pause), and the ones it
+    /// makes from here on.
     func setFilmsPaused(_ paused: Bool) {
-        lock.lock(); let films = entries.values.compactMap(\.film); lock.unlock()
+        lock.lock(); filmsPaused = paused; let films = entries.values.compactMap(\.film); lock.unlock()
         for f in films { f.setPaused(paused) }
+    }
+    private var filmsPaused = false
+
+    /// Lets go of every film but these packages': its player, decoded frames and layers. (A
+    /// style no longer on screen; it is made again when it's back.)
+    func keepFilms(_ ids: Set<String>) {
+        lock.lock()
+        var gone: [CustomFilm] = []
+        for (id, e) in entries where !ids.contains(id) {
+            if let f = e.film { gone.append(f) }
+            e.film = nil
+            e.layered = [:]
+        }
+        lock.unlock()
+        for f in gone { f.setPaused(true) }
     }
 
     private func assets(_ p: PreparedScene, device: MTLDevice) -> [MTLTexture] {
@@ -249,7 +265,10 @@ final class CustomSceneLink {
         guard let p = prepared(id), p.isFilm, !p.hasErrors else { return nil }
         lock.lock(); defer { lock.unlock() }
         guard let e = entries[id] else { return nil }
-        if e.film == nil { e.film = CustomFilm(prepared: p) }
+        if e.film == nil {
+            e.film = CustomFilm(prepared: p)
+            if filmsPaused { e.film?.setPaused(true) }       // (before it makes its player)
+        }
         return e.film
     }
 

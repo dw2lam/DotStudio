@@ -428,6 +428,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             prewarmSpan(preset)                     // a spanned display: the span copies too
             _ = customLink.pipelinesReady(for: preset, device: device, format: pixelFormat)   // starts their compiles
             stepClock.reset()
+            filmsChanged = true
         }
         stepRate = FramePacing.steppedFPS(preset)
         self.preset = preset
@@ -695,8 +696,28 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     /// Pause/resume a video source's decoder while the host draws nothing (the live
     /// wallpaper's pause must stop the decoder too, not just the draws).
     func setMediaPaused(_ paused: Bool) {
-        (media as? VideoSource)?.setPaused(paused)
+        mediaPaused = paused
+        restVideo()
         customLink.setFilmsPaused(paused)          // a film scene's clips (CustomFilm)
+    }
+    private var mediaPaused = false
+    /// Only scenes are on screen: they never show the video source.
+    private var videoUnused = false
+    private var videoRests = false
+
+    /// The video source plays only while the host draws and a style on screen shows it.
+    private func restVideo() {
+        guard let v = media as? VideoSource, videoRests != (mediaPaused || videoUnused) else { return }
+        videoRests.toggle()
+        v.setPaused(videoRests)
+    }
+
+    /// The style changed: the films of those before it go once none of them is on screen.
+    private var filmsChanged = false
+    private func releaseOldFilms() {
+        guard filmsChanged, outgoing == nil, let preset else { return }
+        filmsChanged = false
+        customLink.keepFilms(Set(preset.customSceneIDs))
     }
 
     // MARK: Music (Now Playing)
@@ -1068,7 +1089,11 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         guard FileManager.default.fileExists(atPath: url.path) else { return }
         switch source.kind {
         case .image: media = loadsMediaAsync ? ImageSource(loading: url, device: device) : ImageSource(url: url, device: device)
-        case .video: media = VideoSource(url: url, device: device)
+        case .video:
+            media = VideoSource(url: url, device: device)
+            videoUnused = false
+            videoRests = false
+            restVideo()                            // (loaded while held: it never starts)
         case .gradient, .collection: break
         }
     }
@@ -1246,6 +1271,12 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     /// counted in its skippedFrames). The renderer that owns `layer` hands it out, so the layer
     /// keeps one prefetcher whichever renderer draws its frames.
     func mirrorDrawable(for layer: CAMetalLayer) -> CAMetalDrawable? {
+        // (this renderer draws nothing meanwhile: a fade it began ends here, on the other's frames)
+        if outgoing != nil, CACurrentMediaTime() - transitionBegan >= transitionDuration {
+            outgoing = nil
+            fadeOld = nil; fadeNew = nil
+        }
+        releaseOldFilms()
         let ds = layer.drawableSize
         guard ds.width > 0, ds.height > 0, let fetcher = prefetcher(for: layer, make: true) else { return nil }
         guard let d = fetcher.take(size: ds, refill: true) else { skippedFrames += 1; return nil }
@@ -1340,6 +1371,9 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         guard framePipelinesReady() else { if slotHeld { inFlight.signal() }; return nil }
         startPendingTransition(CACurrentMediaTime(), settled: settled)
         guard let preset = preset, let pong = pingPong else { if slotHeld { inFlight.signal() }; return nil }
+        // (asked before drawing: one built meanwhile is worth a frame more, one missed is held for good)
+        awaitsCustomPipelines = settled && !preset.customSceneIDs.isEmpty
+            && !customLink.pipelinesReady(for: preset, device: device, format: format)
 
         // Throttle frames-in-flight; released in the command buffer's completion handler.
         if !slotHeld { inFlight.wait() }
@@ -1360,6 +1394,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             outgoing = nil                       // a held frame shows where the fade ends
             fadeOld = nil; fadeNew = nil
         }
+        releaseOldFilms()
         if timeBase == .wallClock { syncWallClockOrigin(now, allowWrapFade: drewOnce && !settled) }
         else { wrapInstanceOrigin(now, allowFade: drewOnce && !settled) }
         drewOnce = true
@@ -1471,6 +1506,9 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             }
         }
         let sTex = media?.currentTexture() ?? slides?.texA
+        // (once it has a frame to start from, so a style that shows it never waits for one)
+        videoUnused = !wantsSource && (media as? VideoSource)?.hasFrame == true
+        restVideo()
         if !loggedFirstFrame {
             loggedFirstFrame = true
             store.debug(String(format: "first draw %.0f ms after init ", (CACurrentMediaTime() - createdAt) * 1000) + "size=\(drawableSize) effects=\(preset.effects.count) srcTexNil=\(sTex == nil) sourceKind=\(source.kind.rawValue)")
@@ -1537,6 +1575,10 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         cmd.commit()
         return cmd
     }
+
+    /// The last held frame drew a Custom Scene's stand-in, its own pipeline still being built: the
+    /// host draws again when it's ready (a held frame has no next one).
+    private(set) var awaitsCustomPipelines = false
 
     /// A frame that drew Custom Scene pipelines: if its command buffer fails on the GPU (a
     /// timeout, a page fault), those scenes are switched to their stand-in until edited.
@@ -1839,7 +1881,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             u.srcSize = i > 0 && i == firstPass
                 ? simd_float2(Float(aprons?.0.width ?? pong.width), Float(aprons?.0.height ?? pong.height))
                 : simd_float2(Float(fragInput.width), Float(fragInput.height))
-            u.fillMode = Int32(source.fillMode)
+            u.fillMode = (0...2).contains(source.fillMode) ? Int32(source.fillMode) : 1   // (a file can say anything)
             var sceneData: MTLTexture?           // a scene's own data in slot 6 (Zen Garden's track and stones, Bounce's logo)
 
             if i == 0 {
@@ -2535,6 +2577,9 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         watchCustomFaults(cmd)
         cmd.commit()
         cmd.waitUntilCompleted()
+        // Only the film just drawn stays (and those on screen, where this renderer has a host).
+        let shown = [preset, self.preset, outgoing?.preset].compactMap { $0?.customSceneIDs }
+        customLink.keepFilms(Set(shown.joined()))
         return readBack(outTex)
     }
 
