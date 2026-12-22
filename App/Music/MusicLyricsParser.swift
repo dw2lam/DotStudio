@@ -9,6 +9,9 @@ import Foundation
 enum MusicLyricsParser {
     /// Anything bigger isn't one song's lyrics.
     static let maxBytes = 2_000_000
+    static let maxLines = 5000
+    /// A song's words may end this much after the length its record gives, seconds.
+    static let outro = 60.0
 
     struct Token: Equatable {
         var text: String
@@ -33,15 +36,21 @@ enum MusicLyricsParser {
     }
 
     static func track(_ raw: [RawLine], duration: Double?, source: String? = nil) -> LyricsTrack? {
+        guard raw.count <= maxLines else { return nil }
         let all = raw.enumerated().filter { $0.element.start.isFinite && $0.element.start >= 0 }
             .sorted { ($0.element.start, $0.offset) < ($1.element.start, $1.offset) }.map(\.element)
+        let limit = min(duration.flatMap { $0 > 0 ? $0 + outro : nil } ?? .infinity, LyricsTrack.latest)
+        // Where the line after each one starts (two texts may share a stamp).
+        var nexts = [Double?](repeating: nil, count: all.count)
+        for i in all.indices.dropLast().reversed() { nexts[i] = all[i + 1].start > all[i].start ? all[i + 1].start : nexts[i + 1] }
         var lines: [LyricsTrack.Line] = []
         var real = 0
-        for (i, l) in all.enumerated() {
+        for (i, given) in all.enumerated() {
             // "♪" and the like mark a break, as an empty line does.
-            guard l.text.contains(where: { $0.isLetter || $0.isNumber }) else { continue }
-            if let d = duration, d > 0, l.start > d + 2 { continue }
-            let next = all[i...].first { $0.start > l.start }?.start
+            guard given.text.contains(where: { $0.isLetter || $0.isNumber }) else { continue }
+            if let d = duration, d > 0, given.start > d + 2 { continue }
+            guard given.start <= limit else { continue }
+            let l = plausible(given, limit: limit), next = nexts[i]
             let stop = min(next ?? .infinity, l.end.map { $0 > l.start ? $0 : .infinity } ?? .infinity)
             if let timed = line(l, next: next) {
                 real += 1
@@ -66,6 +75,17 @@ enum MusicLyricsParser {
         return t
     }
 
+    /// The line without times the song can't have (a file with years in it): an end that isn't one
+    /// is left for what comes next to say, and words starting past the song get estimated times.
+    private static func plausible(_ line: RawLine, limit: Double) -> RawLine {
+        var l = line
+        func end(_ t: Double?) -> Double? { t.flatMap { $0 <= limit ? $0 : nil } }
+        l.end = end(l.end)
+        if l.tokens.contains(where: { $0.start > limit }) { l.tokens = [] }
+        for i in l.tokens.indices { l.tokens[i].end = end(l.tokens[i].end) }
+        return l
+    }
+
     // MARK: - One line's words
 
     /// The line's words with the times of its tokens, or nil when the tokens don't spell out the
@@ -76,11 +96,12 @@ enum MusicLyricsParser {
         guard !l.tokens.isEmpty else { return nil }
         var tokens: [(range: Range<Int>, start: Double, end: Double)] = []
         var spoken: [String] = []
-        for (i, t) in l.tokens.enumerated() {
-            let letters = t.text.compactMap(letter)
-            guard !letters.isEmpty else { continue }
+        var owner: [Int] = []                                  // each letter's token
+        let written = l.tokens.map { (letters: $0.text.compactMap(letter), start: $0.start, end: $0.end) }.filter { !$0.letters.isEmpty }
+        for (i, t) in written.enumerated() {
+            let letters = t.letters
             guard t.start.isFinite, t.start >= 0, t.start >= (tokens.last?.start ?? 0) else { return nil }
-            let after = l.tokens[(i + 1)...].first { $0.text.contains { letter($0) != nil } }?.start
+            let after = i + 1 < written.count ? written[i + 1].start : nil
             var end = t.end.flatMap { $0 > t.start ? $0 : nil } ?? after ?? l.end ?? .infinity
             // Nothing says when the last word ends: as long as it takes to sing, up to the next line.
             if !(end > t.start) || end == .infinity {
@@ -88,12 +109,13 @@ enum MusicLyricsParser {
             }
             tokens.append((spoken.count..<(spoken.count + letters.count), t.start, end))
             spoken += letters
+            owner += repeatElement(i, count: letters.count)
         }
         guard !tokens.isEmpty else { return nil }
 
         func time(_ p: Int, ending: Bool) -> Double {
             let at = ending ? p - 1 : p
-            let t = tokens.first { $0.range.contains(at) } ?? tokens[tokens.count - 1]
+            let t = tokens[owner.indices.contains(at) ? owner[at] : tokens.count - 1]
             return t.start + (t.end - t.start) * Double(p - t.range.lowerBound) / Double(t.range.count)
         }
         let starts = Set(tokens.map(\.range.lowerBound))
@@ -149,6 +171,7 @@ enum MusicLyricsParser {
         guard text.utf8.count <= maxBytes else { return [] }
         var out: [RawLine] = []
         var offset = 0.0
+        var size = 0
         for row in text.split(whereSeparator: \.isNewline) {
             var rest = row.drop { $0.isWhitespace || $0 == "\u{FEFF}" }
             var stamps: [Double] = []
@@ -164,6 +187,9 @@ enum MusicLyricsParser {
                 rest = rest[rest.index(after: close)...].drop { $0 == " " || $0 == "\t" }
             }
             guard let first = stamps.first else { continue }
+            // Every stamp is a copy of the row, its words too: they count towards the limits.
+            size += stamps.count * (rest.utf8.count + 1)
+            guard size <= maxBytes, out.count + stamps.count <= maxLines else { return [] }
             let (plain, tokens, end) = wordTags(rest)
             for s in stamps {
                 let shift = s - first
@@ -202,7 +228,8 @@ enum MusicLyricsParser {
             else { end = start }
         }
         while let lt = rest.firstIndex(of: "<") {
-            guard let gt = rest[lt...].firstIndex(of: ">"), let t = stamp(rest[rest.index(after: lt)..<gt]) else {
+            // (A stamp is short: a row full of "<" isn't searched to its end for each.)
+            guard let gt = rest[lt...].prefix(32).firstIndex(of: ">"), let t = stamp(rest[rest.index(after: lt)..<gt]) else {
                 let after = rest.index(after: lt)              // a plain "<"
                 text += rest[..<after]
                 if open != nil, !tokens.isEmpty { tokens[tokens.count - 1].text += rest[..<after] }

@@ -411,7 +411,9 @@ actor MusicLyricsResolver {
     private func url(_ key: String) -> URL { cacheDir.appendingPathComponent(key + ".json") }
 
     private func cached(_ key: String) -> Kept? {
-        guard let data = try? Data(contentsOf: url(key)), let k = try? JSONDecoder().decode(Kept.self, from: data) else { return nil }
+        guard let data = try? Data(contentsOf: url(key)), var k = try? JSONDecoder().decode(Kept.self, from: data) else { return nil }
+        // Kept before times were checked: looked up again, and put right for use if that can't be.
+        if let t = k.track, !t.isSane { k.track = t.normalized(); k.until = 0 }
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url(key).path)   // LRU
         return k
     }

@@ -36,21 +36,35 @@ struct LyricsTrack: Codable, Equatable {
     /// How far the owner may move the words, in seconds either way.
     var reach: Double { otherLength == true ? 30 : 1 }
 
+    /// No song's words come later than this: a time past it is a slip in the file, not a time.
+    static let latest = 3600.0
+    /// A time a song can have. (NaN and the infinities can't.)
+    static func isTime(_ t: Double) -> Bool { t >= 0 && t <= latest }
+    /// Every time in it is one, and none runs backwards.
+    var isSane: Bool {
+        lines.allSatisfy { l in
+            Self.isTime(l.start) && Self.isTime(l.end) && l.end >= l.start
+                && l.words.allSatisfy { Self.isTime($0.start) && Self.isTime($0.end) && $0.end >= $0.start }
+        }
+    }
+
     /// Lines in order with words inside them, no empty words or lines, every word at least a
     /// moment long and ending by the next one's start, every line (its words too) ending by the
-    /// next line's start.
+    /// next line's start. A time no song can have counts as not given.
     func normalized() -> LyricsTrack {
         var out: [Line] = []
-        for l in lines.sorted(by: { $0.start < $1.start }) where l.start.isFinite {
-            var ws = l.words.filter { $0.start.isFinite && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        for l in lines.filter({ $0.start <= Self.latest && $0.start.isFinite }).sorted(by: { $0.start < $1.start }) {
+            var ws = l.words.filter { $0.start <= Self.latest && $0.start.isFinite && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
                 .sorted { $0.start < $1.start }
             guard !ws.isEmpty else { continue }
+            let lineEnd = Self.isTime(l.end) ? l.end : 0
             for i in ws.indices {
-                let next = i + 1 < ws.count ? ws[i + 1].start : max(l.end, ws[i].start + 0.12)
-                let end = ws[i].end.isFinite && ws[i].end > ws[i].start ? ws[i].end : next
+                ws[i].start = max(ws[i].start, 0)
+                let next = i + 1 < ws.count ? max(ws[i + 1].start, 0) : max(lineEnd, ws[i].start + 0.12)
+                let end = Self.isTime(ws[i].end) && ws[i].end > ws[i].start ? ws[i].end : next
                 ws[i].end = max(min(end, next), ws[i].start)
             }
-            out.append(Line(start: min(max(l.start, 0), ws[0].start), end: max(l.end, ws[ws.count - 1].end), words: ws))
+            out.append(Line(start: min(max(l.start, 0), ws[0].start), end: max(lineEnd, ws[ws.count - 1].end), words: ws))
         }
         for i in out.indices.dropLast() {
             out[i].end = max(min(out[i].end, out[i + 1].start), out[i].start)
@@ -61,7 +75,7 @@ struct LyricsTrack: Codable, Equatable {
                 out[i].words[j].start = min(out[i].words[j].start, out[i].end)
             }
         }
-        return LyricsTrack(lines: out, timing: timing, source: source)
+        return LyricsTrack(lines: out, timing: timing, source: source, otherLength: otherLength)
     }
 
     /// Word times for a line that only has its own start: its words, by length, over the time it

@@ -74,6 +74,8 @@ extension MusicSelfTest {
         defer { prefix = outer }
         lyricsParsers()
         lyricsOverlap()
+        lyricsTimes()
+        lyricsSize()
         lyricsChoice()
         lyricsResolver()
         lyricsPublishing(store: store)
@@ -186,6 +188,69 @@ extension MusicSelfTest {
                                          .init(start: 3, text: "over", tokens: [.init(text: "over", start: 3)])], duration: 9)
         let w = t?.flatWords.map(\.word) ?? []
         check(w.map(\.start) == [1, 2, 3, 3] && w.map(\.end).prefix(3) == [2, 3, 3] && t?.lines[0].end == 3, "a line sung over the next one ends, words and all, where that one starts (\(w.map(\.start)))")
+    }
+
+    /// A line of a lyricsfile, times in ms as text (so that they can be nonsense).
+    nonisolated private static func yamlLine(_ text: String, at start: String, end: String? = nil, _ words: [(String, String, String?)] = []) -> String {
+        "- text: '\(text)'\n  start_ms: \(start)\n" + (end.map { "  end_ms: \($0)\n" } ?? "") + (words.isEmpty ? "" : "  words:\n")
+            + words.map { "  - text: '\($0.0) '\n    start_ms: \($0.1)\n" + ($0.2.map { "    end_ms: \($0)\n" } ?? "") }.joined()
+    }
+
+    private static func lyricsTimes() {
+        say("\n[L3b] Times no song can have")
+        func track(_ lines: String..., duration: Double? = 200) -> LyricsTrack? {
+            MusicLyricsParser.track(lyricsfile: "lines:\n" + lines.joined(), lrc: nil, duration: duration)
+        }
+        /// Every time inside the song, and none backwards.
+        func sound(_ t: LyricsTrack?, _ length: Double = 200) -> Bool {
+            guard let t, !t.lines.isEmpty, t.isSane else { return false }
+            return t.lines.allSatisfy { l in l.end <= length && !l.words.isEmpty && l.words.allSatisfy { $0.end <= length } }
+        }
+        let first = yamlLine("paper kites", at: "1000", [("paper", "1000", "1400"), ("kites", "1500", "2000")])
+        for (name, end) in [("a date", "1790000000000"), ("a huge number", "1e300"), ("ten minutes too late", "800000")] {
+            let t = track(first, yamlLine("over town", at: "5000", [("over", "5000", "5400"), ("town", "5500", end)]))
+            check(sound(t) && t?.timing == .word && t?.lines.last?.words.last?.start == 5.5 && (t?.lines.last?.words.last?.end ?? 99) < 8, "the last word ends at \(name) ⇒ as long as it takes to sing (\(t?.lines.last?.words.last?.end ?? -1))")
+            let u = track(first, yamlLine("over town", at: "5000", end: end, [("over", "5000", "5400"), ("town", "5500", nil)]))
+            check(sound(u) && (u?.lines.last?.end ?? 99) < 8, "…a line's end is no better")
+            let w = track(first, yamlLine("over town", at: "5000", [("over", "5000", nil), ("town", end, nil)]))
+            check(sound(w) && w?.lines.last?.words.map(\.text) == ["over", "town"], "…a word that starts there: its line is timed by its length")
+        }
+        check(sound(track(first, yamlLine("over town", at: "1790000000000"), duration: nil)) && track(first, yamlLine("over town", at: "1790000000000"), duration: nil)?.lines.count == 1, "a line that starts there is left out, with no length to go by either")
+        check(track(yamlLine("over town", at: "5000", [("over", "5000", nil), ("town", "5500", "200900")]))?.lines.last?.end == 200.9, "a last word held to the very end stays")
+
+        // Whatever a track says, tidied up it can be drawn.
+        let bad: [Double] = [.nan, .infinity, -.infinity, -5, 1.79e9, 1e300, 3, 0]
+        var broken = 0, lost = 0
+        for a in bad { for b in bad { for c in bad {
+            let t = LyricsTrack(lines: [.init(start: 1, end: 2, words: [.init(text: "paper", start: 1, end: 2)]),
+                                        .init(start: a, end: b, words: [.init(text: "over", start: 4, end: 4.5), .init(text: "town", start: c, end: a)]),
+                                        .init(start: 6, end: c, words: [.init(text: "kites", start: 6, end: b)])], timing: .word, source: nil, otherLength: true).normalized()
+            if !t.isSane { broken += 1 }
+            if !t.lines.contains(where: { $0.words.contains { $0.text == "paper" } }) || t.otherLength != true { lost += 1 }
+        } } }
+        check(broken == 0 && lost == 0, "NaN, infinite, negative and reversed times, in any place (\(broken) broken, \(lost) lost)")
+        let good = LyricsRecord(record(1, "Order"))?.track
+        check(good?.isSane == true && good?.normalized() == good, "a good track isn't touched")
+    }
+
+    private static func lyricsSize() {
+        say("\n[L3c] Small files that would grow")
+        func quick(_ what: String, _ body: () -> Bool) {
+            let t = Date()
+            let ok = body(), took = Date().timeIntervalSince(t)
+            check(ok && took < 5, "\(what) (\(String(format: "%.2f", took)) s)")
+        }
+        let stamps = String(repeating: "[00:01.00]", count: 10_000)
+        quick("10 000 stamps before 10 000 timed words: turned down, not copied out") { MusicLyricsParser.lrc(stamps + String(repeating: "<00:01.00>paper ", count: 10_000)).isEmpty }
+        quick("…nor over many rows") { MusicLyricsParser.lrc(String(repeating: String(repeating: "[00:01.00]", count: 100) + String(repeating: "paper ", count: 500) + "\n", count: 400)).isEmpty }
+        quick("a row full of “<”") { MusicLyricsParser.lrc("[00:01.00]" + String(repeating: "<", count: 1_000_000)).count == 1 }
+        quick("one line of 60 000 timed words") {
+            let r = MusicLyricsParser.lrc("[00:01.00]" + String(repeating: "<00:01.00>paper ", count: 60_000))
+            return MusicLyricsParser.track(r, duration: 200)?.lines.first?.words.count == 60_000
+        }
+        quick("100 000 lines aren't a song") { MusicLyricsParser.track(lyricsfile: nil, lrc: String(repeating: "[00:01.00]paper\n", count: 100_000), duration: 200) == nil }
+        let chorus = MusicLyricsParser.track(lyricsfile: nil, lrc: (0..<12).map { String(format: "[%02d:10.00]", $0) }.joined() + "<00:10.00>paper <00:10.50>kites", duration: 800)
+        check(chorus?.lines.count == 12 && chorus?.timing == .word && chorus?.lines[7].words.last?.start == 430.5, "a chorus stamped twelve times is sung twelve times")
     }
 
     // MARK: Choice
