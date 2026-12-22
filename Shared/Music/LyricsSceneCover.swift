@@ -216,7 +216,7 @@ private final class CoverArt {
 
     /// The whole picture a little out of focus and printed deeper: patches under the words are cut from it.
     func gel(_ ink: CoverInk) -> CGImage {
-        once("gel \(ink.dark)") { toned(Self.bake(Self.vivid(placed(512, CGPoint(x: 256, y: 256)).applyingGaussianBlur(sigma: 4), 1.12), 512, 512), ink) }
+        once("gel \(ink.dark)") { toned(Self.bake(Self.vivid(placed(512, CGPoint(x: 256, y: 256)).applyingGaussianBlur(sigma: 5.5), 1.12), 512, 512), ink) }
     }
 
     /// `i` with nothing in it too bright for light type (too dark for dark): what's over the line is brought down
@@ -225,36 +225,43 @@ private final class CoverArt {
         let w = i.width, h = i.height, g = Self.canvas(w, h), dark = ink.dark, most = dark ? CoverInk.ceiling : 1 - CoverInk.floor
         g.draw(i, in: CGRect(x: 0, y: 0, width: w, height: h))
         if table.map.isEmpty || table.dark != dark {
-            var t = [UInt8](repeating: 0, count: 65536), k = [Double](repeating: 0, count: 256)
+            var t = [UInt8](repeating: 0, count: 65536), k = [Double](repeating: 0, count: 256), f = k
             let knee = 0.62 * most
             for l in 0..<256 {
                 let x = max(Double(l) / 255 * 0.97, 0.004), y = x <= knee ? x : knee + (most - knee) * (1 - exp((knee - x) / (most - knee)))
                 let e = min(x <= knee ? 1 : log(y) / log(x), 3.4), gain = y / pow(x, e)
-                k[l] = 0.16 * LyricsEase.smooth((x - y) / 0.35)                 // (white has no colour to deepen: a breath of the cover's)
-                for c in 0..<256 { t[l * 256 + c] = UInt8(LyricsEase.clamp(x <= knee ? Double(c) / 255 : pow(Double(c) / 255 * 0.97, e) * gain) * 255) }
+                k[l] = LyricsEase.smooth((x - y) / 0.30); f[l] = y / x
+                for c in 0..<256 { t[l * 256 + c] = UInt8(LyricsEase.clamp(pow(Double(c) / 255 * 0.97, e) * gain) * 255) }
             }
-            table = (dark, t, k)
+            table = (dark, t, k, f)
         }
-        let p = g.data!.assumingMemoryBound(to: UInt8.self), row = g.bytesPerRow, hue = ink.hue
+        let p = g.data!.assumingMemoryBound(to: UInt8.self), row = g.bytesPerRow
+        let own = strip(CGRect(x: 0, y: 0, width: 1, height: 1), 1)[0], top = max(own.r, own.g, own.b, 0.05), hue = ink.hue.mixed(RGBA(own.r / top, own.g / top, own.b / top), 0.6)
         let tint = [hue.b, hue.g, hue.r].map { (dark ? $0 : 1 - $0) * most * 255 }
-        table.map.withUnsafeBufferPointer { m in table.tint.withUnsafeBufferPointer { k in
+        table.map.withUnsafeBufferPointer { m in table.tint.withUnsafeBufferPointer { k in table.gain.withUnsafeBufferPointer { f in
             for y in 0..<h {
                 var q = p + y * row
                 for _ in 0..<w {
                     let c = dark ? (Int(q[0]), Int(q[1]), Int(q[2])) : (255 - Int(q[0]), 255 - Int(q[1]), 255 - Int(q[2]))
-                    let l = min(Int(Double((18 * c.0 * c.0 + 183 * c.1 * c.1 + 55 * c.2 * c.2) >> 8).squareRoot()), 255), a = k[l]
-                    func put(_ n: Int, _ v: Int) {
-                        let o = UInt8(Double(m[l * 256 + v]) * (1 - a) + tint[n] * a)
-                        q[n] = dark ? o : 255 - o
+                    let l = min(Int(Double((18 * c.0 * c.0 + 183 * c.1 * c.1 + 55 * c.2 * c.2) >> 8).squareRoot()), 255)
+                    if k[l] > 0 {
+                        // Pale colours deepen; one that's strong already mostly darkens, or it would turn on its neighbours;
+                        // white, with none to deepen, takes the cover's.
+                        let top = max(c.0, c.1, c.2), strong = Double(top - min(c.0, c.1, c.2)) / Double(max(top, 1))
+                        let s = 0.7 * LyricsEase.smooth((strong - 0.30) / 0.30), a = k[l] * (0.16 + 0.34 * (1 - LyricsEase.smooth(strong / 0.25)))
+                        func put(_ n: Int, _ v: Int) {
+                            let o = UInt8(min((Double(m[l * 256 + v]) * (1 - s) + Double(v) * f[l] * s) * (1 - a) + tint[n] * a, 255))
+                            q[n] = dark ? o : 255 - o
+                        }
+                        put(0, c.0); put(1, c.1); put(2, c.2)
                     }
-                    if a > 0 { put(0, c.0); put(1, c.1); put(2, c.2) }
                     q += 4
                 }
             }
-        } }
+        } } }
         return g.makeImage()!
     }
-    private var table: (dark: Bool, map: [UInt8], tint: [Double]) = (true, [], [])
+    private var table: (dark: Bool, map: [UInt8], tint: [Double], gain: [Double]) = (true, [], [], [])
 
     /// The picture's lights alone, glowing past their edges, clear between them: laid over it, it comes alive.
     var bloom: CGImage {
@@ -268,8 +275,12 @@ private final class CoverArt {
                 let a = LyricsEase.smooth(((0.0722 * c.0 * c.0 + 0.7152 * c.1 * c.1 + 0.2126 * c.2 * c.2).squareRoot() / top - 0.62) / 0.38)
                 q[0] = UInt8(c.0 * lift * a * 255); q[1] = UInt8(c.1 * lift * a * 255); q[2] = UInt8(c.2 * lift * a * 255); q[3] = UInt8(a * 255)
             }
-            let i = CIImage(cgImage: g.makeImage()!)
-            return Self.bake(i.applyingGaussianBlur(sigma: 5).composited(over: i.applyingGaussianBlur(sigma: 17)).cropped(to: all), n, n)
+            // (a halo more than a haze: what's inside keeps its features, and a cover that's bright all over barely has one)
+            let much = (0..<n * n).reduce(0) { $0 + Double(p[$1 * 4 + 3]) } / Double(255 * n * n), k = CGFloat(0.62 * (1 - 0.8 * much))
+            let i = CIImage(cgImage: g.makeImage()!), f = CIFilter.colorMatrix()
+            f.inputImage = i.applyingGaussianBlur(sigma: 6).composited(over: i.applyingGaussianBlur(sigma: 18)).cropped(to: all)
+            f.aVector = CIVector(x: 0, y: 0, z: 0, w: k)
+            return Self.bake(f.outputImage!, n, n)
         }
     }
 
@@ -364,7 +375,7 @@ private final class CoverArt {
         let p = map.data!.assumingMemoryBound(to: UInt8.self), row = map.bytesPerRow
         let g = Self.canvas(w, h), far = hypot(max(c.x, CGFloat(w) - c.x), max(c.y, CGFloat(h) - c.y))
         var r = LyricsSeed(LyricsSeed.of(colors.isEmpty ? "rays" : "blaze"))
-        for n1 in 0..<(colors.isEmpty ? 300 : 420) {
+        for n1 in 0..<(colors.isEmpty ? 300 : 520) {
             let a = r.next() * 2 * .pi, dir = CGPoint(x: cos(a), y: sin(a)), from = 0.22 * s * CGFloat(pow(Double(far / (0.22 * s)), r.next()))
             let to = from * CGFloat(colors.isEmpty ? r.range(1.18, 1.85) : r.range(1.35, 2.5)), wide = from * CGFloat(0.003 + 0.017 * pow(r.next(), 2.2)) * (colors.isEmpty ? 1 : 1.5), d = r.range(0.22, 0.48)
             let x = min(max(Int((0.5 + Double(dir.x) * d) * Double(n)), 0), n - 1), y = min(max(Int((0.5 + Double(dir.y) * d) * Double(n)), 0), n - 1)
@@ -372,7 +383,7 @@ private final class CoverArt {
             let color = !colors.isEmpty && n1 % 3 == 0 ? colors[n1 / 3 % colors.count] : RGBA(Double(q[2]) / 255, Double(q[1]) / 255, Double(q[0]) / 255)
             let top = max(color.r, color.g, color.b, 0.12)
             // (light can't show on white: there they're darker than what they cross)
-            let white = r.range(0.10, 0.45), pale = LyricsEase.smooth((min(color.r, color.g, color.b) - 0.70) / 0.2)
+            let white = colors.isEmpty ? r.range(0.10, 0.45) : r.range(0.10, 0.75), pale = LyricsEase.smooth((min(color.r, color.g, color.b) - 0.70) / 0.2)
             let lit = RGBA(color.r / top, color.g / top, color.b / top).mixed(.white, white).mixed(RGBA(color.r * 0.60, color.g * 0.60, color.b * 0.62), pale)
             let sliver = CGMutablePath()
             func at(_ d: CGFloat, _ off: CGFloat) -> CGPoint { CGPoint(x: c.x + dir.x * d - dir.y * off, y: c.y + dir.y * d + dir.x * off) }
@@ -449,7 +460,20 @@ private final class CoverArt {
         return g.makeImage()!
     }()
 
-    /// Light coming up from behind something: a soft pool of `c`, brightest in the middle.
+    /// Light along a horizon in this colour: nearly white where it's brightest, deeper as it falls off.
+    static func dawn(_ c: RGBA) -> CGImage {
+        let w = 256, h = 96, g = canvas(w, h), p = g.data!.assumingMemoryBound(to: UInt8.self), top = max(c.r, c.g, c.b, 0.05)
+        let deep = RGBA(pow(c.r / top, 2.2), pow(c.g / top, 2.2), pow(c.b / top, 2.2)), hot = c.mixed(.white, 0.55)
+        for y in 0..<h { for x in 0..<w {
+            let u = (Double(x) + 0.5) / Double(w) * 2 - 1, v = (Double(y) + 0.5) / Double(h) * 2 - 1, edge = LyricsEase.smooth((1 - abs(u)) / 0.5) * LyricsEase.smooth((1 - abs(v)) / 0.4)
+            let wide = exp(-u * u * 5 - v * v * 9), line = exp(-u * u * 9 - v * v * 110), a = min(0.55 * wide + 0.36 * line, 1) * edge, k = deep.mixed(hot, line)
+            let q = p + (y * w + x) * 4
+            q[0] = UInt8(k.b * a * 255); q[1] = UInt8(k.g * a * 255); q[2] = UInt8(k.r * a * 255); q[3] = UInt8(a * 255)
+        } }
+        return g.makeImage()!
+    }
+
+    /// A soft pool of `c`, deepest in the middle.
     static func glow(_ c: RGBA) -> CGImage { inked(glowMask, c) }
     private static let glowMask: CGImage = {
         let n = 128, g = canvas(n, n), p = g.data!.assumingMemoryBound(to: UInt8.self)
@@ -1018,7 +1042,10 @@ class CoverLyricScene: LyricScene {
         return CGRect(x: safe.midX - s / 2, y: top - s, width: s, height: s)
     }
 
-    /// A picture laid out over `size`, just around `r`: whole under it, gone `soft` away from it. With where that is.
+    /// How much of this brightness is too bright (too dark, for dark type) to read on, 0…1.
+    fileprivate func glare(_ v: [Double]) -> Double { v.reduce(0) { $0 + LyricsEase.smooth(ink.cover(($1, $1)) / 0.3) } / Double(max(v.count, 1)) }
+
+    /// A picture laid out over `size`, just around `r`: whole under it, gone `soft` away from it, its corners round. With where that is.
     fileprivate func patch(_ i: CGImage, _ size: CGSize, around r: CGRect, soft: CGFloat, shade: Double = 0) -> (image: CGImage, frame: CGRect) {
         var f = r.insetBy(dx: -soft, dy: -soft).intersection(CGRect(origin: .zero, size: size))
         if f.isEmpty { f = CGRect(x: 0, y: 0, width: size.width / 100, height: size.height / 100) }
@@ -1027,7 +1054,7 @@ class CoverLyricScene: LyricScene {
         g.interpolationQuality = .low
         g.draw(i, in: CGRect(x: -f.minX * k, y: -f.minY * k, width: size.width * k, height: size.height * k))
         if shade > 0 { g.setFillColor(ink.shade.withAlpha(shade).cg); g.fill(CGRect(x: 0, y: 0, width: w, height: h)) }
-        let p = g.data!.assumingMemoryBound(to: UInt8.self), row = g.bytesPerRow
+        let p = g.data!.assumingMemoryBound(to: UInt8.self), row = g.bytesPerRow, round = 0.14 * min(r.width, r.height), r = r.insetBy(dx: round, dy: round), soft = soft + round
         let far = (0..<Int(w)).map { x in let v = f.minX + (CGFloat(x) + 0.5) / k; return Double(max(r.minX - v, v - r.maxX, 0) / soft) }
         for y in 0..<Int(h) {
             let v = f.minY + (h - CGFloat(y) - 0.5) / k, d = Double(max(r.minY - v, v - r.maxY, 0) / soft)
@@ -1041,12 +1068,14 @@ class CoverLyricScene: LyricScene {
         return (g.makeImage()!, f)
     }
 
-    /// The count-in, with a breath of shade behind it where the picture is bright.
-    fileprivate func countIn(at p: CGPoint, over light: Double) -> (dots: LyricsCountIn, pool: CALayer) {
-        let c = LyricsCountIn(radius: 0.0125 * u, color: ink.sung, track: ink.sung.withAlpha(0.34), scale: context.scale, still: still), w = c.layer.bounds.size
-        let pool = picture(CoverArt.glow(ink.shade.withAlpha(LyricsEase.clamp(ink.cover((light, light)) * 1.25))), CGRect(x: 0, y: 0, width: 3.4 * w.width, height: 7 * w.height), opacity: 0)
-        c.layer.position = p; pool.position = p
-        return (c, pool)
+    /// The count-in: light over a dark picture, dark over a pale one, with a breath of shade behind it where it's neither.
+    /// `lit`: the dimmest and the brightest it stands on.
+    fileprivate func countIn(at p: CGPoint, over lit: (lo: Double, hi: Double)) -> (dots: LyricsCountIn, pool: CALayer, shaded: Double) {
+        let pale = ink.dark && lit.lo > 0.56, c = pale ? ink.shade : ink.sung
+        let d = LyricsCountIn(radius: 0.0125 * u, color: c, track: c.withAlpha(pale ? 0.24 : 0.34), scale: context.scale, still: still), w = d.layer.bounds.size
+        let pool = picture(CoverArt.glow(ink.shade), CGRect(x: 0, y: 0, width: 4 * w.width, height: 9 * w.height), opacity: 0)
+        d.layer.position = p; pool.position = p
+        return (d, pool, pale ? 0 : 0.85 * LyricsEase.smooth((ink.dark ? lit.hi - 0.48 : 0.62 - lit.lo) / 0.35))
     }
 
     // MARK: The song
@@ -1145,7 +1174,7 @@ final class ZoomLyricScene: CoverLyricScene {
     private let base = CALayer(), focus = CALayer(), clear = CALayer()
     private var streaks: [CALayer] = [], blaze: [CALayer] = []
     private var title: CALayer?
-    private var count: (dots: LyricsCountIn, pool: CALayer)?
+    private var count: (dots: LyricsCountIn, pool: CALayer, shaded: Double)?
     /// Words' times, how hard each pushes (less when they tumble over each other), and the pushes before it.
     private let beats: [Double], push: [Double], before: [Double]
     /// The rush's speed (laps of the streaks a second) every `step` seconds from `setOff`, and how far it has gone by then.
@@ -1201,7 +1230,7 @@ final class ZoomLyricScene: CoverLyricScene {
         }
         if feel.rests.contains(where: { !$0.isLast }) {
             let at = CGPoint(x: size.width / 2, y: max(0.20 * size.height, safe.minY + 0.10 * u))
-            let c = countIn(at: at, over: art.range(CGRect(x: (at.x - middle.minX) / side - 0.06, y: (at.y - middle.minY) / side - 0.02, width: 0.12, height: 0.04)).hi)
+            let c = countIn(at: at, over: art.range(CGRect(x: (at.x - middle.minX) / side - 0.06, y: (at.y - middle.minY) / side - 0.02, width: 0.12, height: 0.04)))
             view.addSublayer(c.pool); view.addSublayer(c.dots.layer)
             count = c
         }
@@ -1212,7 +1241,9 @@ final class ZoomLyricScene: CoverLyricScene {
     /// The scene hushed just around `r`, no deeper than it must be to read.
     private func bed(_ r: CGRect) -> CALayer {
         let lit = art.range(CGRect(x: r.minX / size.width, y: r.minY / size.height, width: r.width / size.width, height: r.height / size.height), light)
-        let i = patch(hush, size, around: r.insetBy(dx: 0, dy: 0.10 * r.height), soft: 0.17 * u, shade: max(ink.cover(lit), 0.05))
+        // (over a cover that's pale all round it spreads, or it would look like a box)
+        let mean = art.luma.reduce(0, +) / Double(art.luma.count), pale = CGFloat(LyricsEase.smooth(((ink.dark ? mean : 1 - mean) - 0.60) / 0.2))
+        let i = patch(hush, size, around: r.insetBy(dx: -0.35 * r.width * pale, dy: 0.10 * r.height), soft: (0.17 + 0.20 * pale) * u, shade: max(ink.cover(lit), 0.05))
         return picture(i.image, i.frame)
     }
 
@@ -1272,22 +1303,23 @@ final class ZoomLyricScene: CoverLyricScene {
 
     /// Light on its way outward from a held word: the word smeared away from the focal point, once.
     private func stream(_ w: CoverLine.Word, in l: CoverLine, _ color: RGBA) {
-        let f = eye(l), reach: CGFloat = 1.62, tall = w.layer.bounds.height * w.k
+        let f = eye(l), reach: CGFloat = 1.9, tall = w.layer.bounds.height * w.k
         let near = CGRect(x: w.at.x - w.width / 2, y: w.at.y - tall / 2, width: w.width, height: tall)
         let far = CGRect(x: f.x + (near.minX - f.x) * reach, y: f.y + (near.minY - f.y) * reach, width: near.width * reach, height: near.height * reach)
-        let r = near.union(far), q = 300 / max(r.width, r.height), cw = max(Int(r.width * q), 2), ch = max(Int(r.height * q), 2)
+        let r = near.union(far), q = 340 / max(r.width, r.height), cw = max(Int(r.width * q), 2), ch = max(Int(r.height * q), 2)
         let c = CGPoint(x: (f.x - r.minX) * q, y: (f.y - r.minY) * q), all = CGRect(x: 0, y: 0, width: cw, height: ch)
         let g = CoverArt.canvas(cw, ch), b = w.layer.bounds
         g.translateBy(x: (w.at.x - r.minX) * q, y: (w.at.y - r.minY) * q); g.scaleBy(x: w.k * q, y: w.k * q); g.translateBy(x: -b.midX, y: -b.midY)
-        g.setFillColor(color.mixed(.white, 0.12).cg); g.addPath(w.layer.path!); g.fillPath()
+        // (from the edges of its letters, so there's air between the rays)
+        g.setStrokeColor(color.cg); g.setLineWidth(3.5); g.addPath(w.layer.path!); g.strokePath()
         var i = g.makeImage()!
-        // Laid over itself a little further out, five times: thirty-two steps.
-        for j in 1...5 {
-            let k = pow(reach, pow(0.5, CGFloat(j))), g = CoverArt.canvas(cw, ch)
+        // Laid over itself a little further out, seven times: a hundred and twenty-eight steps, each fainter than the last.
+        for j in 1...7 {
+            let part = pow(0.5, CGFloat(j)), k = pow(reach, part), g = CoverArt.canvas(cw, ch)
             g.interpolationQuality = .medium
             g.setBlendMode(.plusLighter)
-            g.setAlpha(0.60); g.draw(i, in: all)
-            g.setAlpha(j == 1 ? 0.46 : 0.50)
+            g.setAlpha(0.70); g.draw(i, in: all)
+            g.setAlpha(0.70 * exp(-2.6 * part))
             g.draw(i, in: CGRect(x: c.x - c.x * k, y: c.y - c.y * k, width: CGFloat(cw) * k, height: CGFloat(ch) * k))
             i = g.makeImage()!
         }
@@ -1324,7 +1356,7 @@ final class ZoomLyricScene: CoverLyricScene {
             w.pose(CGPoint(x: from.x + (w.at.x - from.x) * near, y: from.y + (w.at.y - from.y) * near), scale: (0.36 + 0.64 * k) * CGFloat(1 + 0.035 * held))
             for (n, b) in w.beams.enumerated() {
                 let lap = (t - w.start) * 0.62 + Double(n) * 0.5, f = lap - lap.rounded(.down), a = sin(f * .pi)
-                fade(b, held * a * a * 0.95)
+                fade(b, held * a * a * 0.85)
                 if held > 0 { let k = CGFloat(1 + 0.24 * f); b.setAffineTransform(CGAffineTransform(scaleX: k, y: k)) }
             }
         }
@@ -1353,7 +1385,7 @@ final class ZoomLyricScene: CoverLyricScene {
             let lift = feel.lift(at: t), held = swell(at: t).amount
             // Nearer as the song goes on, nearer still in a chorus, and back to see it whole in a break.
             let first = spans.first?.start ?? 0, along = LyricsEase.ramp(t, from: first, max((spans.last?.end ?? 0) - first, 20))
-            let near = (0.10 * along + 0.27 * lift + 0.05 * held) * (1 - rest)
+            let near = (0.20 * along + 0.25 * lift + 0.05 * held) * (1 - rest)
             let phase = distance(t) + 0.17 * laps, breath = 0.5 - 0.5 * cos(t * 2 * .pi / 17)
             let turn = CGFloat(0.016 * sin(t * 2 * .pi / 29) * (1 - rest) + 0.022 * lift * sin(t * 2 * .pi / 11)) * min(1, 1.2 * size.height / size.width)
             func grow(_ l: CALayer, _ k: Double) { l.setAffineTransform(CGAffineTransform(rotationAngle: turn).scaledBy(x: CGFloat(k), y: CGFloat(k))) }
@@ -1373,7 +1405,7 @@ final class ZoomLyricScene: CoverLyricScene {
         if let count {
             let r = feel.rest(at: t)
             count.dots.pose(r, at: t)
-            fade(count.pool, Double(count.dots.layer.opacity))
+            fade(count.pool, Double(count.dots.layer.opacity) * count.shaded)
         }
         renderLines(at: t)
     }
@@ -1435,8 +1467,8 @@ final class ExpandLyricScene: CoverLyricScene {
         fall.contents = CoverArt.fall(ink.shade)
         cover.addSublayer(fall)
         if !still {
-            dawn.contents = CoverArt.glow(ink.now.mixed(.white, 0.25)); dawn.isHidden = true
-            dawn.bounds = CGRect(x: 0, y: 0, width: 2.1 * u, height: 0.30 * u)
+            dawn.contents = CoverArt.dawn(context.colors.highlight); dawn.isHidden = true
+            dawn.bounds = CGRect(x: 0, y: 0, width: 2.4 * u, height: 0.42 * u)
             cover.addSublayer(dawn)
         }
         addGrain(to: cover, opacity: 0.5)
@@ -1563,9 +1595,9 @@ final class ExpandLyricScene: CoverLyricScene {
         fall.frame = CGRect(x: box.minX, y: box.minY, width: w, height: (top / size.height + 0.015) * 1.5 * h)
         fade(fall, 0.20 * LyricsEase.smooth((e - 0.3) / 0.6))
         if !still {
-            fade(dawn, held * 0.70 * e)
+            fade(dawn, held * 0.95 * e)
             if held > 0, let l = Optional(line(note.line)), let v = l.words.first(where: { $0.index == note.word }) {
-                dawn.position = CGPoint(x: middle(note.line, l.size.width) - l.size.width / 2 + v.at.x, y: top + CGFloat(0.10 * held - 0.09) * u)
+                dawn.position = CGPoint(x: middle(note.line, l.size.width) - l.size.width / 2 + v.at.x, y: top + CGFloat(0.010 + 0.025 * held) * u)
                 let k = CGFloat(0.7 + 0.4 * held)
                 dawn.setAffineTransform(CGAffineTransform(scaleX: k, y: k))
             }
@@ -1574,7 +1606,7 @@ final class ExpandLyricScene: CoverLyricScene {
         fade(shadow, context.overDesktop ? 0 : 0.6 * (1 - e) * Double(cover.opacity))
         if let title {
             fade(title, 1 - LyricsEase.smooth(o / 0.24))
-            if !still { title.position = CGPoint(x: size.width / 2, y: size.height / 2 - CGFloat(o) * 0.5 * u) }
+            if !still { title.position = CGPoint(x: size.width / 2, y: size.height / 2 - CGFloat(o) * 0.22 * u) }
         }
         if let count {
             // Under the song's name, then down to where the line will start as the picture opens.
@@ -1582,7 +1614,7 @@ final class ExpandLyricScene: CoverLyricScene {
             count.pose(r, at: t)
             if let n = r?.next, !count.layer.isHidden {
                 let from = CGPoint(x: safe.midX, y: context.overDesktop ? closed.minY + 0.12 * size.height : closed.minY - 0.215 * u)
-                let to = CGPoint(x: middle(n, d.width), y: foot + 0.06 * u), k = CGFloat(still ? (o > 0.5 ? 1 : 0) : LyricsEase.smooth(o))
+                let edge = middle(n, d.width), to = CGPoint(x: min(max(edge, box.minX + 0.07 * u), box.maxX - 0.07 * u), y: foot + 0.06 * u), k = CGFloat(still ? (o > 0.5 ? 1 : 0) : LyricsEase.smooth(o))
                 count.layer.position = CGPoint(x: from.x + (to.x - from.x) * k, y: from.y + (to.y - from.y) * k)
             }
         }
@@ -1636,7 +1668,7 @@ final class RoamLyricScene: CoverLyricScene {
     private let world = CALayer(), beds = CALayer(), bloom = CALayer(), veil = CALayer()
     private var title: CALayer?
     /// A count-in for each break, by the line it ends with: where the travelling picture leaves it the quietest place.
-    private var counts: [Int: CGPoint] = [:], count: (dots: LyricsCountIn, pool: CALayer)?
+    private var counts: [Int: (dots: LyricsCountIn, pool: CALayer, shaded: Double)] = [:]
     /// The picture's side at zoom 1: it fills the stage.
     private let side: CGFloat
     private var gel: CGImage!
@@ -1663,7 +1695,7 @@ final class RoamLyricScene: CoverLyricScene {
         world.addSublayer(bloom)
         view.addSublayer(world)
         view.addSublayer(plain(ink.shade, all, opacity: 0.40 * dim))
-        view.addSublayer(picture(CoverArt.vignette, all, opacity: 0.32))
+        view.addSublayer(picture(CoverArt.vignette, all, opacity: 0.26))
         view.addSublayer(beds)
         addGrain(to: view, opacity: 0.5)
         view.addSublayer(type)
@@ -1672,11 +1704,6 @@ final class RoamLyricScene: CoverLyricScene {
         let whole = card(0.56)
         let b = titleBlock(top: whole.minY)
         view.addSublayer(b); title = b
-        if feel.rests.contains(where: { !$0.isLast }) {
-            let c = countIn(at: .zero, over: 1)
-            view.addSublayer(c.pool); view.addSublayer(c.dots.layer)
-            count = c
-        }
         plan(whole)
     }
 
@@ -1727,9 +1754,9 @@ final class RoamLyricScene: CoverLyricScene {
     private func plan(_ card: CGRect) {
         let middle = CGPoint(x: size.width / 2, y: size.height / 2)
         let whole = Pose(c: CGPoint(x: 0.5, y: 0.5), zoom: card.width / side, aim: CGPoint(x: card.midX, y: card.midY), creep: 0.03, whole: 1)
-        let most = art.detail.max() ?? 1, busy = CoverArt.Sums(art.detail.map { $0 / max(most, 0.02) })
+        let most = art.detail.max() ?? 1, busy = CoverArt.Sums(art.detail.map { let d = $0 / max(most, 0.02); return 0.5 * d + 0.8 * LyricsEase.smooth((d - 0.12) / 0.4) })
         // What the picture would have to give up for words there.
-        let glare = CoverArt.Sums(art.luma.map { ink.cover(($0, $0)) })
+        let glare = CoverArt.Sums(art.luma.map { LyricsEase.smooth(ink.cover(($0, $0)) / 0.3) })
         // No closer than the picture can bear.
         let near = min(max(4.4 * CGFloat(art.px) / (side * context.scale), 1.24), 1.85)
         stops = [Stop(depart: -.infinity, arrive: spans.first.map { min($0.start, 0) } ?? 0, pose: whole)]
@@ -1746,11 +1773,18 @@ final class RoamLyricScene: CoverLyricScene {
                 let from = ends[abs(ends[0].x - last.c.x) <= abs(ends[1].x - last.c.x) ? 0 : 1]
                 stops.append(Stop(depart: go, arrive: go + 2.6, pose: Pose(c: from, zoom: zoom, aim: middle, travel: still ? nil : Travel(from: from, to: CGPoint(x: 1 - from.x, y: 1 - from.y), seconds: min(max(s.start - go - 1.2, 3.5), 14), lead: 2.2))))
                 let shot = stops[stops.count - 1], seen = still ? [0.0] : stride(from: 0, to: max(s.start - go - 3.2, 0.1), by: 0.7).map { $0 }
-                func bright(_ v: CGPoint) -> Double {
-                    seen.map { t in glare.mean(patch(CGRect(x: v.x - 0.08 * u, y: v.y - 0.03 * u, width: 0.16 * u, height: 0.06 * u), shot.pose.at(t))) }.max() ?? 0
+                func lit(_ v: CGPoint) -> (lo: Double, hi: Double) {
+                    seen.reduce((1, 0)) { m, t in
+                        let r = art.range(patch(CGRect(x: v.x - 0.07 * u, y: v.y - 0.02 * u, width: 0.14 * u, height: 0.04 * u), shot.pose.at(t)))
+                        return (min(m.0, r.lo), max(m.1, r.hi))
+                    }
                 }
                 let y = safe.minY + 0.07 * u, inset = 0.075 * u
-                counts[i] = [safe.midX, safe.minX + inset, safe.maxX - inset].map { CGPoint(x: $0, y: y) }.min { bright($0) + 0.0001 < bright($1) }
+                let spots = [safe.midX, safe.minX + inset, safe.maxX - inset].map { let p = CGPoint(x: $0, y: y); return (at: p, lit: lit(p)) }
+                let c = spots.first { ink.dark && $0.lit.lo > 0.56 } ?? spots.min { ink.cover($0.lit) + 0.0001 < ink.cover($1.lit) }!
+                let count = countIn(at: c.at, over: c.lit)
+                view.addSublayer(count.pool); view.addSublayer(count.dots.layer)
+                counts[i] = count
             }
             let from = stops[stops.count - 1], next = i + 1 < spans.count ? spans[i + 1].start : .infinity
             func stay() {                                                  // no time to go anywhere: set the line here
@@ -1781,7 +1815,7 @@ final class RoamLyricScene: CoverLyricScene {
             sinceBig = big ? 0 : sinceBig + 1
             let spots = loud ? wides : big ? [Place(align: .center, level: 0), Place(align: .center, level: -1), Place(align: .center, level: 1)] : places
             var best = -Double.infinity, pose = whole, spot = 0
-            for _ in 0..<(big ? 8 : loud ? 16 : 30) {
+            for _ in 0..<(big ? 8 : loud ? 24 : 32) {
                 let zoom = big ? CGFloat(r.range(1.04, 1.10)) : loud ? (shot == 0 ? 1.05 : min(CGFloat(r.range(1.06, 1.30)), near)) : min(CGFloat(r.range(1.26, 1.85)), near)
                 let tilt = still ? 0 : CGFloat(r.range(0.008, big || loud ? 0.014 : 0.032) * (r.next() < 0.5 ? -1 : 1))
                 let h = half(zoom, tilt), m: CGFloat = 0.022
@@ -1794,11 +1828,12 @@ final class RoamLyricScene: CoverLyricScene {
                     let d = Double(hypot(p.c.x - from.pose.c.x, p.c.y - from.pose.c.y))
                     far = d < 0.12 ? -0.5 : cut ? 0 : -max(d - 0.42 * reach, 0) * 3
                 }
-                for (n, q) in recent.suffix(3).enumerated() where hypot(p.c.x - q.x, p.c.y - q.y) < 0.17 { far -= 0.16 * Double(n + 1) }
+                for (n, q) in recent.suffix(3).enumerated() where hypot(p.c.x - q.x, p.c.y - q.y) < 0.25 { far -= 0.24 * Double(n + 1) }
                 for (n, at) in spots.enumerated() {
                     // Where the picture is quiet, and dark enough for type (light enough, for dark) as it is.
-                    let b = patch(stand(block, at), p)
-                    let score = sees * 1.3 - busy.mean(b) * 1.1 - glare.mean(b) * 3.2 + far + r.next() * 0.10 - (n == last ? 0.30 : 0)
+                    let block = stand(block, at), b = patch(block, p)
+                    let cost = busy.mean(b) * 2.15 + glare.mean(patch(block.insetBy(dx: -0.07 * u, dy: -0.07 * u), p)) * 9 + (n == last ? 0.30 : 0)
+                    let score = sees * 1.3 + far + r.next() * 0.10 - cost
                     if score > best { best = score; pose = p; spot = n }
                 }
             }
@@ -1847,8 +1882,10 @@ final class RoamLyricScene: CoverLyricScene {
         }
         // The picture just under them, printed deeper — as far as it's too bright or too busy to read on as it is.
         let under = patch(at, pose), r = art.range(under)
-        let need = l.words.isEmpty ? 0 : LyricsEase.smooth(max(ink.cover(r) * 2.2, (r.hi - r.lo) * 1.9))
-        let i = patch(gel, CGSize(width: 1, height: 1), around: under.insetBy(dx: -0.01 * u / side, dy: 0), soft: 0.19 * u / pose.zoom / side)
+        let need = l.words.isEmpty ? 0 : LyricsEase.smooth(max(ink.cover(r) * 2.2, (r.hi - r.lo) * 2.8))
+        let bright = glare(art.over(under, art.luma))
+        let i = patch(gel, CGSize(width: 1, height: 1), around: under.insetBy(dx: -0.02 * u / side, dy: -0.01 * u / side), soft: (0.08 + 0.36 * bright) * u / pose.zoom / side,
+                      shade: 0.55 * LyricsEase.smooth((r.hi - r.lo) * 1.7) * (1 - bright))
         let bed = picture(i.image, CGRect(x: i.frame.minX * side, y: i.frame.minY * side, width: i.frame.width * side, height: i.frame.height * side))
         l.shade = (bed, need)
         return l
@@ -1913,11 +1950,12 @@ final class RoamLyricScene: CoverLyricScene {
         world.setAffineTransform(near); beds.setAffineTransform(near)
         type.setAffineTransform(push == 1 ? near : seen(p.zoom))
         fade(bloom, (0.42 * feel.lift(at: t) + (still ? 0 : 0.5 * swell(at: t).amount)) * Double(1 - p.whole))
-        if let count {
+        if !counts.isEmpty {
             let r = feel.rest(at: t)
-            count.dots.pose(r, at: t)
-            fade(count.pool, Double(count.dots.layer.opacity))
-            if let n = r?.next, let at = counts[n], count.dots.layer.position != at { count.dots.layer.position = at; count.pool.position = at }
+            for (n, c) in counts {
+                c.dots.pose(r?.next == n ? r : nil, at: t)
+                fade(c.pool, Double(c.dots.layer.opacity) * c.shaded)
+            }
         }
         renderLines(at: t)
     }
