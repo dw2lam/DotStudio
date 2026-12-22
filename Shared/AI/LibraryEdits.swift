@@ -121,6 +121,43 @@ extension Library {
     }
 }
 
+// MARK: - Undo of an assistant's change
+
+extension Library {
+    /// Undo one change an assistant made to what plays (`before` → `after`): only what it changed
+    /// goes back; whatever the user did since stays.
+    mutating func takeBack(_ before: Library, _ after: Library) {
+        var lib = self
+        func back<T: Equatable>(_ field: WritableKeyPath<Library, T>) {
+            if before[keyPath: field] != after[keyPath: field] { lib[keyPath: field] = before[keyPath: field] }
+        }
+        back(\.activeID); back(\.rotation); back(\.schedule)
+        // A display's own style is kept in its pin, its setup and the display itself.
+        back(\.displayStyles); back(\.displaySetups); back(\.knownDisplays); back(\.displayPrefs)
+        lib.rules = Self.takenBack(lib.rules, before.rules, after.rules)
+        lib.signals = Self.takenBack(lib.signals, before.signals, after.signals)
+        // Scene inputs (delete_signal with force disconnects them).
+        for (was, then) in zip(before.presets, after.presets) where was.id == then.id && was != then {
+            guard let i = lib.presets.firstIndex(where: { $0.id == was.id }) else { continue }
+            for (e, f) in zip(was.effects, then.effects) where e.id == f.id && e.inputs != f.inputs {
+                if let j = lib.presets[i].effects.firstIndex(where: { $0.id == e.id }) { lib.presets[i].effects[j].inputs = e.inputs }
+            }
+        }
+        self = lib
+    }
+
+    /// The same for a list: what the change added goes, what it edited or removed is as before.
+    private static func takenBack<T: Identifiable & Equatable>(_ now: [T]?, _ before: [T]?, _ after: [T]?) -> [T]? {
+        guard before != after else { return now }
+        let was = before ?? [], then = after ?? []
+        var list = (now ?? []).filter { x in was.contains { $0.id == x.id } || !then.contains { $0.id == x.id } }
+        for (i, x) in was.enumerated() where then.first(where: { $0.id == x.id }) != x {
+            if let j = list.firstIndex(where: { $0.id == x.id }) { list[j] = x } else { list.insert(x, at: min(i, list.count)) }
+        }
+        return list.isEmpty ? nil : list
+    }
+}
+
 // MARK: - Signals and When rules (docs/signals-design.md) — the app's Settings and editor, and
 // dotstudio-mcp's create_signal / set_rule (via the app or on the file), all edit through these.
 

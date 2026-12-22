@@ -134,6 +134,16 @@ struct WallpaperChoice: Equatable {
         self = pruned(lib)
     }
 
+    /// Undo one change an assistant made (`before` → `after`): only what it changed goes back.
+    func takingBack(_ before: WallpaperChoice, _ after: WallpaperChoice) -> WallpaperChoice {
+        var s = self
+        if before.enabled != after.enabled { s.enabled = before.enabled }
+        if before.presetID != after.presetID { s.presetID = before.presetID }
+        if before.followsScreensaver != after.followsScreensaver { s.followsScreensaver = before.followsScreensaver }
+        if before.displayStyles != after.displayStyles { s.displayStyles = before.displayStyles }
+        return s
+    }
+
     /// Whether going from `old` to this only took display pins away (nothing new to start: the
     /// app doesn't un-pause or restart a wallpaper for it).
     func onlyUnpins(from old: WallpaperChoice) -> Bool {
@@ -187,7 +197,7 @@ enum LibraryOps {
     }
 
     /// Changes the user sees happen to their Mac — what plays, the wallpaper, the live data — so
-    /// the app shows a notice with Undo (the Undo snapshot covers exactly these).
+    /// the app shows a notice with Undo (Library.takeBack covers exactly these).
     static func isNoticed(_ op: BridgeRequest.Op) -> Bool {
         switch op {
         case .setScreensaver, .setWallpaper, .upsertSignal, .deleteSignal, .upsertRule, .deleteRule: return true

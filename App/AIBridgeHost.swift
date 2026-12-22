@@ -21,8 +21,10 @@ final class AIBridgeHost {
 
     /// Opened at launch while the store lock is held (DotStudioApp.init): dotstudio-mcp then
     /// either waits for the lock or finds this socket — never a window where both write.
-    func start(model: AppModel) {
-        guard server == nil else { return }
+    /// False = the socket couldn't be opened: dotstudio-mcp would take the app for closed.
+    @discardableResult
+    func start(model: AppModel) -> Bool {
+        guard server == nil else { return true }
         self.model = model
         let s = AIBridge.Server(store: model.store.baseDir) { [weak self] req, reply in
             DispatchQueue.main.async {
@@ -33,6 +35,7 @@ final class AIBridgeHost {
             }
         }
         if s.start() { server = s } else { Breadcrumbs.note("AI bridge: couldn't open its socket") }
+        return server != nil
     }
 
     func stop() {
@@ -73,7 +76,7 @@ final class AIBridgeHost {
         var lib = model.library
         var wall = w.settings.choice
         let wallBefore = wall
-        let undo = LibraryOps.isNoticed(req.op) ? snapshot(model) : nil
+        let before = lib
         var r = LibraryOps.apply(req, library: &lib, wallpaper: &wall, ctx)
         guard r.ok else { return r }
         model.adoptAIEdit(lib, deleted: req.op == .deleteStyle ? req.id : nil,
@@ -85,7 +88,9 @@ final class AIBridgeHost {
         default: break
         }
         r.appVersion = appVersion
-        if let undo, settings.showNotices, let msg = r.message { AINoticePanel.shared.show("\(who): \(msg)", undo: undo) }
+        if LibraryOps.isNoticed(req.op), settings.showNotices, let msg = r.message {
+            AINoticePanel.shared.show("\(who): \(msg)", undo: undo(model, before, lib, wallBefore, wall))
+        }
         return r
     }
 
@@ -102,32 +107,15 @@ final class AIBridgeHost {
 
     static var playbackOff: String { LibraryOps.playbackOff }
 
-    /// What plays now, to put back on Undo.
-    private func snapshot(_ model: AppModel) -> () -> Void {
-        let lib = model.library
-        let wall = WallpaperController.shared.settings.choice
-        // Scene inputs bound to signals (delete_signal with force unbinds them), by style and effect.
-        var bindings: [UUID: [UUID: [String: InputBinding]?]] = [:]
-        for p in lib.presets where p.effects.contains(where: { $0.inputs != nil }) {
-            // (uniquing: a hand-edited library can repeat an effect id — never trap on Undo's snapshot)
-            bindings[p.id] = Dictionary(p.effects.map { ($0.id, $0.inputs) }, uniquingKeysWith: { first, _ in first })
-        }
+    /// Undo for the notice: what this request changed goes back, the user's edits since stay.
+    private func undo(_ model: AppModel, _ before: Library, _ after: Library,
+                      _ wallBefore: WallpaperChoice, _ wallAfter: WallpaperChoice) -> () -> Void {
         return { [weak model] in
             guard let model else { return }
-            model.library.activeID = lib.activeID
-            model.library.rotation = lib.rotation
-            model.library.schedule = lib.schedule
-            model.library.displayStyles = lib.displayStyles
-            model.library.rules = lib.rules          // When rules and signals are part of what plays
-            model.library.signals = lib.signals
-            for i in model.library.presets.indices {
-                guard let was = bindings[model.library.presets[i].id] else { continue }
-                for j in model.library.presets[i].effects.indices {
-                    if let inputs = was[model.library.presets[i].effects[j].id] { model.library.presets[i].effects[j].inputs = inputs }
-                }
-            }
+            model.library.takeBack(before, after)
             model.save()
-            WallpaperController.shared.adopt(wall)
+            let w = WallpaperController.shared
+            w.adopt(w.settings.choice.takingBack(wallBefore, wallAfter))
             SignalService.shared.evaluate()
         }
     }
