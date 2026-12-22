@@ -2556,12 +2556,21 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     private func readBack(_ outTex: MTLTexture) -> CGImage? {
         let width = outTex.width, height = outTex.height
         let bytesPerRow = width * 4
-        var bytes = [UInt8](repeating: 0, count: bytesPerRow * height)
-        outTex.getBytes(&bytes, bytesPerRow: bytesPerRow,
+        // The pixels in memory mapped for the image alone and unmapped with it. A full-screen
+        // still is 33 MB or more: from malloc, the app kept that much after every one it freed.
+        let length = bytesPerRow * height
+        guard length > 0, let bytes = mmap(nil, length, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0),
+              bytes != MAP_FAILED else { return nil }
+        outTex.getBytes(bytes, bytesPerRow: bytesPerRow,
                         from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
         let cs = CGColorSpaceCreateDeviceRGB()
         let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
-        guard let provider = CGDataProvider(data: Data(bytes) as CFData) else { return nil }
+        guard let provider = CGDataProvider(dataInfo: nil, data: bytes, size: length, releaseData: { _, p, n in
+            munmap(UnsafeMutableRawPointer(mutating: p), n)
+        }) else {
+            munmap(bytes, length)
+            return nil
+        }
         return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
                        bytesPerRow: bytesPerRow, space: cs, bitmapInfo: info,
                        provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
