@@ -1633,7 +1633,10 @@ final class OrbitLyricScene: LyricScene {
         // The rings on the disc come with their line, and hand over to the next line's.
         for (n, e) in r.echoes.enumerated() {
             Cut.set(e.layer, (1 - abs(min(out, 1))) * ends * 0.66)
-            if !e.layer.isHidden { e.layer.setAffineTransform(CGAffineTransform(rotationAngle: -CGFloat((e.speed * t + 0.8 * Double(n)).truncatingRemainder(dividingBy: 2 * .pi)))) }
+            if !e.layer.isHidden {
+                let turned: Double = e.speed * t + 0.8 * Double(n), angle = turned.truncatingRemainder(dividingBy: 2 * Double.pi)
+                e.layer.setAffineTransform(CGAffineTransform(rotationAngle: -CGFloat(angle)))
+            }
         }
         // Without room for it further out, a finished line only starts on its way, fading as one.
         let k = still ? 1 : roomy || out < 0 ? CGFloat(pow(Self.spread, out)) : 1 + 0.05 * CGFloat(out)

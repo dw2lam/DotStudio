@@ -2317,7 +2317,10 @@ final class StackLyricScene: LyricScene {
                 let from = px
                 for i in 0..<n { for j in 0..<n {
                     var v = SIMD3<Float>()
-                    for k in -reach...reach { v += from[min(max(j + k, 0), n - 1) * stride.0 + i * stride.1] * w[k + reach] }
+                    for k in -reach...reach {
+                        let near = min(max(j + k, 0), n - 1) * stride.0 + i * stride.1, part: SIMD3<Float> = from[near] * w[k + reach]
+                        v += part
+                    }
                     px[j * stride.0 + i * stride.1] = v / sum
                 } }
             }

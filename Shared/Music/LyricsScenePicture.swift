@@ -1605,8 +1605,10 @@ private final class BranchPicture: PictureScene {
             // A thinner one winding round it.
             let turns = seed.range(0.13, 0.17) * Double(u), phase = seed.range(0, 6)
             let twinePts = stride(from: 0, to: pts.count - curl, by: 1).map { j -> CGPoint in
-                let q = pts[j], fade = CGFloat(E.clamp(Double(j) / 14)) * CGFloat(E.clamp(Double(pts.count - curl - 1 - j) / 10))
-                return CGPoint(x: q.x * d, y: q.y + fade * 0.0125 * u * CGFloat(sin(Double(q.x) / turns * 2 * .pi + phase)))
+                let q = pts[j], left = Double(pts.count - curl - 1 - j)
+                let fade: CGFloat = CGFloat(E.clamp(Double(j) / 14)) * CGFloat(E.clamp(left / 10))
+                let wind: Double = sin(Double(q.x) / turns * 2 * Double.pi + phase)
+                return CGPoint(x: q.x * d, y: q.y + fade * 0.0125 * u * CGFloat(wind))
             }
             let twine = stroke(Curve(twinePts).path, 0.0024 * u, bark.mixed(RGBA(0, 0, 0), 0.25))
             let sap = stroke(curve.path, thick * 0.42, hot)
@@ -2588,7 +2590,8 @@ private final class WebPicture: PictureScene {
             for (j, l) in w.hum.enumerated() {
                 l.layer.fade(min(1, amp * 2.2) * 0.9)
                 guard amp > 0 else { continue }
-                let m = CATransform3DMakeAffineTransform(CGAffineTransform(rotationAngle: CGFloat(l.angle)).scaledBy(x: 1, y: CGFloat(amp * (0.86 + 0.14 * sin(t * 2 * .pi * 2.6 + Double(j)))) + 0.001))
+                let sway: Double = 0.86 + 0.14 * sin(t * 2 * Double.pi * 2.6 + Double(j)), tall = CGFloat(amp * sway) + 0.001
+                let m = CATransform3DMakeAffineTransform(CGAffineTransform(rotationAngle: CGFloat(l.angle)).scaledBy(x: 1, y: tall))
                 if !CATransform3DEqualToTransform(l.layer.transform, m) { l.layer.transform = m }
             }
         }

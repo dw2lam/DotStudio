@@ -377,7 +377,8 @@ final class SkyLyricScene: PictureScene {
         flock.veil(0.85 * E.smooth(k / 0.14) * (1 - E.smooth((k - 0.80) / 0.20)) * (r.end.isFinite ? 1 - E.smooth(E.ramp(t, from: r.end - 1.4, 1)) : 1))
         guard !flock.isHidden else { return }
         let x = still ? 0.62 : 0.12 + 0.70 * k
-        flock.move(size.width * CGFloat(x), size.height * CGFloat(0.70 + 0.10 * (still ? 0.6 : k)))
+        let up: Double = 0.70 + 0.10 * (still ? 0.6 : k)
+        flock.move(size.width * CGFloat(x), size.height * CGFloat(up))
         for b in birds {
             // A few beats, then a glide.
             let c = still ? 0.8 : t * 0.9 + b.beat, beating = E.smooth(sin(c) * 1.6 + 0.5), flap = still ? 0.8 : 0.72 + 0.42 * beating * sin(t * 9 + b.beat * 3)
@@ -478,7 +479,8 @@ final class SkyLyricScene: PictureScene {
         w.clear.move(x, y); w.clear.size(grown, grown)
         for l in [w.deep, w.mist, w.light] { l.move(x, y) }
         w.deep.size(grown, grown)
-        w.mist.size(grown * haze * CGFloat(still ? 1 : 1 + 0.26 * thin), grown * haze * CGFloat(still ? 1 : 1 + 0.10 * thin))
+        let broad: Double = still ? 1 : 1 + 0.26 * thin, high: Double = still ? 1 : 1 + 0.10 * thin
+        w.mist.size(grown * haze * CGFloat(broad), grown * haze * CGFloat(high))
         w.light.size(CGFloat(still ? 1 : 1 + 0.16 * swell), CGFloat(still ? 1 : 1 + 0.30 * swell))
         // The breath it's sung on: a wisp that sinks to the bank.
         guard line != nil, !context.overDesktop, !still else { w.breath.veil(0); return }

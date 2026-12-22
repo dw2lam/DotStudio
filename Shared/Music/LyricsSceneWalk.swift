@@ -131,7 +131,8 @@ final class WalkLyricScene: LyricScene {
                         score += max(0, Double(w / s.width) - 0.50) * 4
                         // The walker stays in the picture all the way there.
                         let low = s.height / 2 - (stem + old.height) / 2 - 0.05 * u, high = s.height / 2 + (stem + old.height) / 2 - 0.12 * u
-                        score += Double(max(0, -h - low, h - high) / u) * 12
+                        let under: CGFloat = -h - low, over: CGFloat = h - high, outside: CGFloat = max(0, under, over)
+                        score += Double(outside / u) * 12
                         if !apart { score += 3 }
                         if dy != 0, (dy > 0) != (climb > 0) { score += 0.25 }
                         if dx == 0 { score += 0.5 }
@@ -950,7 +951,9 @@ final class WalkLyricScene: LyricScene {
         guard let spread else { return }
         let v = feel.voice(on.0, on.1), long = v.end - v.start, still = context.reduceMotion, u = unit
         // It goes on spreading for as long as the note lasts; a short one doesn't get as far.
-        let most = Double(Self.reach) * (0.55 + 0.45 * LyricsEase.clamp(long / 2.4)), front = CGFloat(still ? most : 0.06 + most * (1 - pow(1 - LyricsEase.clamp((t - v.start) / long), 2.6))) * u
+        let most: Double = Double(Self.reach) * (0.55 + 0.45 * LyricsEase.clamp(long / 2.4))
+        let left: Double = 1 - LyricsEase.clamp((t - v.start) / long), gotTo: Double = still ? most : 0.06 + most * (1 - pow(left, 2.6))
+        let front = CGFloat(gotTo) * u
         let gone = LyricsEase.smooth(LyricsEase.ramp(t, from: v.end, 1.1))
         shining = v.held * LyricsEase.smooth((t - v.start) / 0.8) * (1 - gone)
         spread.layer.fade((0.45 + 0.55 * v.held) * (still ? LyricsEase.ramp(t, from: v.start, 0.4) : 1) * (1 - gone) * (1 - away))
@@ -1157,7 +1160,14 @@ private final class PhoneCity {
     func streets(from a: CGFloat, to b: CGFloat, vertical: Bool) -> [(CGFloat, Street)] { numbered(from: a, to: b, vertical: vertical).map { ($0.0, $0.1) } }
     private func numbered(from a: CGFloat, to b: CGFloat, vertical: Bool) -> [(CGFloat, Street, Int)] {
         let v = vertical ? xs : ys, length = vertical ? size.width : size.height, q = Int((a / length).rounded(.down)), e = Int((b / length).rounded(.down))
-        return (q...max(q, e)).flatMap { t in v.indices.map { (v[$0] + CGFloat(t) * length, kind($0, vertical: vertical), $0 + t * v.count) } }.filter { $0.0 > a && $0.0 < b }
+        var found: [(CGFloat, Street, Int)] = []
+        for t in q...max(q, e) {
+            for k in v.indices {
+                let place: CGFloat = v[k] + CGFloat(t) * length
+                if place > a, place < b { found.append((place, kind(k, vertical: vertical), k + t * v.count)) }
+            }
+        }
+        return found
     }
     /// The places around `o`, from `o`.
     func eachWindow(near o: CGPoint, _ reach: CGFloat, _ body: (CGPoint, Int) -> Void) {

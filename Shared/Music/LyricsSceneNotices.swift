@@ -541,7 +541,11 @@ final class NoticesLyricScene: LyricScene {
                 for k in 0..<n { line[k] = px[at + k * step] }
                 var sum = line[0] * Float(r + 1)
                 for k in 1...r { sum += line[min(k, n - 1)] }
-                for k in 0..<n { px[at + k * step] = sum / Float(2 * r + 1); sum += line[min(k + r + 1, n - 1)] - line[max(k - r, 0)] }
+                for k in 0..<n {
+                    px[at + k * step] = sum / Float(2 * r + 1)
+                    let new = min(k + r + 1, n - 1), old = max(k - r, 0), change = line[new] - line[old]
+                    sum += change
+                }
             }
             for _ in 0..<3 { for y in 0..<h { run(y * w, 1, w) }; for x in 0..<w { run(x, w, h) } }
         }

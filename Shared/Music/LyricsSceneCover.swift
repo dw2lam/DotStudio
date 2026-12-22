@@ -42,7 +42,8 @@ enum CalmCover {
                 for x in 0..<w {
                     a[y * w + x] = s / side
                     let new = min(x + r + 1, w - 1), old = max(x - r, 0)
-                    s += at(new, y); s -= at(old, y)
+                    let change: SIMD4<Float> = at(new, y) - at(old, y)
+                    s += change
                 }
             }
             for x in 0..<w {
@@ -51,7 +52,8 @@ enum CalmCover {
                 for y in 0..<h {
                     b[y * w + x] = s / side
                     let new = min(y + r + 1, h - 1) * w + x, old = max(y - r, 0) * w + x
-                    s += a[new]; s -= a[old]
+                    let change: SIMD4<Float> = a[new] - a[old]
+                    s += change
                 }
             }
             var n: UInt32 = 1
