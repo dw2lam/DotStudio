@@ -202,7 +202,7 @@ struct MusicSettingsSection: View {
                 SettingsNote(presence.menuBarMode
                     ? "DotStudio has to be running to know what's playing — closing its window keeps it in the menu bar."
                     : "DotStudio has to be running to know what's playing. With Keep running in the menu bar off, closing its window quits DotStudio — unless a live wallpaper is playing — and the screensaver stops showing what's playing.")
-                SettingsNote("Song details come from the players on this Mac. When a player doesn't hand over the cover, DotStudio looks it up in Spotify's or Apple's public catalog — only the song's ID, or its artist and album, is sent.")
+                SettingsNote("Song details come from the players on this Mac. When a player doesn't hand over the cover, DotStudio looks it up in Spotify's or Apple's public catalog. Only the song's ID, or its artist and album (its title when there's no album), is sent.")
             }
         }
         .onAppear { now.refreshAutomation() }
