@@ -182,7 +182,7 @@ struct Beat {
     let notch: Int, of: Int
 }
 /// The styles that get time to play; the knob clicks quickly past the rest.
-let heroes: [LyricsStyle: Double] = [.drift: 1.6, .stack: 1.6, .zoom: 1.0, .tiles: 1.0, .orbit: 1.3, .web: 0.9, .constellation: 1.3, .thread: 1.6, .payments: 1.3,
+let heroes: [LyricsStyle: Double] = [.drift: 1.6, .stack: 1.6, .zoom: 1.0, .tiles: 1.0, .orbit: 1.3, .web: 0.9, .constellation: 1.0, .sky: 1.8, .thread: 1.6, .payments: 1.3,
                                      .walk: 1.8, .notices: 1.5]
 let placeStyle = LyricsStyle.drift
 let beats: [Beat] = {

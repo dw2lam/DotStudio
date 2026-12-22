@@ -28,7 +28,7 @@ the app. Native, local, free.
 
 ## Features
 
-- **Lyrics.** *New in 1.8.* Every word of the song you're playing, lit as it's sung, in 17 styles, on
+- **Lyrics.** *Redrawn in 1.9.* Every word of the song you're playing, lit as it's sung, in 18 styles, on
   your screensaver, lock screen or desktop. [More below](#music-spotify--apple-music).
 - **Span across displays.** One wallpaper or screensaver stretched across all your
   screens, sized to their real physical size so the picture lines up from one to the next. Or play
@@ -187,8 +187,8 @@ song stays for 5 minutes (or 1, or 15).
 - **Show music**: **Off**, **Compact** (the default; any corner, the middle of the top or bottom
   edge, or the centre, in a size you pick), **Full Screen** in an **Album**, **Stage** or **Cover**
   layout, over the album's living art or over your screensaver, softly blurred, or **Lyrics**.
-- **Lyrics**: the words, lit as they're sung, in 17 styles: moving type (Drift, Lens, Stack), the
-  album cover (Zoom Blur, Expand, Repeat, Close-Up, Slices, Orbit), pictures the words draw (Terminal, Branch, Web, Constellation) and phone screens (Messages,
+- **Lyrics**: the words, lit as they're sung, in 18 styles: moving type (Drift, Lens, Stack), the
+  album cover (Zoom Blur, Expand, Repeat, Close-Up, Slices, Orbit), pictures the words draw (Terminal, Branch, Web, Constellation, Sky) and phone screens (Messages,
   Payments, Walk, Notifications). Pick what's behind them, the size and, where the style uses them,
   the font, the colours (the album cover's, or your own) and word icons. Words early or late? Nudge
   that song's timing in **Settings › Music** while it plays. A song without lyrics shows as Album.

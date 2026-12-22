@@ -5,7 +5,9 @@
 ![Turning a knob through the redrawn lyrics styles, then the lock screen and the desktop](https://dotstudio.davidlam.online/media/whatsnew/1.9.0.webp)
 
 ### New
-- **Lyrics follow the song.** All 17 styles now react to held notes, the chorus and long breaks, each
+- **Sky,** a new lyrics style. Each word gathers out of a soft, slow sky as it's sung, and every
+  finished line drifts off to become one of its clouds.
+- **Lyrics follow the song.** All 18 styles react to held notes, the chorus and long breaks, each
   in its own way. In Drift, a held word grows out of the wall and the chorus fills it.
 - **Five styles redrawn to look like the real thing:**
   - **Messages:** bubbles in a phone's own proportions, with typing dots and Delivered.
