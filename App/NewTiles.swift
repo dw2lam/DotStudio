@@ -19,7 +19,6 @@ struct NewTile: View {
 
 struct NewTileFace: View {
     @Environment(\.console) private var console
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledLength(relativeTo: .body) private var circle: CGFloat = 40
     let title: String
     let symbol: String

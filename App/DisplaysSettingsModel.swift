@@ -104,9 +104,6 @@ final class DisplaySetupCenter: ObservableObject {
         DisplayRoster.shared.displays.map { DisplaySetups.Connected($0.key, $0.name, builtIn: $0.isBuiltIn) }
     }
 
-    /// The library, for Settings' sidebar (whether the Displays pane shows).
-    var libraryForPane: Library? { model?.library }
-
     /// The setup for the connected displays now (nil before the first sync, or without displays).
     var current: DisplaySetup? {
         guard let model else { return nil }
@@ -385,15 +382,6 @@ final class DisplaySetupCenter: ObservableObject {
         edit { s in
             guard let i = s.spans.firstIndex(where: { $0.id == id }) else { return }
             change(&s.spans[i])
-        }
-    }
-
-    /// Unlink: every member plays on its own again (its own settings, else the same as the others).
-    func unlinkSpan(_ id: UUID) {
-        if arranging == id { closeArrangement() }
-        edit { s in
-            guard let g = s.spans.first(where: { $0.id == id }) else { return }
-            for m in g.members { s.removeFromSpan(m.key) }
         }
     }
 

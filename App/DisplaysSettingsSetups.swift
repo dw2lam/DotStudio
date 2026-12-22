@@ -51,7 +51,6 @@ struct SetupsSection: View {
 /// menu with Rename… and Delete…. A click does nothing.
 private struct SetupRow: View {
     @ObservedObject private var center = DisplaySetupCenter.shared
-    @Environment(\.consoleSettings) private var console
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let setup: DisplaySetup
     let isCurrent: Bool

@@ -101,7 +101,7 @@ final class AppModel: ObservableObject {
     init() {
         switch store.loadLibrary() {
         case .loaded(let loaded):
-            let (migrated, retirement) = AppModel.migrateReporting(
+            let (migrated, retirement) = AppModel.migrate(
                 loaded, wallpaperPick: WallpaperController.pickedPresetID(storeDir: store.baseDir),
                 wallpaperPins: WallpaperController.pinnedPresetIDs(storeDir: store.baseDir))
             library = migrated
@@ -256,13 +256,11 @@ final class AppModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 
-    /// Bring a library written by an older build up to date (every launch; idempotent).
-    static func migrate(_ lib: Library) -> Library { migrateReporting(lib).library }
-
-    /// migrate, plus what the 1.4.2 retirement did (nil: it had already run on this library).
+    /// Bring a library written by an older build up to date (every launch; idempotent), and say
+    /// what the 1.4.2 retirement did (nil: it had already run on this library).
     /// `wallpaperPick`: the live wallpaper's own style (wallpaper.json), so the 1.4.5 Tidewater
     /// fold knows it was in use there too.
-    static func migrateReporting(_ lib: Library, wallpaperPick: UUID? = nil, wallpaperPins: [UUID] = [])
+    static func migrate(_ lib: Library, wallpaperPick: UUID? = nil, wallpaperPins: [UUID] = [])
         -> (library: Library, retirement: DefaultPresets.Retirement?) {
         var lib = lib
         if lib.version < 2 {
@@ -417,7 +415,7 @@ final class AppModel: ObservableObject {
         var result: Library
         switch store.loadLibrary() {
         case .loaded(let before):
-            let (migrated, retirement) = migrateReporting(
+            let (migrated, retirement) = migrate(
                 before, wallpaperPick: WallpaperController.pickedPresetID(storeDir: store.baseDir),
                 wallpaperPins: WallpaperController.pinnedPresetIDs(storeDir: store.baseDir))
             result = migrated
