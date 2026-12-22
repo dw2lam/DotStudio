@@ -1,4 +1,5 @@
-//  setup-guide-check — checks App/SetupGuideStore.swift (see run.sh). Read-only throughout.
+//  setup-guide-check — checks App/SetupGuideStore.swift and how App/Installer.swift updates the
+//  installed saver (see run.sh). Writes only to a temporary folder of its own.
 
 import AppKit
 
@@ -218,6 +219,81 @@ check(!AppLocation.shouldOfferMove(bundlePath: "/Users/me/Developer/DotStudio/bu
 check(AppLocation.shouldOfferMove(bundlePath: "/ApplicationsOld/DotStudio.app", home: home), "location: a look-alike folder → offer the move")
 check(AppLocation.shouldOfferMove(bundlePath: "/Users/me/Applications Backup/DotStudio.app", home: home),
       "location: ~/Applications Backup → offer the move")
+
+// MARK: Updating the installed saver (temporary folders only)
+
+do {
+    let fm = FileManager.default
+    let base = fm.temporaryDirectory.appendingPathComponent("saver-update-\(UUID().uuidString)")
+    let folder = base.appendingPathComponent("Screen Savers")
+    let installed = folder.appendingPathComponent("DotStudio.saver")
+    /// A small saver bundle with this build number; `film` is its last file.
+    func saver(_ build: String, at url: URL) throws {
+        try fm.createDirectory(at: url.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: url.appendingPathComponent("Contents/Resources"), withIntermediateDirectories: true)
+        try PropertyListSerialization.data(fromPropertyList: ["CFBundleVersion": build, "CFBundleExecutable": "DotStudio"], format: .xml, options: 0)
+            .write(to: url.appendingPathComponent("Contents/Info.plist"))
+        try Data(build.utf8).write(to: url.appendingPathComponent("Contents/MacOS/DotStudio"))
+        try Data(build.utf8).write(to: url.appendingPathComponent("Contents/Resources/film"))
+    }
+    /// The build number every file of the installed saver has; nil when they differ or one is missing.
+    func whole() -> String? {
+        let film = try? String(contentsOf: installed.appendingPathComponent("Contents/Resources/film"), encoding: .utf8)
+        let code = try? String(contentsOf: installed.appendingPathComponent("Contents/MacOS/DotStudio"), encoding: .utf8)
+        let info = NSDictionary(contentsOf: installed.appendingPathComponent("Contents/Info.plist"))?["CFBundleVersion"] as? String
+        return film == code && code == info ? info : nil
+    }
+    func alone() -> Bool { (try? fm.contentsOfDirectory(atPath: folder.path)) == ["DotStudio.saver"] }
+
+    let old = base.appendingPathComponent("old.saver"), new = base.appendingPathComponent("new.saver")
+    try saver("9", at: old); try saver("10", at: new)
+    try Installer.replace(installed, with: old)
+    check(whole() == "9" && alone(), "saver: a first install, nothing left beside it")
+    check(Installer.isOutdated(installed, bundled: new) && !Installer.isOutdated(installed, bundled: old), "saver: 9 is older than 10, not than itself")
+
+    // A copy that fails part-way: one file can't be read
+    let film = new.appendingPathComponent("Contents/Resources/film").path
+    chmod(film, 0)
+    var failed = false
+    do { try Installer.replace(installed, with: new) } catch { failed = true }
+    check(failed && whole() == "9" && alone(), "saver: the copy fails → the old one stays whole, nothing left beside it")
+    check(Installer.isOutdated(installed, bundled: new), "saver: …and the next launch tries again")
+    chmod(film, 0o644)
+
+    // A bundle without its code is never swapped in
+    let broken = base.appendingPathComponent("broken.saver")
+    try saver("11", at: broken)
+    try fm.removeItem(at: broken.appendingPathComponent("Contents/MacOS/DotStudio"))
+    failed = false
+    do { try Installer.replace(installed, with: broken) } catch { failed = true }
+    check(failed && whole() == "9" && alone(), "saver: an incomplete new one is refused, the old one stays")
+
+    // Leftovers of a copy that was cut short, a downloaded app's quarantine mark, attributes of the old one
+    try saver("8", at: folder.appendingPathComponent(".DotStudio.saver.new"))
+    let mark = "0081;00000000;Safari;"
+    setxattr(new.path, "com.apple.quarantine", mark, mark.utf8.count, 0, 0)
+    setxattr(installed.path, "com.example.old", "x", 1, 0, 0)
+    try Installer.replace(installed, with: new)
+    check(whole() == "10" && alone(), "saver: updated to 10 over a leftover copy")
+    check(getxattr(installed.path, "com.apple.quarantine", nil, 0, 0, 0) < 0 && getxattr(installed.path, "com.example.old", nil, 0, 0, 0) < 0,
+          "saver: no quarantine mark, nothing kept from the old one")
+
+    // Half a saver (an update that broke off): replaced, whatever its version
+    try fm.removeItem(at: installed.appendingPathComponent("Contents/Info.plist"))
+    check(Installer.isOutdated(installed, bundled: new), "saver: half a bundle counts as outdated")
+    try Installer.replace(installed, with: new)
+    check(whole() == "10", "saver: …and is made whole again")
+
+    // A developer's link gives way to a copy; what it pointed at stays
+    try fm.removeItem(at: installed)
+    try fm.createSymbolicLink(at: installed, withDestinationURL: old)
+    try Installer.replace(installed, with: new)
+    check(whole() == "10" && (try? fm.destinationOfSymbolicLink(atPath: installed.path)) == nil
+          && fm.fileExists(atPath: old.appendingPathComponent("Contents/Info.plist").path), "saver: a link is replaced by a copy")
+    try? fm.removeItem(at: base)
+} catch {
+    check(false, "saver update: \(error)")
+}
 
 print(failures == 0 ? "all checks passed" : "\(failures) check(s) FAILED")
 exit(failures == 0 ? 0 : 1)

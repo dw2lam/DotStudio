@@ -82,15 +82,15 @@ enum Installer {
 
     /// After an app update the user's installed .saver is stale — replace it when the
     /// bundled copy is newer. The old code keeps running until legacyScreenSaver next
-    /// relaunches; that's fine for a screensaver.
+    /// relaunches; that's fine for a screensaver. When it can't be replaced, the old one
+    /// stays and the next launch tries again.
     static func reinstallIfOutdated() {
-        guard isInstalled,
-              let bundledURL = bundledSaverURL,
-              let bundled = Bundle(url: bundledURL)?.infoDictionary?["CFBundleVersion"] as? String,
-              let installed = Bundle(url: installedURL)?.infoDictionary?["CFBundleVersion"] as? String,
-              bundled.compare(installed, options: .numeric) == .orderedDescending
-        else { return }
-        if case .success = install() {
+        guard isInstalled, let bundledURL = bundledSaverURL,
+              isOutdated(installedURL, bundled: bundledURL) else { return }
+        switch install() {
+        case .failure(let error):
+            NSLog("DotStudio: the screensaver wasn't updated: \(error.localizedDescription)")
+        case .success:
             // macOS keeps the old saver code loaded until its host restarts; the
             // user is in the app, not the screensaver, so restart it now.
             let p = Process()
@@ -100,32 +100,65 @@ enum Installer {
         }
     }
 
+    /// True when the saver at `installed` is older than `bundled`, or not whole (an update that
+    /// broke off).
+    static func isOutdated(_ installed: URL, bundled: URL) -> Bool {
+        guard let new = build(of: bundled) else { return false }
+        guard let old = build(of: installed) else { return true }
+        return new.compare(old, options: .numeric) == .orderedDescending
+    }
+
+    /// A saver's build number, read from disk; nil when its Info.plist or its code is missing.
+    private static func build(of saver: URL) -> String? {
+        let contents = saver.appendingPathComponent("Contents")
+        guard let info = NSDictionary(contentsOf: contents.appendingPathComponent("Info.plist")),
+              let code = info["CFBundleExecutable"] as? String,
+              FileManager.default.fileExists(atPath: contents.appendingPathComponent("MacOS/\(code)").path)
+        else { return nil }
+        return info["CFBundleVersion"] as? String
+    }
+
     @discardableResult
     static func install() -> Result<URL, Error> {
         guard let src = bundledSaverURL else {
             return .failure(NSError(domain: "DotStudio", code: 1,
                                     userInfo: [NSLocalizedDescriptionKey: "Bundled screensaver not found in app."]))
         }
-        let fm = FileManager.default
-        let dst = installedURL
         do {
-            try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if fm.fileExists(atPath: dst.path) { try fm.removeItem(at: dst) }
-            try fm.copyItem(at: src, to: dst)
-            // The copy keeps a downloaded app's quarantine mark; the user already approved the app
-            // it came out of (as MoveToApplications does for the app itself).
-            if getxattr(dst.path, "com.apple.quarantine", nil, 0, 0, XATTR_NOFOLLOW) >= 0 {
-                let p = Process()
-                p.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
-                p.arguments = ["-dr", "com.apple.quarantine", dst.path]
-                try? p.run()
-                p.waitUntilExit()
-            }
+            try replace(installedURL, with: src)
             refreshPipelineArchive()
-            return .success(dst)
+            return .success(installedURL)
         } catch {
             return .failure(error)
         }
+    }
+
+    /// Puts a copy of `src` at `dst`, all or nothing: copied beside it and checked, then swapped
+    /// in. If anything fails before that (a full disk), the saver at `dst` stays as it was.
+    static func replace(_ dst: URL, with src: URL) throws {
+        let fm = FileManager.default
+        let folder = dst.deletingLastPathComponent()
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let staged = folder.appendingPathComponent(".\(dst.lastPathComponent).new")   // no .saver: never listed
+        try? fm.removeItem(at: staged)   // left by a copy that was cut short
+        defer { try? fm.removeItem(at: staged) }
+        try fm.copyItem(at: src, to: staged)
+        // The copy keeps a downloaded app's quarantine mark; the user already approved the app
+        // it came out of (as MoveToApplications does for the app itself).
+        if getxattr(staged.path, "com.apple.quarantine", nil, 0, 0, XATTR_NOFOLLOW) >= 0 {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
+            p.arguments = ["-dr", "com.apple.quarantine", staged.path]
+            try? p.run()
+            p.waitUntilExit()
+        }
+        guard let copied = build(of: staged), copied == build(of: src) else {
+            throw NSError(domain: "DotStudio", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey: "The screensaver couldn't be copied completely."])
+        }
+        // A link there (a developer's) gives way to the copy; replaceItemAt would refuse it.
+        if (try? fm.destinationOfSymbolicLink(atPath: dst.path)) != nil { try fm.removeItem(at: dst) }
+        _ = try fm.replaceItemAt(dst, withItemAt: staged, options: .usingNewMetadataOnly)
     }
 
     private static let archiveQueue = DispatchQueue(label: "DotStudio.pipelineArchive", qos: .utility)
