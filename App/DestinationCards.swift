@@ -2270,6 +2270,9 @@ struct WallpaperCard: View {
                 Motion.run {
                     if controller.followsScreensaver {
                         controller.setFollowsScreensaver(true)
+                    } else if controller.settings.presetID.flatMap(model.preset) != nil {
+                        // Off keeps the pick (and the displays' own): on again, not a new pick.
+                        controller.setEnabled(true)
                     } else if let id = lastOwn ?? driver?.id ?? model.library.presets.first?.id {
                         slot.set(id)
                     }
