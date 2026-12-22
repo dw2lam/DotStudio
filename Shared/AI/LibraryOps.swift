@@ -24,7 +24,7 @@ struct DisplayEntry: Equatable {
 }
 
 /// The live wallpaper fields an assistant's requests change — the app's WallpaperSettings
-/// (App/WallpaperPower.swift) has these and more (frame rate, quality, the lock-screen picture);
+/// (App/WallpaperSettings.swift) has these and more (frame rate, quality, the lock-screen picture);
 /// dotstudio-mcp keeps wallpaper.json as loose JSON and merges these back (`merged(into:)`), so
 /// fields this build doesn't know survive.
 struct WallpaperChoice: Equatable {
@@ -73,7 +73,7 @@ struct WallpaperChoice: Equatable {
         return o
     }
 
-    // MARK: Pure picks (App/WallpaperPower.swift's WallpaperPick forwards here)
+    // MARK: Pure picks (App/WallpaperPick.swift's WallpaperPick forwards here)
 
     /// The shared pick: the chosen style — or, while following the screensaver, what the
     /// screensaver's lineup shows now. nil = none (no pick, or the pick was deleted).

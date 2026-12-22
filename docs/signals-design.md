@@ -22,7 +22,7 @@ condition … other people should be able to add their own conditional options."
    merge (it appends DSWeather fields: storm, gust, condition) before claiming slots.
 5. What plays: Shared/Playback.swift (pure function of Library): display pin > day/night
    ScheduleSpec > RotationSpec > activeID. Callers: Saver/DotSaverView.reload() (~1 Hz),
-   Destinations.nowPlayingID, WallpaperPick.shared/preset (App/WallpaperPower.swift),
+   Destinations.nowPlayingID, WallpaperPick.shared/preset (App/WallpaperPick.swift),
    App/DisplayStyles.swift, MCP get_started/list_displays, Library.screensaverLineup.
 6. MCP edits: MCP/LibraryAccess.perform (StoreLock) → BridgeRequest to the running app
    (App/AIBridgeHost.handle: AppModel + AINoticePanel with Undo) or LibraryExecutor.run offline.
