@@ -1,5 +1,5 @@
 //  Tools.swift — the DotStudio MCP tools: orientation, guides, catalog, styles, previews,
-//  what plays. Custom scenes and film live in ToolsCustom.swift.
+//  what plays. Custom scenes live in ToolsCustom.swift, film in ToolsFilm.swift.
 
 import CoreGraphics
 import Foundation

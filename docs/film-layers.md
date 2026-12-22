@@ -1,7 +1,7 @@
 # Film light layers (format v1, DotStudio 1.6 — film engine 1.1)
 
 The contract between the Blender film toolkit (tools/film, which renders layered packages) and the
-`film` engine (Shared/CustomFilm.swift + Shared/Engines/film, which plays them).
+`film` engine (Shared/CustomFilm.swift, FilmLayers.swift + Shared/Engines/film, which plays them).
 
 ## Idea
 
