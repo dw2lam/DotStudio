@@ -544,7 +544,7 @@ private struct MusicSettingsNowPlaying: View {
     var body: some View {
         ReflowStack(rowAlignment: .center, columnAlignment: .trailing, spacing: layout.itemGap) {
             HStack(alignment: .center, spacing: layout.iconGap) {
-                MusicArtThumb(image: now.artwork, palette: now.state.palette ?? [], side: art)
+                MusicArtThumb(image: now.artwork, side: art)
                 VStack(alignment: .leading, spacing: layout.labelGap) {
                     Text(now.title)
                         .settingsText(.bodyEmphasis)

@@ -322,11 +322,11 @@ enum MusicDemo {
 
 // MARK: - Shared views
 
-/// The current track's cover (or a drawn stand-in) as a small rounded square.
+/// The current track's cover (or MissingCover) as a small rounded square.
 struct MusicArtThumb: View {
     let image: CGImage?
-    var palette: [RGBA] = []
     let side: CGFloat
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: max(side * 0.16, 3), style: .continuous)
@@ -337,11 +337,11 @@ struct MusicArtThumb: View {
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fill)
             } else {
-                ZStack {
-                    LinearGradient(colors: placeholderColors, startPoint: .topLeading, endPoint: .bottomTrailing)
-                    Image(systemName: "music.note")
-                        .font(.system(size: side * 0.42, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.75))
+                Canvas { c, size in
+                    c.withCGContext { g in
+                        g.translateBy(x: 0, y: size.height); g.scaleBy(x: 1, y: -1)
+                        MissingCover.draw(g, side: size.width, dark: scheme == .dark)
+                    }
                 }
             }
         }
@@ -349,11 +349,6 @@ struct MusicArtThumb: View {
         .clipShape(shape)
         .overlay(shape.strokeBorder(.primary.opacity(0.10)))
         .accessibilityHidden(true)
-    }
-
-    private var placeholderColors: [Color] {
-        if let a = palette.first, let b = palette.last { return [Color(a), Color(b)] }
-        return [Color.pink.opacity(0.8), Color.purple.opacity(0.8)]
     }
 }
 

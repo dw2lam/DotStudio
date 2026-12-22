@@ -5,7 +5,7 @@ set -e
 ROOT="${0:A:h:h:h}"
 BIN="${LYRICS_SHOTS_BUILD:-$ROOT/.dd/lyrics-shots-quick}"
 mkdir -p "$BIN"
-SRC=("$ROOT"/Shared/Music/LyricScene.swift "$ROOT"/Shared/Music/LyricsScene*.swift "$ROOT"/Shared/Music/{LyricsDemo,LyricsFeel,LyricsIcons,LyricsSpec,LyricsTitle,LyricsTrack}.swift
+SRC=("$ROOT"/Shared/Music/LyricScene.swift "$ROOT"/Shared/Music/LyricsScene*.swift "$ROOT"/Shared/Music/{MissingCover,LyricsDemo,LyricsFeel,LyricsIcons,LyricsSpec,LyricsTitle,LyricsTrack}.swift
      "$ROOT"/tools/lyrics-shots/*.swift)
 if [[ ! -x "$BIN/lyrics-shots" || -n "$(find $SRC -newer "$BIN/lyrics-shots" -print -quit)" ]]; then
   { echo "import AppKit"; echo "import simd"

@@ -989,7 +989,7 @@ private struct NowPlayingLine: View {
     /// Automation fix-it as an orange key.
     private var consoleLine: some View {
         HStack(spacing: Space.xs) {
-            MusicArtThumb(image: now.artwork, palette: now.state.palette ?? [], side: musicArt)
+            MusicArtThumb(image: now.artwork, side: musicArt)
             (Text(now.title).foregroundColor(ConsoleInk.ink)
                 + Text(now.artist.isEmpty ? "" : " \u{2014} \(now.artist)").foregroundColor(ConsoleInk.legend))
                 .textRole(.consoleBodySmall)
@@ -1034,7 +1034,7 @@ private struct NowPlayingLine: View {
 
     private var classicLine: some View {
         HStack(spacing: layout.controlGap) {
-            MusicArtThumb(image: now.artwork, palette: now.state.palette ?? [], side: musicArt)
+            MusicArtThumb(image: now.artwork, side: musicArt)
             (Text(now.title).fontWeight(.medium)
                 + Text(now.artist.isEmpty ? "" : " \u{2014} \(now.artist)").foregroundColor(PanelInk.secondary))
                 .textRole(.callout)

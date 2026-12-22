@@ -394,15 +394,7 @@ enum PhoneKit {
                 g.draw(art, in: CGRect(x: (side - w * k) / 2, y: (side - h * k) / 2, width: w * k, height: h * k))
                 return
             }
-            let a = c.colors.highlight.mixed(.black, 0.25), b = (c.colors.accent ?? c.colors.highlight).mixed(.black, 0.62)
-            if let fall = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: [a.cg, b.cg] as CFArray, locations: nil) {
-                g.drawLinearGradient(fall, start: CGPoint(x: 0, y: side), end: CGPoint(x: side, y: 0), options: [])
-            }
-        }
-        if c.artwork == nil {
-            let note = symbol("music.note", box: side * 0.5, color: RGBA(1, 1, 1, 0.92), scale: c.scale)
-            note.position = CGPoint(x: side / 2, y: side / 2)
-            l.addSublayer(note)
+            MissingCover.draw(g, side: side)
         }
         return l
     }

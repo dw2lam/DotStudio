@@ -350,10 +350,6 @@ struct MusicDisplay {
         playing = state?.isPlaying ?? false
     }
 
-    /// The artwork palette, worked out only where a placeholder needs it: without the writer's,
-    /// it's extracted by drawing the artwork, and a display is made every second.
-    var palette: [RGBA] { MusicSnapshot(state: state, artwork: art).palette }
-
     var trackKey: String { state?.trackID ?? "\(title)\u{1F}\(artist)\u{1F}\(album)" }
 
     /// A stream (no duration) has no bar.
@@ -625,7 +621,7 @@ private final class MusicOverlayGroup: CALayer {
 
     // MARK: Artwork
 
-    /// Artwork (or a placeholder) at `r`, with a soft two-layer shadow (a faint contact shadow
+    /// Artwork (or MissingCover) at `r`, with a soft two-layer shadow (a faint contact shadow
     /// and a wide, low one); `radius` as a fraction of the side.
     private func addArt(_ d: MusicDisplay, _ r: CGRect, radius: CGFloat, shadow: CGFloat) {
         let side = min(r.width, r.height)
@@ -672,7 +668,7 @@ private final class MusicOverlayGroup: CALayer {
         if let art = d.art {
             img.contents = MusicArtwork.scaled(art, side: px)
         } else {
-            img.contents = MusicArtwork.placeholder(side: px, palette: d.palette, idle: false)
+            img.contents = MissingCover.image(side: px)
         }
         face.addSublayer(img)
         artFace = face
@@ -1270,7 +1266,7 @@ enum MusicScrim {
     }
 
     /// Drop the cached bitmaps (the saver's teardown).
-    static func purge() { cache.removeAll() }
+    static func purge() { cache.removeAll(); MissingCover.purge() }
     private static var cache: [(w: Int, h: Int, image: CGImage)] = []
 }
 
@@ -1335,7 +1331,7 @@ enum MusicArtwork {
 
     /// Drop the cached bitmaps (the saver calls this when it tears down: the host process
     /// outlives every activation, and a 5K cover is ~8 MB).
-    static func purge() { cache.removeAll() }
+    static func purge() { cache.removeAll(); MissingCover.purge() }
 
     /// The art aspect-filled into a few pixels: smoothly upscaled, a soft blur of its colours.
     private static func backdrop(_ art: CGImage) -> CGImage? {
@@ -1351,52 +1347,4 @@ enum MusicArtwork {
 
     private struct Entry { let art: CGImage; let side: Int; let image: CGImage }
     private static var cache: [Entry] = []
-
-    /// A designed stand-in: a soft gradient (the track's palette, or a quiet neutral when
-    /// idle) with a music note.
-    static func placeholder(side: Int, palette: [RGBA], idle: Bool) -> CGImage? {
-        guard side > 0, let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
-                                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        let s = CGFloat(side)
-        let top: CGColor, bottom: CGColor
-        if idle || palette.isEmpty {
-            top = CGColor(gray: 1, alpha: idle ? 0.10 : 0.16)
-            bottom = CGColor(gray: 1, alpha: idle ? 0.04 : 0.07)
-        } else {
-            let a = palette.first!, b = palette.last!
-            top = CGColor(srgbRed: a.r * 0.85, green: a.g * 0.85, blue: a.b * 0.85, alpha: 1)
-            bottom = CGColor(srgbRed: b.r * 0.6, green: b.g * 0.6, blue: b.b * 0.6, alpha: 1)
-        }
-        if let g = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: [top, bottom] as CFArray,
-                              locations: [0, 1]) {
-            ctx.drawLinearGradient(g, start: CGPoint(x: 0, y: s), end: CGPoint(x: s * 0.4, y: 0), options: [])
-        }
-        // The note, tinted.
-        let pt = s * 0.30
-        if let sym = NSImage(systemSymbolName: "music.note", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: pt, weight: .regular)),
-           let glyph = tinted(sym, color: CGColor(gray: 1, alpha: idle ? 0.30 : 0.55)) {
-            let gw = CGFloat(glyph.width), gh = CGFloat(glyph.height)
-            let k = min(pt * 1.25 / max(gw, gh), 10)
-            ctx.draw(glyph, in: CGRect(x: (s - gw * k) / 2, y: (s - gh * k) / 2, width: gw * k, height: gh * k))
-        }
-        return ctx.makeImage()
-    }
-
-    private static func tinted(_ img: NSImage, color: CGColor) -> CGImage? {
-        var r = CGRect(origin: .zero, size: img.size)
-        guard let cg = img.cgImage(forProposedRect: &r, context: nil, hints: nil) else { return nil }
-        let w = cg.width * 2, h = cg.height * 2
-        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
-                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        let rect = CGRect(x: 0, y: 0, width: w, height: h)
-        ctx.interpolationQuality = .high
-        ctx.draw(cg, in: rect)
-        ctx.setBlendMode(.sourceIn)
-        ctx.setFillColor(color)
-        ctx.fill(rect)
-        return ctx.makeImage()
-    }
 }
