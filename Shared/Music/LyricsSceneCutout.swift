@@ -835,7 +835,7 @@ final class TilesLyricScene: LyricScene {
 ///
 /// The words have strips of their own: under each word the strips it's on turn to the cover's dark side, from the
 /// foot of the screen up to the word, or from its edge out to it, and the rest of the picture is left alone. Each word
-/// is cut once and closes as it lands; a held note opens it, and its strips, again, and snaps shut when it's let go. The chorus has more and narrower
+/// is cut once and closes as it lands; a held one stays whole and swells while its strips pull out round it. The chorus has more and narrower
 /// strips that beat with the words. In a break the cover is whole, and a blade crosses it, cutting it open for the next line.
 final class SlicesLyricScene: LyricScene {
     /// One line's way of cutting the picture.
@@ -858,7 +858,7 @@ final class SlicesLyricScene: LyricScene {
         let layer = CALayer(), block: CutBlock, cuts: Cuts
         var bars: [Bar] = []
         /// Each word's two halves (or its one piece), and which way each goes.
-        var pieces: [[(layer: CAShapeLayer, way: CGFloat, above: Bool)]] = []
+        var pieces: [[(layer: CAShapeLayer, way: CGFloat)]] = []
         /// Over the desktop: each word's own shade.
         var halos: [CALayer] = []
         init(_ b: CutBlock, _ c: Cuts) { block = b; cuts = c }
@@ -1135,7 +1135,7 @@ final class SlicesLyricScene: LyricScene {
     }
 
     /// A word in two along the strip edge nearest its middle: one clean cut.
-    private func halves(_ o: LyricsText.Outline, _ at: CGPoint, _ r: Row) -> [(layer: CAShapeLayer, way: CGFloat, above: Bool)] {
+    private func halves(_ o: LyricsText.Outline, _ at: CGPoint, _ r: Row) -> [(layer: CAShapeLayer, way: CGFloat)] {
         let k = r.block.size / CutBlock.ref, v = r.cuts.vertical, polygons = Self.flat(o.path, CGAffineTransform(a: k, b: 0, c: 0, d: k, tx: at.x, ty: at.y))
         var lo = CGFloat.infinity, hi = -CGFloat.infinity
         for g in polygons { for q in g { let x = v ? q.x : q.y; lo = min(lo, x); hi = max(hi, x) } }
@@ -1156,7 +1156,7 @@ final class SlicesLyricScene: LyricScene {
             l.contentsScale = context.scale
             l.isHidden = true
             r.layer.addSublayer(l)
-            return (l, above ? way : -way, above)
+            return (l, above ? way : -way)
         }
     }
 
@@ -1238,6 +1238,9 @@ final class SlicesLyricScene: LyricScene {
             let color = done <= 0 ? cBright : done >= 1 ? cText : bright.mixed(colors.text, done).cg
             let since = t - word.start, a = LyricsEase.smooth(since / (still ? 0.25 : 0.09)) * here
             if !r.halos.isEmpty { Cut.set(r.halos[k], a) }
+            // Held, a word stays whole and swells while the picture pulls apart round it: a cut left open in it reads as struck out.
+            let grow = !still && held?.word == k ? 1 + 0.075 * CGFloat(pull) : 1, b = r.block
+            let mid = CGPoint(x: b.origins[k].x + b.width(k) / 2, y: b.origins[k].y + 0.35 * f)
             for q in r.pieces[k] {
                 Cut.set(q.layer, a)
                 guard since > 0 else { continue }
@@ -1245,12 +1248,11 @@ final class SlicesLyricScene: LyricScene {
                 var off: CGFloat = 0
                 if !still {
                     off = q.way * f * (0.34 * CGFloat(1 - LyricsEase.spring(since, response: 0.30, damping: 0.86)) + 0.30 * out)
-                    // (Along the cut: opened across it, a word cut lengthwise reads as struck out.)
-                    if held?.word == k { off += (v ? 0.09 : 0.065) * f * q.way * CGFloat(pull) }
                 }
                 if abs(off) < 0.05 { off = 0 }
-                let at = v ? CGPoint(x: 0, y: off) : CGPoint(x: off, y: 0)
+                let at = CGPoint(x: mid.x * (1 - grow) + (v ? 0 : off), y: mid.y * (1 - grow) + (v ? off : 0)), size = CGAffineTransform(scaleX: grow, y: grow)
                 if q.layer.position != at { q.layer.position = at }
+                if q.layer.affineTransform() != size { q.layer.setAffineTransform(size) }
             }
         }
     }
