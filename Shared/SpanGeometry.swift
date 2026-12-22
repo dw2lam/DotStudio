@@ -112,9 +112,6 @@ struct SpanLayout: Equatable {
     /// The display that carries Full Screen / Compact music's foreground (SpanGeometry.musicKey).
     var musicKey: String?
 
-    /// canvas width / height.
-    var canvasAspect: Double { Double(canvasMM.width / max(canvasMM.height, 1e-9)) }
-
     func member(_ key: String) -> Member? { members.first { $0.key == key } }
 
     /// What MetalRenderer.span needs to draw `key`'s part (nil: not a member).
