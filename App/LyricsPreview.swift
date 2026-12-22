@@ -16,7 +16,8 @@ extension LyricsStyle {
         case .drift, .stack, .zoom, .expand, .tiles, .roam, .slices, .orbit: return 7.4
         case .lens: return 4.7
         case .terminal, .branch, .web, .constellation: return 10.7
-        case .thread, .payments, .walk, .notices: return 17.2
+        case .thread: return 17.2
+        case .payments, .walk, .notices: return 20.2
         }
     }
 
@@ -313,7 +314,8 @@ final class LyricsStills: ObservableObject {
 
     static func draw(_ look: LyricsLook, _ song: LyricsSong) -> CGImage? {
         guard let track = song.track else { return nil }
-        let context = look.context(song, size: size, scale: scale, reduceMotion: true)
+        // (Without motion a phone's screen fills a page at a time: too often one line on its own.)
+        let context = look.context(song, size: size, scale: scale, reduceMotion: look.style.family != .phone)
         let s = LyricScene.make(look.style, track: track, context: context)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
