@@ -125,36 +125,35 @@ extension Library {
 
 extension Library {
     /// Undo one change an assistant made to what plays (`before` → `after`): only what it changed
-    /// goes back; whatever the user did since stays.
+    /// goes back, and only where the user hasn't changed it again since (JSONValue.undo).
     mutating func takeBack(_ before: Library, _ after: Library) {
-        var lib = self
-        func back<T: Equatable>(_ field: WritableKeyPath<Library, T>) {
-            if before[keyPath: field] != after[keyPath: field] { lib[keyPath: field] = before[keyPath: field] }
-        }
-        back(\.activeID); back(\.rotation); back(\.schedule)
+        let now = self
+        activeID = JSONValue.undo(before.activeID, after.activeID, now: now.activeID)
+        rotation = JSONValue.undo(before.rotation, after.rotation, now: now.rotation)
+        schedule = JSONValue.undo(before.schedule, after.schedule, now: now.schedule)
         // A display's own style is kept in its pin, its setup and the display itself.
-        back(\.displayStyles); back(\.displaySetups); back(\.knownDisplays); back(\.displayPrefs)
-        lib.rules = Self.takenBack(lib.rules, before.rules, after.rules)
-        lib.signals = Self.takenBack(lib.signals, before.signals, after.signals)
+        displaySetups = JSONValue.undo(before.displaySetups, after.displaySetups, now: now.displaySetups)
+        knownDisplays = JSONValue.undo(before.knownDisplays, after.knownDisplays, now: now.knownDisplays)
+        displayPrefs = JSONValue.undo(before.displayPrefs, after.displayPrefs, now: now.displayPrefs)
+        let pins = JSONValue.undo(before.displayStyles ?? [:], after.displayStyles ?? [:], now: now.displayStyles ?? [:])
+        displayStyles = pins.isEmpty ? nil : pins
+        let ruled = JSONValue.undo(before.rules ?? [], after.rules ?? [], now: now.rules ?? [])
+        rules = ruled.isEmpty ? nil : ruled
+        var live = JSONValue.undo(before.signals ?? [], after.signals ?? [], now: now.signals ?? [])
+        // Who chose a signal's address decides how it's fetched: that goes back only with the address.
+        for i in live.indices {
+            if let s = now.signal(live[i].id), s.url == live[i].url { live[i].createdBy = s.createdBy }
+        }
+        signals = live.isEmpty ? nil : live
         // Scene inputs (delete_signal with force disconnects them).
         for (was, then) in zip(before.presets, after.presets) where was.id == then.id && was != then {
-            guard let i = lib.presets.firstIndex(where: { $0.id == was.id }) else { continue }
+            guard let i = presets.firstIndex(where: { $0.id == was.id }) else { continue }
             for (e, f) in zip(was.effects, then.effects) where e.id == f.id && e.inputs != f.inputs {
-                if let j = lib.presets[i].effects.firstIndex(where: { $0.id == e.id }) { lib.presets[i].effects[j].inputs = e.inputs }
+                guard let j = presets[i].effects.firstIndex(where: { $0.id == e.id }) else { continue }
+                let inputs = JSONValue.undo(e.inputs ?? [:], f.inputs ?? [:], now: presets[i].effects[j].inputs ?? [:])
+                presets[i].effects[j].inputs = inputs.isEmpty ? nil : inputs
             }
         }
-        self = lib
-    }
-
-    /// The same for a list: what the change added goes, what it edited or removed is as before.
-    private static func takenBack<T: Identifiable & Equatable>(_ now: [T]?, _ before: [T]?, _ after: [T]?) -> [T]? {
-        guard before != after else { return now }
-        let was = before ?? [], then = after ?? []
-        var list = (now ?? []).filter { x in was.contains { $0.id == x.id } || !then.contains { $0.id == x.id } }
-        for (i, x) in was.enumerated() where then.first(where: { $0.id == x.id }) != x {
-            if let j = list.firstIndex(where: { $0.id == x.id }) { list[j] = x } else { list.insert(x, at: min(i, list.count)) }
-        }
-        return list.isEmpty ? nil : list
     }
 }
 

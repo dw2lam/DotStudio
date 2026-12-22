@@ -134,13 +134,13 @@ struct WallpaperChoice: Equatable {
         self = pruned(lib)
     }
 
-    /// Undo one change an assistant made (`before` → `after`): only what it changed goes back.
+    /// Undo one change an assistant made (`before` → `after`), as Library.takeBack.
     func takingBack(_ before: WallpaperChoice, _ after: WallpaperChoice) -> WallpaperChoice {
         var s = self
-        if before.enabled != after.enabled { s.enabled = before.enabled }
-        if before.presetID != after.presetID { s.presetID = before.presetID }
-        if before.followsScreensaver != after.followsScreensaver { s.followsScreensaver = before.followsScreensaver }
-        if before.displayStyles != after.displayStyles { s.displayStyles = before.displayStyles }
+        s.enabled = JSONValue.undo(before.enabled, after.enabled, now: enabled)
+        s.presetID = JSONValue.undo(before.presetID, after.presetID, now: presetID)
+        s.followsScreensaver = JSONValue.undo(before.followsScreensaver, after.followsScreensaver, now: followsScreensaver)
+        s.displayStyles = JSONValue.undo(before.displayStyles, after.displayStyles, now: displayStyles)
         return s
     }
 

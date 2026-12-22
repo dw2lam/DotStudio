@@ -221,7 +221,7 @@ enum AIBridge {
                 }
             }
             umask(old)
-            guard rc == 0, listen(s, 8) == 0 else { close(s); return false }
+            guard rc == 0, listen(s, 8) == 0 else { close(s); unlink(path); return false }   // (no socket file = no bridge)
             chmod(path, 0o600)
             fd = s
             let t = Thread { [weak self] in self?.acceptLoop(s) }

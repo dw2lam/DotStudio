@@ -21,10 +21,8 @@ final class AIBridgeHost {
 
     /// Opened at launch while the store lock is held (DotStudioApp.init): dotstudio-mcp then
     /// either waits for the lock or finds this socket — never a window where both write.
-    /// False = the socket couldn't be opened: dotstudio-mcp would take the app for closed.
-    @discardableResult
-    func start(model: AppModel) -> Bool {
-        guard server == nil else { return true }
+    func start(model: AppModel) {
+        guard server == nil else { return }
         self.model = model
         let s = AIBridge.Server(store: model.store.baseDir) { [weak self] req, reply in
             DispatchQueue.main.async {
@@ -35,7 +33,6 @@ final class AIBridgeHost {
             }
         }
         if s.start() { server = s } else { Breadcrumbs.note("AI bridge: couldn't open its socket") }
-        return server != nil
     }
 
     func stop() {
@@ -89,7 +86,7 @@ final class AIBridgeHost {
         }
         r.appVersion = appVersion
         if LibraryOps.isNoticed(req.op), settings.showNotices, let msg = r.message {
-            AINoticePanel.shared.show("\(who): \(msg)", undo: undo(model, before, lib, wallBefore, wall))
+            AINoticePanel.shared.show("\(who): \(msg)", undo: undoing(before, wallBefore, model))
         }
         return r
     }
@@ -107,15 +104,21 @@ final class AIBridgeHost {
 
     static var playbackOff: String { LibraryOps.playbackOff }
 
-    /// Undo for the notice: what this request changed goes back, the user's edits since stay.
-    private func undo(_ model: AppModel, _ before: Library, _ after: Library,
-                      _ wallBefore: WallpaperChoice, _ wallAfter: WallpaperChoice) -> () -> Void {
+    /// Undo of the change just made: what it changed goes back, the user's edits since stay.
+    private func undoing(_ before: Library, _ wallBefore: WallpaperChoice, _ model: AppModel) -> () -> Void {
+        let after = model.library, wallAfter = WallpaperController.shared.settings.choice
         return { [weak model] in
             guard let model else { return }
-            model.library.takeBack(before, after)
-            model.save()
+            // The wallpaper first: the setup sync must see its displays' pins and the library's
+            // setups in step (as in update_settings' Undo).
             let w = WallpaperController.shared
             w.adopt(w.settings.choice.takingBack(wallBefore, wallAfter))
+            var lib = model.library
+            lib.takeBack(before, after)
+            if lib != model.library {
+                model.library = lib
+                model.save()
+            }
             SignalService.shared.evaluate()
         }
     }
