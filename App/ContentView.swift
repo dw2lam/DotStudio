@@ -278,7 +278,7 @@ extension StoreAlert {
 ///   DOTSTUDIO_DEMO_APPEARANCE=dark|light  force the app's appearance
 ///   DOTSTUDIO_DEMO_FILTER=<chip>          start the gallery on a filter chip (all, playing, scenes, looks, clocks, nature, flowing, retro, space, abstract)
 ///   DOTSTUDIO_DEMO_MUSIC=<state>          the app's music UI shows idle|playing|paused|denied|ask|off (MusicDemo,
-///                                         MusicUI.swift) — the track from DOTSTUDIO_MUSIC_FAKE=<fixture.json>
+///                                         MusicDemo.swift) — the track from DOTSTUDIO_MUSIC_FAKE=<fixture.json>
 ///                                         (tools/music-fixtures/make.sh), else a built-in sample; no player involved
 ///   DOTSTUDIO_DEMO_SEARCH=<text>          start the gallery with a search
 ///   DOTSTUDIO_DEMO_HOVER=<style name>     show that tile in its hover state

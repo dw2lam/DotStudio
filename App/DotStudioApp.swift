@@ -192,7 +192,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The last session crashed: offer the report once the launch has settled.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { CrashReportPanel.shared.presentPendingIfNeeded() }
         // Watch Spotify / Music while the library's music options (or a Now Playing style)
-        // need it; re-applied on every library change (MusicUI.swift).
+        // need it; re-applied on every library change (MusicLifecycle.swift).
         MusicLifecycle.shared.start()
         WeatherService.shared.start()             // live weather for the sea scenes (App/Weather)
         SignalService.shared.start()              // live signals + the When rules' decision (App/Signals)

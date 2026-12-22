@@ -52,7 +52,7 @@ import SwiftUI
 ///          text and file names (the empty-library and zero-result screens render in both).
 ///   music  every screen starts "watching, nothing playing"; the music screens (names with
 ///          "music" or "nowplaying") play a fixture — DOTSTUDIO_MUSIC_FAKE=<dir>/playing.json from
-///          tools/music-fixtures/make.sh, else a built-in sample track (MusicDemo, MusicUI.swift).
+///          tools/music-fixtures/make.sh, else a built-in sample track (MusicDemo.swift).
 ///
 /// Narrowing (all optional; lists are comma-separated):
 ///   DOTSTUDIO_UI_ONLY=library,dest-       screens whose name contains any of these
