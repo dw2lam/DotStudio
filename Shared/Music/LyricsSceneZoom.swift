@@ -230,9 +230,8 @@ final class ZoomLyricScene: CoverLyricScene {
         fade(focus, rest >= 1 ? 0 : 1)
         if !still {
             // How far in we've come, in laps of the streaks, and the jolt of the last few words.
-            var lo = 0, hi = beats.count
-            while lo < hi { let m = (lo + hi) / 2; if beats[m] <= t { lo = m + 1 } else { hi = m } }
-            var jolt = 0.0, laps = before[lo], j = lo - 1
+            let n = started(beats, t)
+            var jolt = 0.0, laps = before[n], j = n - 1
             while j >= 0, t - beats[j] < 1.2 {
                 let x = (t - beats[j])
                 laps -= push[j] * (1 - LyricsEase.outCubic(x / 1.2))

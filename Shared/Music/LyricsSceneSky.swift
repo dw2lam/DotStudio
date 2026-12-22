@@ -10,12 +10,6 @@ import QuartzCore
 private typealias E = LyricsEase
 
 private extension CALayer {
-    /// Opacity in whole 8-bit steps, so a settled layer isn't touched again.
-    func veil(_ v: Double) {
-        let o = Float((E.clamp(v) * 255).rounded() / 255)
-        if opacity != o { opacity = o }
-        if isHidden != (o == 0) { isHidden = o == 0 }
-    }
     func move(_ x: CGFloat, _ y: CGFloat) { let p = CGPoint(x: x, y: y); if position != p { position = p } }
     func show(_ i: CGImage?) { if (contents as! CGImage?) !== i { contents = i } }
 }
@@ -160,7 +154,7 @@ final class SkyLyricScene: PictureScene {
             if CGFloat(rows.count) * 1.16 * em * heavy.max()! <= height { break }
             em *= 0.93
         }
-        let rtl = Self.isRTL(texts.joined(separator: " ")), lead = 1.16 * em * min(heavy.max()!, 1.25)
+        let rtl = PhoneText.isRTL(texts.joined(separator: " ")), lead = 1.16 * em * min(heavy.max()!, 1.25)
         var r = LyricsSeed(context.seed, n), box = CGRect.null
         for (j, row) in rows.enumerated() {
             let total = row.reduce(-gap) { $0 + set[$1].width + gap }

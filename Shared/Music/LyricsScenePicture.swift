@@ -76,7 +76,7 @@ struct Curve {
 
 extension CALayer {
     /// Opacity in whole 8-bit steps, so a settled layer isn't touched again. `keep` leaves it hidden if it is.
-    func fade(_ v: Double, keep: Bool = false) {
+    func veil(_ v: Double, keep: Bool = false) {
         let o = Float((E.clamp(v) * 255).rounded() / 255)
         if opacity != o { opacity = o }
         if !keep, isHidden != (o == 0) { isHidden = o == 0 }
@@ -215,9 +215,8 @@ class PictureScene: LyricScene {
 
     /// The line that has the stage.
     func onStage(_ t: Double) -> Int? {
-        var lo = 0, hi = enter.count
-        while lo < hi { let m = (lo + hi) / 2; if enter[m] <= t { lo = m + 1 } else { hi = m } }
-        return lo > 0 ? lo - 1 : nil
+        let n = started(enter, t)
+        return n > 0 ? n - 1 : nil
     }
 
     /// How many lines have come since line `i`, the latest counting in over `d` seconds.
@@ -460,13 +459,6 @@ class PictureScene: LyricScene {
         l.frame = CGRect(x: 0, y: -d, width: w, height: a + d)
         l.contents = c.makeImage()
         return l
-    }
-
-    static func isRTL(_ s: String) -> Bool {
-        for c in s.unicodeScalars where c.properties.isAlphabetic {
-            return (0x590...0x8FF).contains(c.value) || (0xFB1D...0xFEFC).contains(c.value)
-        }
-        return false
     }
 
     /// Widths dealt in order into at most `rows` rows, as evenly as they go.

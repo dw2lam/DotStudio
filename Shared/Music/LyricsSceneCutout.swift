@@ -435,9 +435,8 @@ struct CutClock {
 
     /// The last line that has arrived.
     func current(_ t: Double) -> Int? {
-        var lo = 0, hi = appear.count
-        while lo < hi { let m = (lo + hi) / 2; if appear[m] <= t { lo = m + 1 } else { hi = m } }
-        return lo > 0 ? lo - 1 : nil
+        let n = started(appear, t)
+        return n > 0 ? n - 1 : nil
     }
     func title(_ t: Double) -> Double { first < 2 ? 0 : 1 - LyricsEase.smooth(LyricsEase.ramp(t, from: first - 0.9, 0.6)) }
     /// How long into a break its count-in starts: when the line before it has gone.

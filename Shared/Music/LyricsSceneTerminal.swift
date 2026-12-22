@@ -155,7 +155,7 @@ private final class TerminalPicture: PictureScene {
         let n = line.words.count
         let bare = line.words.prefix(3).map { name($0.text) != nil }
         var can = [0, 6]
-        if Self.isRTL(line.text) {}
+        if PhoneText.isRTL(line.text) {}
         else if n == 1 { can = bare[0] ? [2, 2, 6] : [0, 6, 7] }
         else {
             if bare[0] { can += [1, 1] }
@@ -273,7 +273,7 @@ private final class TerminalPicture: PictureScene {
                         st.tokens[q].thin = !heavy[k]; st.tokens[q].bare = bare
                         if held, n == chars.count {
                             if whole, let stuck { st.tokens[q].stuck = stuck; st.tokens[q].more = max(min(cols - at - 1, 9, Int((v.end - v.start) * 5)), 0) }
-                            helds.append(Held(from: 0, to: 0, line: i, word: k, more: st.tokens[q].more, rtl: Self.isRTL(line.text)))
+                            helds.append(Held(from: 0, to: 0, line: i, word: k, more: st.tokens[q].more, rtl: PhoneText.isRTL(line.text)))
                         }
                         chars.removeFirst(n); widths.removeFirst(n)
                         if !chars.isEmpty { wrap() }
@@ -281,7 +281,7 @@ private final class TerminalPicture: PictureScene {
                 }
             }
             st.rows = r + 1
-            if Self.isRTL(line.text) {
+            if PhoneText.isRTL(line.text) {
                 // Words run right to left, row by row, inside the code that runs left to right.
                 st.rtl = true
                 for row in 0...r {
@@ -601,7 +601,7 @@ private final class TerminalPicture: PictureScene {
         guard opening > 0 else { return }
 
         // Where the file has scrolled to: every row that has opened, the latest easing in.
-        var r = rowTimes.partition(after: t), at = Double(max(r - 1, 0))
+        var r = started(rowTimes, t), at = Double(max(r - 1, 0))
         let opened = max(r - 1, 0)
         while r > 1, t < rowTimes[r - 1] + Self.scroll { at -= 1 - E.smooth((t - rowTimes[r - 1]) / Self.scroll); r -= 1 }
         let page = pageOf[c], top = ceiling - pitch * 0.9
@@ -629,7 +629,7 @@ private final class TerminalPicture: PictureScene {
             guard i <= c, o > 0 else { continue }
             for n in b.numbers { n.layer.fade(t >= n.at ? 1 : 0) }
             for k in b.typed {
-                let n = k.token.times.partition(after: t) { $0 }, more = k.token.more > 0 && i == c && n == k.token.chars.count ? repeats(helds.first { $0.line == i && $0.word == k.token.word }!, t) : 0
+                let n = started(k.token.times, t), more = k.token.more > 0 && i == c && n == k.token.chars.count ? repeats(helds.first { $0.line == i && $0.word == k.token.word }!, t) : 0
                 if n + 1000 * more != k.shown {
                     k.shown = n + 1000 * more
                     if let l = k.layer as? CAShapeLayer { l.path = n > 0 ? path(k.token, n, more: more) : nil }
@@ -737,9 +737,6 @@ private extension Array {
         while lo < hi { let m = (lo + hi) / 2; if at(self[m]) <= t { lo = m + 1 } else { hi = m } }
         return lo
     }
-}
-private extension Array where Element == Double {
-    func partition(after t: Double) -> Int { partition(after: t) { $0 } }
 }
 private extension Array where Element == (at: Double, row: Int, col: Int) {
     func partition(after t: Double) -> Int { partition(after: t) { $0.at } }

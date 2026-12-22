@@ -285,7 +285,7 @@ private final class BranchPicture: PictureScene {
             }
             let over = CGFloat(deal.count - 1) * pitch
             let follow = over > 0 ? min(1, max(context.safe.height * 0.30, 0) / over) : 0
-            return Plan(rows: rows, size: size, pitch: pitch, width: rows.map(\.width).max()!, dir: Self.isRTL(line.text) ? -1 : 1, heavy: heavy, follow: follow)
+            return Plan(rows: rows, size: size, pitch: pitch, width: rows.map(\.width).max()!, dir: PhoneText.isRTL(line.text) ? -1 : 1, heavy: heavy, follow: follow)
         }
     }
 

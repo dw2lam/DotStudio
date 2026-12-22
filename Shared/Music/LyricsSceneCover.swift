@@ -122,7 +122,7 @@ final class CoverLine {
         // (a colour emoji has no outline: it's left out, not left as a hole)
         let drawn = Self.parts(line, voices).map { ($0, LyricsText.outline($0.text, font: face)) }.filter { !$0.1.path.isEmpty }
         let parts = drawn.map(\.0), outlines = drawn.map(\.1), set = Self.set(drawn, face, setting, target: target, room: room, rows: rows)
-        let backwards = Self.rightToLeft(line.text), wide = set.size.width
+        let backwards = PhoneText.isRTL(line.text), wide = set.size.width
         size = set.size; top = set.top
         var out: [Word?] = Array(repeating: nil, count: parts.count)
         for row in set.rows {
@@ -330,13 +330,6 @@ final class CoverLine {
         guard let v = c.unicodeScalars.first?.value else { return false }
         return (0x3040...0x30FF).contains(v) || (0x3400...0x9FFF).contains(v) || (0xAC00...0xD7AF).contains(v)
             || (0xF900...0xFAFF).contains(v) || (0x20000...0x3FFFF).contains(v)
-    }
-
-    static func rightToLeft(_ s: String) -> Bool {
-        for u in s.unicodeScalars where u.properties.isAlphabetic {
-            return (0x0590...0x08FF).contains(u.value) || (0xFB1D...0xFDFF).contains(u.value) || (0xFE70...0xFEFF).contains(u.value)
-        }
-        return false
     }
 }
 

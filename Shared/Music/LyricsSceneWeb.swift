@@ -117,7 +117,7 @@ private final class WebPicture: PictureScene {
 
     private func layout(_ i: Int, _ seed: inout LyricsSeed) -> Layout {
         let words = track.lines[i].words, n = words.count, safe = context.safe, heavy = weights(i)
-        let most = min(safe.width * 0.93, (context.isWide ? 2.9 : 2.3) * u), rtl = Self.isRTL(track.lines[i].text)
+        let most = min(safe.width * 0.93, (context.isWide ? 2.9 : 2.3) * u), rtl = PhoneText.isRTL(track.lines[i].text)
         var size = (context.isWide ? 0.128 : 0.112) * u * context.typeScale
         var l = Layout()
         l.sag = 0.050 * u; l.across = 0.78 * u
@@ -297,7 +297,7 @@ private final class WebPicture: PictureScene {
             }
         }
         // The thread a row hangs on: from the edge to its first word, from word to word, and on to the other edge.
-        let left = over ? -0.41 * size.width : -centre.x - 0.02 * u, right = over ? 0.41 * size.width : size.width - centre.x + 0.02 * u, rtl = Self.isRTL(track.lines[i].text)
+        let left = over ? -0.41 * size.width : -centre.x - 0.02 * u, right = over ? 0.41 * size.width : size.width - centre.x + 0.02 * u, rtl = PhoneText.isRTL(track.lines[i].text)
         func along(_ d: CGFloat, _ a: CGFloat, _ b: CGFloat) -> [CGPoint] {
             let n = max(Int(abs(b - a) / (0.014 * u)), 2)
             return (0...n).map { let x = a + (b - a) * CGFloat($0) / CGFloat(n); return CGPoint(x: x, y: plan.thread(d, x)) }
@@ -455,17 +455,17 @@ private final class WebPicture: PictureScene {
             // Let go, a strand springs back to the hub.
             s.ink.layer.draw(to: still ? 1 : E.outCubic((t - s.from) / (s.to - s.from)) * (1 - slip))
             s.ink.heat(heat(t, i, s.word) * (still ? 0.6 : 1))
-            s.ink.layer.fade(shown * min(1, hold * 2), keep: true)
+            s.ink.layer.veil(shown * min(1, hold * 2), keep: true)
         }
         for s in net.threads {
             s.ink.layer.draw(slip, to: still ? 1 : E.smooth((t - s.from) / (s.to - s.from)))
             s.ink.heat(heat(t, i, s.word))
-            s.ink.layer.fade(still ? shown : min(1, hold * 1.6), keep: true)
+            s.ink.layer.veil(still ? shown : min(1, hold * 1.6), keep: true)
         }
         for s in net.rings {
             s.ink.layer.draw(to: still ? 1 : E.smooth((t - s.from) / (s.to - s.from)))
             s.ink.heat(heat(t, i, s.word) * 0.75)
-            s.ink.layer.fade(still ? shown : 1 - slip * 1.6, keep: true)
+            s.ink.layer.veil(still ? shown : 1 - slip * 1.6, keep: true)
         }
         for b in net.beads { b.layer.fade(E.smooth((t - b.at) / 0.6) * max(1 - slip * 2, 0) * (still ? shown : 1)) }
         for d in net.dew {
@@ -523,7 +523,7 @@ private final class WebPicture: PictureScene {
             let f = z > 0 ? (l.phase + since * l.pace).truncatingRemainder(dividingBy: 1) : 0, on = z * min(1, sin(f * .pi) * 4)
             l.layer.fade(on)
             l.tail.draw(f - 0.10, to: z > 0 ? f : 0)
-            l.tail.fade(on * 0.85, keep: true)
+            l.tail.veil(on * 0.85, keep: true)
             if on > 0 { l.layer.move(l.curve.at(f).point) }
         }
         guard let c = h.count, let back = h.track else { return }

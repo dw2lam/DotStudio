@@ -26,8 +26,6 @@ final class TypeShape {
     /// The ink's box, and each glyph's.
     let ink: CGRect
     let boxes: [CGRect]
-    /// The middle of each letter, across.
-    private(set) lazy var middles: [CGFloat] = (0..<letters).map { let b = mapped($0..<$0 + 1) { $0 }.boundingBoxOfPath; return b.midX }
     fileprivate var made: (image: CGImage, box: CGRect)?
 
     convenience init(path: CGPath, advance: CGFloat, boxes: [CGRect]) { self.init([path], advance: advance, boxes: boxes) }

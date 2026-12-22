@@ -120,7 +120,7 @@ final class ExpandLyricScene: CoverLyricScene {
                          rows: n > 9 ? 3 : 2, align: backwards(i) ? .right : .left, next: ink.next, now: now(i), scale: context.scale)
     }
 
-    private func backwards(_ i: Int) -> Bool { CoverLine.rightToLeft(track.lines[i].text) }
+    private func backwards(_ i: Int) -> Bool { PhoneText.isRTL(track.lines[i].text) }
     private func middle(_ i: Int, _ width: CGFloat) -> CGFloat {
         backwards(i) ? safe.maxX - 0.008 * u - width / 2 : safe.minX + 0.008 * u + width / 2
     }

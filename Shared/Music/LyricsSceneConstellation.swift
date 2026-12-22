@@ -300,7 +300,7 @@ private final class ConstellationPicture: PictureScene {
         let words = track.lines[i].words, n = words.count, safe = context.safe, heavy = weights(i)
         let across = min(safe.width, (context.isWide ? 3.2 : 2.5) * u)
         let area = CGRect(x: -across / 2, y: -min(safe.height * 0.98, 1.5 * u) / 2, width: across, height: min(safe.height * 0.98, 1.5 * u))
-        let rtl = Self.isRTL(track.lines[i].text)
+        let rtl = PhoneText.isRTL(track.lines[i].text)
         var size = (context.isWide ? 0.118 : 0.100) * u * context.typeScale, best = Chart(), os: [Lettering] = [], seed = LyricsSeed(context.seed, 8000 + i)
         for pass in 0..<7 {
             os = words.indices.map { type(words[$0].text, size: size * heavy[$0], width: area.width * 0.96) }
@@ -619,7 +619,7 @@ private final class ConstellationPicture: PictureScene {
 
     private func pose(_ f: Figure, _ i: Int, _ t: Double) {
         for l in f.links {
-            if still { l.ink.layer.draw(to: 1); l.ink.layer.fade(E.ramp(t, from: l.to, 0.25)) } else { l.ink.layer.draw(to: E.smooth((t - l.from) / (l.to - l.from))); l.ink.layer.fade(1, keep: true) }
+            if still { l.ink.layer.draw(to: 1); l.ink.layer.fade(E.ramp(t, from: l.to, 0.25)) } else { l.ink.layer.draw(to: E.smooth((t - l.from) / (l.to - l.from))); l.ink.layer.veil(1, keep: true) }
             l.ink.heat(max(heat(t, i, l.word), t < l.to && t > l.from ? 1 : 0) * 0.9)
         }
         for s in f.small {
