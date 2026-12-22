@@ -920,6 +920,7 @@ struct ConsoleKnob: View {
     /// Clamp, snap to the step, apply the default's detent for this kind of turn, tick on
     /// landing, publish the touch.
     private func set(_ v: Double, _ turn: Turn) {
+        guard v.isFinite else { return }   // NaN gets through the clamp, can't be saved, and traps in detent()
         var n = min(max(v, range.lowerBound), range.upperBound)
         if step > 0 { n = min(max((n / step).rounded() * step, range.lowerBound), range.upperBound) }
         // a hair off the default is on it (1% steps add up to 0.5000000000000001, not 0.5)
@@ -953,7 +954,7 @@ struct ConsoleKnob: View {
     /// The typed value, read in the unit the readout shows: on a "40%" readout a bare 25 is
     /// 25 %, on a "13°" readout it is 25°, otherwise the setting's own number. An explicit % or
     /// ° says so itself. Exact — no detent. Return on the untouched readout changes nothing.
-    /// False when the text isn't a number.
+    /// False when the text isn't a (finite) number.
     private func commitTyped() -> Bool {
         let shown = format(value)
         let text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -961,7 +962,8 @@ struct ConsoleKnob: View {
         let percent = text.hasSuffix("%") || (!text.hasSuffix("°") && shown.hasSuffix("%"))
         let degrees = !percent && (text.hasSuffix("°") || shown.hasSuffix("°"))
         let number = text.trimmingCharacters(in: CharacterSet(charactersIn: "%°").union(.whitespaces))
-        guard var n = Double(number) ?? Self.localNumber.number(from: number)?.doubleValue else { return false }
+        guard var n = Double(number) ?? Self.localNumber.number(from: number)?.doubleValue,
+              n.isFinite else { return false }   // "nan" and "inf" parse too
         if percent { n /= 100 } else if degrees { n = n * .pi / 180 }
         set(n, .exact)
         ConsoleTouch.shared.release()
