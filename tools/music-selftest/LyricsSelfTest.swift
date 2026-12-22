@@ -83,6 +83,9 @@ extension MusicSelfTest {
         lyricsOffline(store: store)
         lyricsPosition(store: store)
         lyricsAsMusic()
+        playerReads(store: store)
+        playerStream(store: store)
+        playerShown(store: store)
     }
 
     // MARK: Parsers
@@ -807,5 +810,135 @@ extension MusicSelfTest {
         check(!m.positionRead((.playing, 199), errorCode: 0, source: .spotify, measuredAt: stale, roundTrip: 0.004) && off(0, t) < 1.5 && elapsed() < 3, "a read from before the change (199 s) isn't taken for the new song's")
         m.stop()
         check(m.appleEvents.permissionRequests(.spotify) == 0, "never asked for permission")
+    }
+
+    // MARK: Players
+
+    /// What Apple Events would have read (the events are a dry run: nothing is ever sent).
+    private static func snapshot(_ source: MusicSource, _ state: MusicPlayState, _ name: String? = nil, artist: String = "The Fixtures", id: String? = nil, duration: Double? = 200) -> MusicReport {
+        var r = MusicReport(source: source, origin: .appleEvents)
+        r.state = state
+        guard let name else { return r }
+        r.hasTrackFields = true
+        r.title = name; r.artist = artist; r.album = "Test Album"; r.duration = duration; r.position = 5
+        r.trackID = id ?? "spotify:track:FIXTURE" + name.filter(\.isLetter)
+        return r
+    }
+
+    private static func playerOptions(_ tag: String) -> MusicMonitor.Options {
+        var o = lyricsOptions(FakeLyricsService { _, _ in .init(offline: true) }, tag)
+        o.pidOverride = [.spotify: getpid(), .music: getpid()]          // dry-run: never addressed
+        return o
+    }
+
+    private static func playerReads(store: SharedStore) {
+        say("\n[L10] What Apple Events read, and when")
+        var o = playerOptions("p1")
+        o.blankRetryDelays = [0.3, 0.5]
+        let m = MusicMonitor(options: o)
+        check(m.start(store: store, settings: MusicSpec()) && wait(3) { m.spotify.automation == .allowed && m.music.automation == .allowed }, "start, Automation allowed (dry-run)")
+        pump(0.2)
+        func now() -> Double { Date().timeIntervalSince1970 }
+        /// (What it changes shows once its cover has been looked for.)
+        func read(_ r: MusicReport, from t: Double) { m.snapshotRead(r, errorCode: 0, source: r.source, reason: "test", startedAt: t); if r.hasTrackFields || r.state == .stopped { pump(0.2) } }
+
+        // No song named: not asked again there and then, only later, and not for ever.
+        var a = m.appleEvents.attempts(.spotify)
+        read(snapshot(.spotify, .paused), from: now())
+        pump(0.15)
+        check(m.appleEvents.attempts(.spotify) == a, "paused, on nothing it names: not asked again at once")
+        check(wait(1) { m.appleEvents.attempts(.spotify) == a + 1 }, "…but in a while")
+        read(snapshot(.spotify, .paused), from: now()); read(snapshot(.spotify, .paused), from: now())
+        pump(0.3)
+        check(m.appleEvents.attempts(.spotify) == a + 1 && wait(1) { m.appleEvents.attempts(.spotify) == a + 2 }, "…later still the next time")
+        read(snapshot(.spotify, .paused), from: now())
+        pump(0.8)
+        check(m.appleEvents.attempts(.spotify) == a + 2, "…and then left alone")
+        a = m.appleEvents.attempts(.spotify)
+        spotify(["Player State": "Paused"])
+        check(wait(1) { m.appleEvents.attempts(.spotify) > a }, "until it says something itself: asked at once")
+        read(snapshot(.spotify, .paused, "Alpha"), from: now())
+        check(m.state.title == "Alpha", "a song it names is taken")
+
+        // A read that began before the last change is about what was.
+        var t = now()
+        pump(0.02)
+        spotify(song("Beta", at: 0))
+        check(wait(2) { m.state.title == "Beta" }, "the next song")
+        read(snapshot(.spotify, .playing, "Alpha"), from: t)
+        check(m.state.title == "Beta", "a read from before it doesn't bring the last one back")
+        read(snapshot(.spotify, .stopped), from: t)
+        check(m.state.title == "Beta" && m.state.isPlaying == true, "…nor clear it")
+        t = now()
+        pump(0.02)
+        spotify(["Player State": "Stopped"])
+        check(wait(2) { !m.state.hasTrack }, "stopped")
+        read(snapshot(.spotify, .playing, "Beta"), from: t)
+        check(!m.state.hasTrack, "…and a read from before that doesn't start it again")
+        read(snapshot(.spotify, .playing, "Gamma"), from: now())
+        check(m.state.title == "Gamma", "a new one does")
+        t = now()
+        pump(0.02)
+        m.playerQuit(.spotify)
+        read(snapshot(.spotify, .playing, "Gamma"), from: t)
+        check(!m.state.hasTrack, "nor one from a player that has quit since")
+        m.stop()
+    }
+
+    private static func playerStream(store: SharedStore) {
+        say("\n[L11] Internet radio: one ID, song after song")
+        let m = MusicMonitor(options: playerOptions("p2"))
+        check(m.start(store: store, settings: MusicSpec()), "start")
+        func station(_ name: String, _ artist: String? = "Someone", _ state: String = "Playing", length: Int? = nil) {
+            var i: [String: Any] = ["Name": name, "Player State": state, "PersistentID": NSNumber(value: Int64(9001))]
+            i["Artist"] = artist; i["Total Time"] = length
+            music(i)
+        }
+        station("Night Radio", nil)
+        check(wait(2) { m.state.title == "Night Radio" }, "a station")
+        station("Night Radio", "Someone")
+        check(wait(2) { m.state.artist == "Someone" }, "its artist comes later")
+        let since = m.state.positionAt
+        pump(0.1)
+        station("Night Radio ", " Someone")
+        pump(0.3)
+        check(m.state.title == "Night Radio" && m.state.positionAt == since, "the same again: nothing changes")
+        station("Second Kite", "Another")
+        check(wait(2) { m.state.title == "Second Kite" && m.state.artist == "Another" }, "its next song shows, under the same ID (\(m.state.title ?? "∅"))")
+        station("Third Kite", "Another")
+        check(wait(2) { m.state.title == "Third Kite" && current?.title == "Third Kite" }, "…and the one after")
+        let id = m.state.trackID ?? ""
+        m.snapshotRead(snapshot(.music, .playing, "Station Name", id: id, duration: nil), errorCode: 0, source: .music, reason: "test")
+        check(m.state.title == "Third Kite", "the station's name, read by Apple Events, isn't a song")
+        station("Third Kite", "Another", length: 200_000)
+        check(wait(2) { m.state.duration == 200 } && m.state.title == "Third Kite", "a length that comes late is the same song's")
+        station("Third Kite (Deluxe)", "Another", length: 200_000)
+        pump(0.3)
+        check(m.state.title == "Third Kite", "a song with a length and the same ID is the same song, as ever")
+        m.stop()
+        func key(_ title: String, stream: Bool) -> String {
+            var r = MusicArtRequest(source: .music, trackKey: "k")
+            r.trackID = "music:1"; r.title = title; r.isStream = stream
+            return MusicArtworkResolver.primaryKey(r)
+        }
+        check(key("A", stream: true) != key("B", stream: true) && key("A", stream: false) == "music:1", "covers are kept by song on a stream, by ID as ever otherwise")
+    }
+
+    private static func playerShown(store: SharedStore) {
+        say("\n[L12] The controls are for the song on show")
+        var o = playerOptions("p3")
+        o.art.networkEnabled = true; o.art.simulateOffline = true       // a cover lookup that takes a while and finds nothing
+        o.art.debounce = 5
+        o.artWait = 1.5; o.artWaitCap = 1.5
+        let m = MusicMonitor(options: o)
+        check(m.start(store: store, settings: MusicSpec()) && wait(3) { m.spotify.automation == .allowed && m.music.automation == .allowed }, "start")
+        spotify(song("Alpha", "Paused", at: 40))
+        check(wait(3) { m.state.title == "Alpha" }, "Spotify, paused, is on show")
+        func other() { music(["Name": "Beta", "Artist": "The Fixtures", "Album": "Other", "Total Time": 180_000, "Player State": "Playing", "PersistentID": NSNumber(value: Int64(41))]) }
+        other()
+        check(wait(1) { m.music.isPlaying } && m.state.title == "Alpha" && m.activeSource == .music, "Music starts another; Alpha is on show while its cover is looked for")
+        check(m.playPause() && m.spotify.isPlaying && m.music.isPlaying, "Play is for Alpha, not for what comes next")
+        check(m.isControlPending && m.state.title == "Alpha" && m.state.isPlaying == true, "…and it plays, on show")
+        m.stop()
     }
 }

@@ -146,7 +146,6 @@ final class MusicNow: ObservableObject {
     var source: MusicSource? {
         let s = state
         guard s.hasTrack else { return nil }
-        if demo == nil, let a = monitor.activeSource { return a }
         return s.source == .music ? .music : .spotify
     }
     var player: MusicPlayerStatus? { source.map(status(for:)) }

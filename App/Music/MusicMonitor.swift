@@ -85,6 +85,9 @@ final class MusicMonitor: ObservableObject {
         var artRetryDelays: [TimeInterval] = [20, 60, 180]
         /// The same for a lyrics lookup (or later, when the service says so).
         var lyricsRetryDelays: [TimeInterval] = [20, 60, 180]
+        /// A player says it's playing or paused, but not what, when it's asked: asked again after
+        /// these delays, then left alone until it posts something.
+        var blankRetryDelays: [TimeInterval] = [1, 4, 15]
         /// While lyrics are up: exact position reads this long after a song starts, resumes or
         /// jumps (a player buffers first), then every `lyricsClockInterval`.
         var lyricsSettleDelays: [TimeInterval] = [0.7, 2.5]
@@ -137,12 +140,18 @@ final class MusicMonitor: ObservableObject {
 
     var players: [MusicPlayerStatus] { [spotify, music] }
     func status(for source: MusicSource) -> MusicPlayerStatus { source == .music ? music : spotify }
+    /// The player whose song is on show, the one the controls are for. (`activeSource` is already
+    /// the next one while a new song waits for its cover.)
+    private var shownSource: MusicSource? { state.hasTrack ? state.source : activeSource }
     /// True while a play/pause click waits for the player to agree.
-    var isControlPending: Bool { activeSource.flatMap { records[$0]?.pending }.map { Date() < $0.until } ?? false }
+    var isControlPending: Bool { shownSource.flatMap { records[$0]?.pending }.map { Date() < $0.until } ?? false }
 
     // MARK: Internals
 
     private struct Track: Equatable {
+        /// The player's ID for it (or what it's called, without one).
+        var id: String
+        /// One per song: a stream keeps its ID from song to song, so there it's the song's name too.
         var key: String
         var title: String?
         var artist: String?
@@ -161,8 +170,23 @@ final class MusicMonitor: ObservableObject {
             title = r.title; artist = r.artist; album = r.album; duration = r.duration
             trackID = r.trackID; storeTrackID = r.storeTrackID; storeAlbumID = r.storeAlbumID
             isLocal = r.isLocal; isAd = r.isAd; isEpisode = r.isEpisode
-            key = r.trackID.map { "\(r.source.rawValue)|\($0)" }
+            id = r.trackID.map { "\(r.source.rawValue)|\($0)" }
                 ?? "\(r.source.rawValue)|meta|\(r.title ?? "")|\(r.artist ?? "")|\(r.album ?? "")"
+            key = id
+            if isStream { key += "|\(title ?? "")|\(artist ?? "")" }
+        }
+
+        /// Internet radio: an ID, but no length.
+        var isStream: Bool { trackID != nil && (duration ?? 0) <= 0 }
+
+        /// `o`, reported under the same ID, is a stream's next song: another title or artist, not
+        /// just one that was missing.
+        func isStreamsNext(_ o: Track) -> Bool {
+            func differ(_ a: String?, _ b: String?) -> Bool {
+                let x = (a ?? "").trimmingCharacters(in: .whitespaces), y = (b ?? "").trimmingCharacters(in: .whitespaces)
+                return !x.isEmpty && !y.isEmpty && x != y
+            }
+            return isStream && o.isStream && (differ(title, o.title) || differ(artist, o.artist))
         }
 
         /// Later reports may fill in fields an earlier one lacked (AE snapshot vs payload).
@@ -185,7 +209,7 @@ final class MusicMonitor: ObservableObject {
         var positionAt: Double = 0
         var approximate = false
         /// When the song, its play state or its position last changed by a notification or a
-        /// click: an Apple Events position measured before that is about what was.
+        /// click (or the player quit): what Apple Events read before that is about what was.
         var jumpedAt: Double = 0
         /// When this became the player's track.
         var trackSince = Date.distantPast
@@ -209,6 +233,9 @@ final class MusicMonitor: ObservableObject {
         var overruled: (report: MusicReport, at: Double)?
         /// Bumped on every ingested report (a replay must not overwrite a newer one).
         var reports = 0
+        /// Reads in a row that named no song, and whether another is due (Options.blankRetryDelays).
+        var blankReads = 0
+        var blankRetryDue = false
         var automation: MusicAutomationStatus = .unknown
         var automationCheckedAt: Date?
         var askedAutomation = false
@@ -595,6 +622,8 @@ final class MusicMonitor: ObservableObject {
         r.pid = nil
         r.running = false
         r.automation = .unknown
+        r.jumpedAt = Date().timeIntervalSince1970
+        r.blankReads = 0
         records[source] = r
         clearTrack(source)
         afterChange()
@@ -638,6 +667,7 @@ final class MusicMonitor: ObservableObject {
         if report.state == .stopped {
             logger.write("\(source.rawValue): stopped → clear")
             clearTrack(source)
+            if report.origin == .notification { records[source]?.jumpedAt = now }
             afterChange()
             return
         }
@@ -653,6 +683,7 @@ final class MusicMonitor: ObservableObject {
         if report.state != nil && report.hasTrackFields && report.isEmptyTrack {
             if r.track != nil { logger.write("\(source.rawValue): empty track → nothing playing") }
             clearTrack(source)
+            if report.origin == .notification { records[source]?.jumpedAt = now }
             afterChange()
             return
         }
@@ -663,22 +694,31 @@ final class MusicMonitor: ObservableObject {
         let firstSighting = r.track == nil
         if report.hasTrackFields {
             let incoming = Track(report)
-            if r.track?.key != incoming.key {
+            // (Only a stream's own posts say what's on: read by Apple Events, it may be the station's name.)
+            let nextOnStream = report.origin == .notification && r.track?.isStreamsNext(incoming) == true
+            if r.track?.id != incoming.id || nextOnStream {
                 r.track = incoming
                 r.position = report.position.map { min($0, incoming.duration ?? $0) } ?? 0
                 r.positionAt = report.position == nil ? now : measured
                 r.approximate = report.position == nil
                 r.trackSince = Date()
                 r.art = nil; r.artKey = nil; r.artRetries = 0
+                r.blankReads = 0
                 artRetryItems.removeValue(forKey: source)?.cancel()
                 trackChanged = true
             } else {
                 r.track?.merge(incoming)
             }
         } else if r.track == nil {
-            // A bare state change about a track we never saw: nothing to show yet.
+            // A bare state change about a track we never saw: nothing to show yet. The player is
+            // asked for it, but when that was its answer, not straight away again.
+            if report.origin == .notification { r.blankReads = 0 }
             records[source] = r
-            if canUseAppleEvents(source) { readSnapshot(source, reason: "unknown track") }
+            if report.origin == .appleEvents {
+                retryBlankRead(source)
+            } else if canUseAppleEvents(source) {
+                readSnapshot(source, reason: "unknown track")
+            }
             return
         }
 
@@ -777,6 +817,21 @@ final class MusicMonitor: ObservableObject {
             if playing, !wasPlaying, source == activeSource, lyrics?.status == .offline, lyricsTask == nil { startLyrics() }
         }
         afterChange()
+    }
+
+    /// Asked, the player named no song (it may be between two): asked again later, a few times.
+    private func retryBlankRead(_ source: MusicSource) {
+        guard let r = records[source], !r.blankRetryDue, r.blankReads < options.blankRetryDelays.count else { return }
+        records[source]?.blankReads += 1
+        records[source]?.blankRetryDue = true
+        let ae = appleEvents
+        DispatchQueue.main.asyncAfter(deadline: .now() + options.blankRetryDelays[r.blankReads]) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.isMonitoring, ae === self.appleEvents else { return }
+                self.records[source]?.blankRetryDue = false
+                if self.records[source]?.track == nil { self.readSnapshot(source, reason: "unknown track") }
+            }
+        }
     }
 
     /// `userAction`: a control click — show its effect now, even while a new track's cover is
@@ -950,7 +1005,7 @@ final class MusicMonitor: ObservableObject {
         var req = MusicArtRequest(source: source, trackKey: t.key)
         req.trackID = t.trackID; req.title = t.title; req.artist = t.artist; req.album = t.album
         req.storeTrackID = t.storeTrackID; req.storeAlbumID = t.storeAlbumID
-        req.isLocal = t.isLocal; req.isAd = t.isAd; req.isEpisode = t.isEpisode
+        req.isLocal = t.isLocal; req.isAd = t.isAd; req.isEpisode = t.isEpisode; req.isStream = t.isStream
         req.useAppleEvents = canUseAppleEvents(source)
         req.pid = pid(for: source)
         req.paused = !r.isPlaying
@@ -1152,21 +1207,27 @@ final class MusicMonitor: ObservableObject {
         let ae = appleEvents
         ae.queue.async { [weak self] in
             var err = 0
+            let startedAt = Date().timeIntervalSince1970
             let report = ae.performOnQueue(source, pid: pid, errorCode: &err) { adapter.readSnapshot($0) }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let self, self.isMonitoring else { return }
-                    self.snapshotRead(report, errorCode: err, source: source, reason: reason)
+                    guard let self, self.isMonitoring, ae === self.appleEvents else { return }
+                    self.snapshotRead(report, errorCode: err, source: source, reason: reason, startedAt: startedAt)
                 }
             }
         }
     }
 
     /// A snapshot read came back (also a test entry point). Ingested only if every event in
-    /// it succeeded — see MusicReport.acceptingAppleEventsRead.
-    func snapshotRead(_ raw: MusicReport?, errorCode err: Int, source: MusicSource, reason: String) {
+    /// it succeeded — see MusicReport.acceptingAppleEventsRead — and nothing changed since it
+    /// began (the next song, a click): it would bring back the one before.
+    func snapshotRead(_ raw: MusicReport?, errorCode err: Int, source: MusicSource, reason: String, startedAt: Double? = nil) {
         guard isMonitoring else { return }
         noteAppleEventError(err, source: source)
+        if let startedAt, let r = records[source], startedAt < r.jumpedAt {
+            logger.write("AE snapshot \(source.rawValue) (\(reason)) dropped: something changed meanwhile")
+            return
+        }
         guard let report = MusicReport.acceptingAppleEventsRead(raw, errorCode: err) else {
             if raw != nil { logger.write("AE snapshot \(source.rawValue) (\(reason)) dropped: an event failed (\(err))") }
             return
@@ -1400,12 +1461,12 @@ final class MusicMonitor: ObservableObject {
 
     // MARK: - Controls
 
-    /// Play/pause the active player (or `source`). Flips the UI at once; a contradicting
+    /// Play/pause the player on show (or `source`). Flips the UI at once; a contradicting
     /// report within 1.5 s is ignored. Returns false when it can't be sent (not running,
     /// Automation denied, Apple Events off).
     @discardableResult
     func playPause(_ source: MusicSource? = nil) -> Bool {
-        guard let src = source ?? activeSource, var r = records[src], r.track != nil else { return false }
+        guard let src = source ?? shownSource, var r = records[src], r.track != nil else { return false }
         guard sendable(src) else { return false }
         let now = Date().timeIntervalSince1970
         let target = !r.isPlaying
@@ -1475,7 +1536,7 @@ final class MusicMonitor: ObservableObject {
     /// Podcasts: jump by ± seconds (the UI's 15 s buttons).
     @discardableResult
     func skip(seconds: Double, _ source: MusicSource? = nil) -> Bool {
-        guard let src = source ?? activeSource, var r = records[src], r.track != nil, sendable(src),
+        guard let src = source ?? shownSource, var r = records[src], r.track != nil, sendable(src),
               let pid = pid(for: src), let adapter = adapters[src] else { return false }
         let now = Date().timeIntervalSince1970
         let target = max(0, min(r.elapsed(at: now) + seconds, (r.track?.duration ?? .infinity) - 1))
@@ -1489,7 +1550,7 @@ final class MusicMonitor: ObservableObject {
     }
 
     private func command(_ cmd: MusicCommand, _ source: MusicSource?) -> Bool {
-        guard let src = source ?? activeSource, records[src]?.track != nil, sendable(src) else { return false }
+        guard let src = source ?? shownSource, records[src]?.track != nil, sendable(src) else { return false }
         logger.write("control \(src.rawValue): \(cmd.rawValue)")
         // Whatever the player reports next is about the new track: no click to honour.
         records[src]?.pending = nil; records[src]?.overruled = nil; records[src]?.pendingClickAt = nil
