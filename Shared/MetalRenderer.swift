@@ -23,8 +23,8 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         effect == EffectKind.universe.shaderID ? planetTex : planetPlaceholder
     }
 
-    private var texA: MTLTexture?
-    private var texB: MTLTexture?
+    /// The live frames' offscreen targets (one renderer draws one size at a time).
+    private var pingPong: PingPong?
     private var drawableSize: CGSize = .zero
 
     // Serial dither (error diffusion / Riemersma) compute resources (its kernels: `pipelines`).
@@ -1090,15 +1090,58 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
         guard size.width > 0, size.height > 0 else { return }
-        drawableSize = size
-        (texA, texB) = makeOffscreen(width: Int(size.width), height: Int(size.height), format: view.colorPixelFormat)
+        sizeOffscreen(size, format: view.colorPixelFormat)
     }
 
-    private func makeOffscreen(width: Int, height: Int, format: MTLPixelFormat) -> (MTLTexture?, MTLTexture?) {
-        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: max(width, 1), height: max(height, 1), mipmapped: false)
-        d.usage = [.shaderRead, .renderTarget]
-        d.storageMode = .private
-        return (device.makeTexture(descriptor: d), device.makeTexture(descriptor: d))
+    /// The full-size textures a chain's passes before the last draw into, in turn (pass i into
+    /// texture i % 2) and the next pass reads; the music veil and a fade to black borrow one for the
+    /// style's own frame. Each is made the first time a frame draws into it and dropped by the first
+    /// frame that doesn't: most styles are one scene drawn straight into the drawable, which never
+    /// needs either (33 MB each at 3574×2321).
+    private final class PingPong {
+        let width: Int, height: Int, format: MTLPixelFormat
+        private let device: MTLDevice
+        private var a: MTLTexture?, b: MTLTexture?
+        private var usedA = false, usedB = false
+
+        init(device: MTLDevice, size: CGSize, format: MTLPixelFormat) {
+            self.device = device
+            width = max(Int(size.width), 1); height = max(Int(size.height), 1)
+            self.format = format
+        }
+
+        /// Texture `i % 2`, for this frame to draw into (nil only if the GPU has no memory for it).
+        func target(_ i: Int) -> MTLTexture? {
+            if i % 2 == 0 {
+                usedA = true
+                if a == nil { a = make() }
+                return a
+            }
+            usedB = true
+            if b == nil { b = make() }
+            return b
+        }
+
+        /// The frame is encoded (its command buffer holds what it uses): drop what it didn't.
+        func endFrame() {
+            if !usedA { a = nil }
+            if !usedB { b = nil }
+            usedA = false; usedB = false
+        }
+
+        private func make() -> MTLTexture? {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: width, height: height, mipmapped: false)
+            d.usage = [.shaderRead, .renderTarget]
+            d.storageMode = .private
+            return device.makeTexture(descriptor: d)
+        }
+    }
+
+    /// The live frames draw at `size` from now on.
+    private func sizeOffscreen(_ size: CGSize, format: MTLPixelFormat) {
+        if let p = pingPong, p.format == format, drawableSize == size { return }
+        drawableSize = size
+        pingPong = PingPong(device: device, size: size, format: format)
     }
 
     func draw(in view: MTKView) {
@@ -1107,13 +1150,11 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         // Without this pool the per-frame CAMetalDrawable / IOSurface / command buffer
         // objects accumulate and leak GPU memory (grew to ~14 GB over days of idle).
         autoreleasepool {
-            // Ensure offscreen textures exist & match the drawable. In a screensaver the
-            // view is created at full size before the delegate is set, so the initial
-            // drawableSizeWillChange callback can be missed — recreate here if needed.
+            // Match the offscreen textures to the drawable. In a screensaver the view is
+            // created at full size before the delegate is set, so the initial
+            // drawableSizeWillChange callback can be missed — catch up here if needed.
             let ds = view.drawableSize
-            if texA == nil || texB == nil || drawableSize != ds {
-                mtkView(view, drawableSizeWillChange: ds)
-            }
+            if pingPong == nil || drawableSize != ds { mtkView(view, drawableSizeWillChange: ds) }
             // fastStart: nothing until this frame's pipelines exist (the saver shows black).
             guard preset != nil, framePipelinesReady(),
                   let final = view.currentRenderPassDescriptor,
@@ -1147,10 +1188,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
                 if drewOnce { skippedFrames += 1 }     // (a span copy compiling: the last frame holds)
                 return false
             }
-            if texA == nil || texB == nil || drawableSize != ds {
-                drawableSize = ds
-                (texA, texB) = makeOffscreen(width: Int(ds.width), height: Int(ds.height), format: layer.pixelFormat)
-            }
+            sizeOffscreen(ds, format: layer.pixelFormat)
             shareTex = nil                        // (a shared draw's frame: not needed for this one)
 #if DOTSTUDIO_PERF
             let w0 = CACurrentMediaTime()
@@ -1235,10 +1273,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             let ds = layer.drawableSize
             guard preset != nil, ds.width > 0, ds.height > 0, !mediaPending, drewOnce else { return nil }
             guard framePipelinesReady() else { skippedFrames += 1; return nil }
-            if texA == nil || texB == nil || drawableSize != ds {
-                drawableSize = ds
-                (texA, texB) = makeOffscreen(width: Int(ds.width), height: Int(ds.height), format: layer.pixelFormat)
-            }
+            sizeOffscreen(ds, format: layer.pixelFormat)
             guard inFlight.wait(timeout: .now()) == .success else { skippedFrames += 1; return nil }
             guard let own = prefetcher(for: layer, make: true)?.take(size: ds, refill: true) else {
                 inFlight.signal()
@@ -1284,10 +1319,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         let fmt: MTLPixelFormat = .bgra8Unorm
         let ds = CGSize(width: width, height: height)
         guard preset != nil, width > 0, height > 0 else { return nil }
-        if texA == nil || texB == nil || drawableSize != ds {
-            drawableSize = ds
-            (texA, texB) = makeOffscreen(width: width, height: height, format: fmt)
-        }
+        sizeOffscreen(ds, format: fmt)
         let fd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: fmt, width: width, height: height, mipmapped: false)
         fd.usage = [.shaderRead, .renderTarget]
         fd.storageMode = .shared
@@ -1307,7 +1339,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
                              slotHeld: Bool = false, finish: ((MTLCommandBuffer) -> Void)? = nil) -> MTLCommandBuffer? {
         guard framePipelinesReady() else { if slotHeld { inFlight.signal() }; return nil }
         startPendingTransition(CACurrentMediaTime(), settled: settled)
-        guard let preset = preset, let texA = texA, let texB = texB else { if slotHeld { inFlight.signal() }; return nil }
+        guard let preset = preset, let pong = pingPong else { if slotHeld { inFlight.signal() }; return nil }
 
         // Throttle frames-in-flight; released in the command buffer's completion handler.
         if !slotHeld { inFlight.wait() }
@@ -1316,6 +1348,11 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         cmd.addCompletedHandler(signalInFlight)
         if measuresGPUTime { cmd.addCompletedHandler(accumulateGPUTime) }
         frameCustomHashes.removeAll(keepingCapacity: true)
+        apronUsed = false
+        defer {
+            pong.endFrame()
+            if !apronUsed { apronA = nil; apronB = nil }
+        }
 
         let now = CACurrentMediaTime()
         let wall = clockOverride ?? Date()          // one wall-clock reading for every pass of the frame
@@ -1384,7 +1421,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             if let art = artPreset {
                 let chain = MetalRenderer.artChain(art)
                 frameSpan = artSpan
-                encodePasses(cmd, final: final, pingA: texA, pingB: texB, size: drawableSize, time: tFree,
+                encodePasses(cmd, final: final, pong: pong, size: drawableSize, time: tFree,
                              preset: art, source: MetalRenderer.noSource, sourceTex: nil, effects: chain.effects,
                              packedUniforms: chain.packed, wall: wall, lapse: lapse)
                 frameSpan = styleSpan
@@ -1407,7 +1444,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
            let tex = ensureVeilArt(width: Int(ds.width), height: Int(ds.height), format: format) {
             let chain = MetalRenderer.artChain(art)
             frameSpan = artSpan
-            encodePasses(cmd, final: .texture(tex), pingA: texA, pingB: texB,
+            encodePasses(cmd, final: .texture(tex), pong: pong,
                          size: drawableSize, time: tFree, preset: art, source: MetalRenderer.noSource, sourceTex: nil,
                          effects: chain.effects, packedUniforms: chain.packed, wall: wall, lapse: lapse)
             frameSpan = styleSpan
@@ -1446,8 +1483,8 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         let dimmed = backdrop > 0 && black
         let offscreen = veiled || dimmed
         // encodePasses: pass i < last writes pong[i % 2], the last (i = effects) reads pong[(i − 1) % 2].
-        let chainOut = enabledEffects.count % 2 == 0 ? texA : texB
-        var styleTex: MTLTexture = chainOut
+        let chainOut = offscreen ? pong.target(enabledEffects.count) : nil
+        let styleTex = chainOut
         var blended = false
         if let out = outgoing {
             let progress = (now - transitionBegan) / max(transitionDuration, 0.001)
@@ -1459,7 +1496,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
                                    format: format)
                 if let fo = fadeOld, let fn = fadeNew {
                     // Outgoing chain → fadeOld (its own time base keeps its motion coherent).
-                    encodePasses(cmd, final: .texture(fo), pingA: texA, pingB: texB,
+                    encodePasses(cmd, final: .texture(fo), pong: pong,
                                  size: drawableSize, time: Float(at - out.startTime),
                                  preset: out.preset, source: source,
                                  sourceTex: media?.currentTexture() ?? outSlides?.texA,
@@ -1467,28 +1504,27 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
                                  chain: out.chain, wall: wall, lapse: lapse)
                     // Incoming chain → fadeNew. The shared ping-pong is safe: the chains
                     // encode sequentially and each result is parked before the next starts.
-                    encodePasses(cmd, final: .texture(fn), pingA: texA, pingB: texB,
+                    encodePasses(cmd, final: .texture(fn), pong: pong,
                                  size: drawableSize, time: t, preset: preset, source: source,
                                  sourceTex: sTex, slides: slides, effects: enabledEffects,
                                  packedUniforms: packedUniforms, chain: chainID, wall: wall, lapse: lapse)
-                    // Both chains are parked: texA is free for the blend when veiled.
-                    encodeBlend(cmd, final: offscreen ? .texture(texA) : final, newTex: fn, oldTex: fo,
+                    // Both chains are parked: the ping-pong is free for the blend when veiled.
+                    encodeBlend(cmd, final: chainOut.map { .texture($0) } ?? final, newTex: fn, oldTex: fo,
                                 progress: Float(progress), size: drawableSize)
-                    styleTex = texA
                     blended = true
                 }
             }
         }
         if !blended {
-            encodePasses(cmd, final: offscreen ? .texture(chainOut) : final, pingA: texA, pingB: texB,
+            encodePasses(cmd, final: chainOut.map { .texture($0) } ?? final, pong: pong,
                          size: drawableSize, time: t, preset: preset, source: source,
                          sourceTex: sTex, slides: slides, effects: enabledEffects,
                          packedUniforms: packedUniforms, chain: chainID, wall: wall, lapse: lapse)
         }
-        if veiled {
+        if veiled, let styleTex {
             encodeVeil(cmd, style: styleTex, final: final, size: drawableSize, amount: backdrop,
                        art: artTex, span: artSpan, pyramid: &veilLevels)
-        } else if dimmed {
+        } else if dimmed, let styleTex {
             encodeBlend(cmd, final: final, newTex: blackTexture, oldTex: styleTex, progress: Float(backdrop),
                         size: drawableSize)
         }
@@ -1716,7 +1752,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     /// - effects: the preset's enabled effects, when the caller keeps them (the live chains), with
     ///   packedUniforms their packed uniforms; wall: the frame's wall-clock reading.
     private func encodePasses(_ cmd: MTLCommandBuffer, final: PassTarget,
-                              pingA: MTLTexture, pingB: MTLTexture, size: CGSize, time: Float,
+                              pong: PingPong, size: CGSize, time: Float,
                               preset: Preset, source: SourceSpec, sourceTex: MTLTexture?,
                               slides: SlideFrame? = nil, effects inEffects: [EffectInstance]? = nil,
                               packedUniforms packed: [FXUniforms]? = nil, chain: Int = -1, wall inWall: Date? = nil,
@@ -1729,21 +1765,23 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         // plus an apron (what their neighbours' taps reach) into textures of that size.
         let fs = frameSpan
         let res = fs?.res ?? simd_float2(Float(size.width), Float(size.height))
-        var pongA = pingA, pongB = pingB
+        var aprons: (MTLTexture, MTLTexture)?
         var apron = SpanFrame.Rect(x: 0, y: 0, w: Int(size.width), h: Int(size.height))
         if let fs {
             apron = fs.apron(margin: passCount - firstPass > 1
                 ? MetalRenderer.spanApron(fs, size: size, effects: effects, firstPass: firstPass) : 0)
-            if passCount - firstPass > 1, let t = ensureApron(apron, like: pingA) { pongA = t.0; pongB = t.1 }
+            if passCount - firstPass > 1, let t = ensureApron(apron, format: pong.format) { aprons = t }
             else { apron = fs.apron(margin: 0) }
         }
+        // What the pass before drew (nil before the first).
+        var previous: MTLTexture?
         let wall = inWall ?? clockOverride ?? Date()
         let (clock, date) = wallClockUniforms(wall)
         let lapse = inLapse ?? Double(time)            // (a thumbnail: its own time)
 
         for i in firstPass..<passCount {
             let isLast = (i == passCount - 1)
-            let input: MTLTexture = (i == 0) ? (sourceTex ?? dummy) : ((i - 1) % 2 == 0 ? pongA : pongB)
+            let input: MTLTexture = (i == 0 ? sourceTex : previous) ?? dummy
             let inst: EffectInstance? = (i == 0) ? nil : effects[i - 1]
 
             // Serial dither (error diffusion / Riemersma) runs a compute pass first,
@@ -1756,7 +1794,12 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
                 if let g = gridTex { fragInput = g; serialBlit = true }
             }
 
-            let target: PassTarget = isLast ? final : .texture(i % 2 == 0 ? pongA : pongB)
+            let target: PassTarget
+            if isLast { target = final } else {
+                guard let t = aprons.map({ i % 2 == 0 ? $0.0 : $0.1 }) ?? pong.target(i) else { continue }
+                previous = t
+                target = .texture(t)
+            }
 
             // A layered film mixes its light layers first (its own passes, at the tiles' size).
             if let inst, inst.kind == .custom {
@@ -1792,7 +1835,10 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             u.glyphCount = Int32(GlyphAtlas.count)
             u.clock = clock; u.date = date
             u.still = simd_float4((thumbnailing ? stillClocksSettle : settlesClocks) ? 1 : 0, 0, 0, 0)
-            u.srcSize = simd_float2(Float(fragInput.width), Float(fragInput.height))
+            // (a scene first in its chain reads no input: its "source" is as big as what it draws)
+            u.srcSize = i > 0 && i == firstPass
+                ? simd_float2(Float(aprons?.0.width ?? pong.width), Float(aprons?.0.height ?? pong.height))
+                : simd_float2(Float(fragInput.width), Float(fragInput.height))
             u.fillMode = Int32(source.fillMode)
             var sceneData: MTLTexture?           // a scene's own data in slot 6 (Zen Garden's track and stones, Bounce's logo)
 
@@ -2093,6 +2139,8 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     /// The apron textures a span's intermediate passes draw into (this display's part + apron).
     private var apronA: MTLTexture?
     private var apronB: MTLTexture?
+    /// The frame being encoded draws into them (a frame that doesn't lets them go).
+    private var apronUsed = false
 
     /// FXSpan for a pass that isn't spanning: everything as before (srcMap = identity).
     static let spanOff: FXSpan = {
@@ -2235,9 +2283,10 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         }
     }
 
-    private func ensureApron(_ r: SpanFrame.Rect, like t: MTLTexture) -> (MTLTexture, MTLTexture)? {
-        if let a = apronA, let b = apronB, a.width == r.w, a.height == r.h, a.pixelFormat == t.pixelFormat { return (a, b) }
-        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: t.pixelFormat, width: r.w, height: r.h, mipmapped: false)
+    private func ensureApron(_ r: SpanFrame.Rect, format: MTLPixelFormat) -> (MTLTexture, MTLTexture)? {
+        apronUsed = true
+        if let a = apronA, let b = apronB, a.width == r.w, a.height == r.h, a.pixelFormat == format { return (a, b) }
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: r.w, height: r.h, mipmapped: false)
         d.usage = [.shaderRead, .renderTarget]
         d.storageMode = .private
         guard let a = device.makeTexture(descriptor: d), let b = device.makeTexture(descriptor: d) else { return nil }
@@ -2422,8 +2471,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         frameSpan = artUp ? artSpan : styleSpan
         defer { thumbnailing = false; frameSpan = nil }
         frameCustomHashes.removeAll(keepingCapacity: true)
-        let (a, b) = makeOffscreen(width: width, height: height, format: fmt)
-        guard let pingA = a, let pingB = b else { return nil }
+        let pong = PingPong(device: device, size: thumbSize, format: fmt)
 
         // Final target must be CPU-readable.
         let fd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: fmt, width: width, height: height, mipmapped: false)
@@ -2468,20 +2516,20 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
                 d.storageMode = .private
                 if let t = device.makeTexture(descriptor: d) {
                     frameSpan = artSpan
-                    encodePasses(cmd, final: .texture(t), pingA: pingA, pingB: pingB, size: size,
+                    encodePasses(cmd, final: .texture(t), pong: pong, size: size,
                                  time: time, preset: art, source: SourceSpec(), sourceTex: nil)
                     frameSpan = styleSpan
                     artTex = t
                 }
             }
-            let out = preset.effects.filter(\.enabled).count % 2 == 0 ? pingA : pingB
-            encodePasses(cmd, final: .texture(out), pingA: pingA, pingB: pingB,
+            guard let out = pong.target(preset.effects.filter(\.enabled).count) else { return nil }
+            encodePasses(cmd, final: .texture(out), pong: pong,
                          size: size, time: time, preset: preset, source: source, sourceTex: thumbTex, slides: slides)
             var pyramid: [MTLTexture] = []
             encodeVeil(cmd, style: out, final: .descriptor(desc), size: size, amount: amount, art: artTex,
                        span: artSpan, pyramid: &pyramid)
         } else {
-            encodePasses(cmd, final: .descriptor(desc), pingA: pingA, pingB: pingB, size: size, time: time,
+            encodePasses(cmd, final: .descriptor(desc), pong: pong, size: size, time: time,
                          preset: preset, source: source, sourceTex: thumbTex, slides: slides)
         }
         watchCustomFaults(cmd)
