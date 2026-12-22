@@ -142,6 +142,16 @@ struct WallpaperChoice: Equatable {
     }
 }
 
+extension Preset {
+    /// The same style once written out: how one read from the file and one in the app's memory compare.
+    func isStored(as other: Preset) -> Bool {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.sortedKeys]
+        guard let a = try? enc.encode(self), let b = try? enc.encode(other) else { return self == other }
+        return a == b
+    }
+}
+
 enum LibraryOps {
     /// What a change is decided against, besides the library and the wallpaper.
     struct Context {
@@ -214,7 +224,16 @@ enum LibraryOps {
         case .upsertStyle:
             guard var p = req.preset else { return .fail("no style given") }
             if let n = lib.newerBuildStyle(p.id) { return .fail(Library.newerBuildMessage(n.name)) }
-            if let i = lib.presets.firstIndex(where: { $0.id == p.id }) {
+            let i = lib.presets.firstIndex { $0.id == p.id }
+            if let base = req.base {
+                guard let i else { return .fail("“\(base.name)” isn't in the library any more, so nothing was changed.") }
+                if !lib.presets[i].isStored(as: base) {
+                    var r = BridgeResponse.fail("“\(base.name)” was changed in the meantime.")
+                    r.style = lib.presets[i]
+                    return r
+                }
+            }
+            if let i {
                 lib.presets[i] = p
                 return BridgeResponse(ok: true, id: p.id, name: p.name, message: "Updated “\(p.name)”.")
             }

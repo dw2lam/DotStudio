@@ -47,6 +47,10 @@ struct BridgeRequest: Codable, Equatable {
     }
     var op: Op
     var preset: Preset?
+    /// upsertStyle, an edit of a saved style: that style as `preset` was made from it. If it isn't
+    /// like that any more, nothing is written and the answer carries the style as it is now
+    /// (`style`), to edit again. nil = a new style (or an older dotstudio-mcp).
+    var base: Preset?
     var id: UUID?
     var name: String?
     var display: String?
@@ -86,6 +90,8 @@ struct BridgeResponse: Codable, Equatable {
     var settings: [String: JSONValue]?
     /// testSignal: what one fetch got (value, status, timing, an outline of the document).
     var test: SignalFetchResult?
+    /// upsertStyle refused because the style changed since `base`: the style as it is now.
+    var style: Preset?
 
     static func fail(_ error: String) -> BridgeResponse { BridgeResponse(ok: false, error: error) }
 }

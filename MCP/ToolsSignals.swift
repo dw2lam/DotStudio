@@ -339,7 +339,8 @@ extension Toolbox {
     /// bind_signal: connect (or disconnect) one Custom Scene input of a style.
     func bindSignal(_ a: JSONObject) throws -> ToolResult {
         let l = try lib.library()
-        var p = try resolve(a)
+        let read = try resolve(a)
+        var p = read
         let key = a["input"] as! String
         let ref = a["signal"] as? String                     // nil (JSON null) = disconnect
         let customs = p.effects.indices.filter { p.effects[$0].kind == .custom }
@@ -372,7 +373,13 @@ extension Toolbox {
             o["changed"] = false
             return .ok(after == nil ? "“\(p.name)” \(key) wasn't connected; nothing changed." : "“\(p.name)” \(key) already follows \(sigName ?? after!).", o)
         }
-        let (_, viaApp) = try perform(BridgeRequest(op: .upsertStyle, preset: p))
+        let (_, viaApp) = try editStyle(read) { now in
+            var s = now
+            var effect = try sameEffect(index, now, as: read)
+            try StyleBuilder.bind(&effect, input: key, signal: ref, declared: declared, scene: scene, where_: "input \(key)", ctx: builderContext)
+            s.effects[index] = effect
+            return s
+        }
         o["changed"] = true
         o["liveInApp"] = viaApp
         var text: String
