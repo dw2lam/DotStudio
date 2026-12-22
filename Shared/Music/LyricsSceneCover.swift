@@ -81,7 +81,10 @@ private final class CoverArt {
     private let source: CIImage
     private let origin: CGImage?
     private let palette: [RGBA]
-    private var made: [String: CGImage] = [:]
+    /// The one asked for last at the end.
+    private var made: [(key: String, image: CGImage)] = []
+    /// As much as two or three displays use. A colour being picked or a preview being resized asks for new ones all the time.
+    private static let keeps = 96 << 20
 
     // MARK: Cache
 
@@ -200,9 +203,12 @@ private final class CoverArt {
     }
 
     private func once(_ key: String, _ make: () -> CGImage) -> CGImage {
-        if let i = made[key] { return i }
+        if let i = made.firstIndex(where: { $0.key == key }) { made.append(made.remove(at: i)); return made[made.count - 1].image }
         let i = make()
-        made[key] = i
+        made.append((key, i))
+        // (A scene holds on to the ones it shows.)
+        var bytes = made.reduce(0) { $0 + $1.image.bytesPerRow * $1.image.height }
+        while bytes > Self.keeps, made.count > 1 { let old = made.removeFirst().image; bytes -= old.bytesPerRow * old.height }
         return i
     }
 
