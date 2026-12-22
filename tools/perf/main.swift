@@ -744,6 +744,29 @@ case "wallstill":
     loop.update(state(.motion), forceDraw: true)
     runLoop(until: CACurrentMediaTime() + 1.5)
     expect(counts().1 > black.1, "a backdrop slice draws (forced frame; display-link frames need an awake display)")
+    // A Custom Scene picked while the wallpaper holds: its one frame comes before its pipeline is
+    // built (a new source each run: never one the system has compiled before), so it is drawn again
+    // when that's there, and then left alone.
+    let pack = store.baseDir.appendingPathComponent("held-package"), stamp = UUID().uuidString.lowercased()
+    try! FileManager.default.createDirectory(at: pack, withIntermediateDirectories: true)
+    let held = "held-" + stamp.prefix(8)
+    try! JSONSerialization.data(withJSONObject: ["format": 1, "id": held, "name": "Held", "engine": ["id": "metal"], "entry": "scene.metal"])
+        .write(to: pack.appendingPathComponent("scene.json"))
+    try! Data("// \(stamp)\nfloat4 dsScene(float2 uv, DSContext ctx) { return float4(uv, 0.5, 1.0); }\n".utf8)
+        .write(to: pack.appendingPathComponent("scene.metal"))
+    var scene = EffectInstance(.custom)
+    scene.custom = CustomSceneRef(id: try! CustomScenes.install(packageAt: pack, into: store.baseDir))
+    let custom = Preset(name: "Held", effects: [scene])
+    loop.setMusicSpans([:])
+    loop.setMusicBackdrops([:], fallback: .none, animated: false)
+    loop.setStyles([a: clock, b: custom], fallback: clock, source: SourceSpec(), location: nil)
+    let before = counts().1
+    loop.update(WallpaperFrameState(canDraw: true, visible: [b], still: true, displays: [a: .init(profile: profA, fps: 30), b: .init(profile: .motion, fps: 30)]),
+                forceDraw: true)
+    runLoop(until: CACurrentMediaTime() + 4)
+    let built = counts().1
+    runLoop(until: CACurrentMediaTime() + seconds)
+    expect(built >= before + 2 && counts().1 == built, "a custom scene picked during a hold: drawn again once built (\(built - before) frames), then none")
     loop.removeAll()
     runLoop(until: CACurrentMediaTime() + 0.3)
     print(fails == 0 ? "wallstill: PASS" : "wallstill: \(fails) FAILED")
