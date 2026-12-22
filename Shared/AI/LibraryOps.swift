@@ -134,11 +134,31 @@ struct WallpaperChoice: Equatable {
         self = pruned(lib)
     }
 
+    /// Undo one change an assistant made (`before` → `after`), as Library.takeBack.
+    func takingBack(_ before: WallpaperChoice, _ after: WallpaperChoice) -> WallpaperChoice {
+        var s = self
+        s.enabled = JSONValue.undo(before.enabled, after.enabled, now: enabled)
+        s.presetID = JSONValue.undo(before.presetID, after.presetID, now: presetID)
+        s.followsScreensaver = JSONValue.undo(before.followsScreensaver, after.followsScreensaver, now: followsScreensaver)
+        s.displayStyles = JSONValue.undo(before.displayStyles, after.displayStyles, now: displayStyles)
+        return s
+    }
+
     /// Whether going from `old` to this only took display pins away (nothing new to start: the
     /// app doesn't un-pause or restart a wallpaper for it).
     func onlyUnpins(from old: WallpaperChoice) -> Bool {
         enabled == old.enabled && presetID == old.presetID && followsScreensaver == old.followsScreensaver
             && displayStyles.allSatisfy { old.displayStyles[$0.key] == $0.value }
+    }
+}
+
+extension Preset {
+    /// The same style once written out: how one read from the file and one in the app's memory compare.
+    func isStored(as other: Preset) -> Bool {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.sortedKeys]
+        guard let a = try? enc.encode(self), let b = try? enc.encode(other) else { return self == other }
+        return a == b
     }
 }
 
@@ -177,7 +197,7 @@ enum LibraryOps {
     }
 
     /// Changes the user sees happen to their Mac — what plays, the wallpaper, the live data — so
-    /// the app shows a notice with Undo (the Undo snapshot covers exactly these).
+    /// the app shows a notice with Undo (Library.takeBack covers exactly these).
     static func isNoticed(_ op: BridgeRequest.Op) -> Bool {
         switch op {
         case .setScreensaver, .setWallpaper, .upsertSignal, .deleteSignal, .upsertRule, .deleteRule: return true
@@ -214,7 +234,16 @@ enum LibraryOps {
         case .upsertStyle:
             guard var p = req.preset else { return .fail("no style given") }
             if let n = lib.newerBuildStyle(p.id) { return .fail(Library.newerBuildMessage(n.name)) }
-            if let i = lib.presets.firstIndex(where: { $0.id == p.id }) {
+            let i = lib.presets.firstIndex { $0.id == p.id }
+            if let base = req.base {
+                guard let i else { return .fail("“\(base.name)” isn't in the library any more, so nothing was changed.") }
+                if !lib.presets[i].isStored(as: base) {
+                    var r = BridgeResponse.fail("“\(base.name)” was changed in the meantime.")
+                    r.style = lib.presets[i]
+                    return r
+                }
+            }
+            if let i {
                 lib.presets[i] = p
                 return BridgeResponse(ok: true, id: p.id, name: p.name, message: "Updated “\(p.name)”.")
             }

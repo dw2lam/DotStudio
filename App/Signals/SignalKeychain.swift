@@ -1,6 +1,7 @@
 //  SignalKeychain.swift — where a web signal's API key lives: the macOS Keychain, and nowhere else
 //  (never library.json, a bridge message, MCP output or a log). One generic password per signal:
-//  service com.davidlam.DotStudio.signal, account = the signal's UUID.
+//  service com.davidlam.DotStudio.signal, account = the signal's UUID, and with it the address it
+//  was saved for (kSecAttrGeneric; SignalKeys decides by it where the key may be sent).
 //
 //  Ad-hoc signing: the login keychain trusts the app that created an item by its code signature,
 //  and an ad-hoc-signed update is a new signature — so after an update macOS may want to ask
@@ -19,15 +20,7 @@ import Security
 enum SignalKeychain {
     static let service = "com.davidlam.DotStudio.signal"
 
-    /// What reading a key found.
-    enum Lookup: Equatable {
-        case found(String)
-        case missing
-        /// The item is there but this build may not read it without asking (an update re-signed
-        /// the app): the user re-enters the key in Settings.
-        case needsReentry
-        case failed(OSStatus)
-    }
+    typealias Lookup = SignalKeyLookup
 
     /// Statuses that mean "there, but not readable by this build without asking".
     static func needsReentry(_ status: OSStatus) -> Bool {
@@ -67,6 +60,18 @@ enum SignalKeychain {
         return lookup(status: status, data: out as? Data)
     }
 
+    /// The address a key was saved for, without reading the key: "" = none noted, nil = no key.
+    static func address(account: String, service: String) -> String? {
+        var q = base(account, service: service)
+        q[kSecReturnAttributes as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        q[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
+        var out: CFTypeRef?
+        let status = SecItemCopyMatching(q as CFDictionary, &out)
+        guard status == errSecSuccess, let item = out as? [String: Any] else { return needsReentry(status) ? "" : nil }
+        return (item[kSecAttrGeneric as String] as? Data).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+    }
+
     /// Is a key stored (without reading it)?
     static func has(_ id: UUID, service: String = service) -> Bool {
         var q = base(id.uuidString, service: service)
@@ -85,13 +90,14 @@ enum SignalKeychain {
     }
 
     @discardableResult
-    static func save(_ key: String, account: String, service: String) -> OSStatus {
+    static func save(_ key: String, account: String, service: String, address: String? = nil) -> OSStatus {
         SecItemDelete(base(account, service: service) as CFDictionary)
         var q = base(account, service: service)
         q[kSecValueData as String] = Data(key.utf8)
         q[kSecAttrLabel as String] = "DotStudio signal key"
         q[kSecAttrDescription as String] = "API key for a DotStudio live data signal"
         q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        if let address { q[kSecAttrGeneric as String] = Data(address.utf8) }
         return SecItemAdd(q as CFDictionary, nil)
     }
 
@@ -114,6 +120,16 @@ enum SignalKeychain {
         }
     }
 
+    /// The Keychain as SignalKeys sees it.
+    struct Store: SignalKeyStore {
+        func read(_ id: UUID, interactive: Bool) -> SignalKeyLookup { SignalKeychain.read(id, interactive: interactive) }
+        func address(_ id: UUID) -> String? { SignalKeychain.address(account: id.uuidString, service: service) }
+        func save(_ key: String, for id: UUID, address: String) {
+            SignalKeychain.save(key, account: id.uuidString, service: service, address: address)
+        }
+        func remove(_ id: UUID) { SignalKeychain.delete(id) }
+    }
+
     // MARK: Self-test (DOTSTUDIO_KEYCHAIN_SELFTEST=1)
 
     static func runSelfTestIfRequested() {
@@ -130,6 +146,10 @@ enum SignalKeychain {
         let add2 = save(secret + "-2", account: acct, service: svc)
         check(add2 == errSecSuccess && read(account: acct, interactive: false, service: svc) == .found(secret + "-2"),
               "replacing it (delete + add) → \(add2)")
+        check(address(account: acct, service: svc) == "", "no address noted yet")
+        let add3 = save(secret, account: acct, service: svc, address: "https://example.com:443")
+        check(add3 == errSecSuccess && address(account: acct, service: svc) == "https://example.com:443"
+              && read(account: acct, interactive: false, service: svc) == .found(secret), "its address is kept with it → \(add3)")
         let del = SecItemDelete(base(acct, service: svc) as CFDictionary)
         check(del == errSecSuccess, "SecItemDelete → \(del)")
         check(read(account: acct, interactive: false, service: svc) == .missing, "gone afterwards (errSecItemNotFound → missing)")

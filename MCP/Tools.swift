@@ -92,6 +92,29 @@ final class Toolbox {
         return (r, viaApp)
     }
 
+    /// Change a saved style. `change` gets the style as it is now and returns it edited; whatever it
+    /// leaves alone stays as saved. If the style changed in the meantime (the user in the editor,
+    /// another assistant), the same change is made again on top of that.
+    func editStyle(_ p: Preset, _ change: (Preset) throws -> Preset) throws -> (Preset, Bool) {
+        var now = p
+        for _ in 0..<8 {
+            let next = try change(now)
+            let (r, viaApp) = try lib.perform(BridgeRequest(op: .upsertStyle, preset: next, base: now))
+            if r.ok { return (next, viaApp) }
+            guard let current = r.style else { throw ToolError(r.error ?? "DotStudio refused the change.") }
+            now = current
+        }
+        throw ToolError("“\(p.name)” keeps changing in DotStudio (someone is editing it). Nothing was changed; try again in a moment.")
+    }
+
+    /// The effect at `i` of a style read again, if it's still the one the edit was meant for.
+    func sameEffect(_ i: Int, _ now: Preset, as read: Preset) throws -> EffectInstance {
+        guard now.effects.indices.contains(i), read.effects.indices.contains(i), now.effects[i].id == read.effects[i].id else {
+            throw ToolError("The effects of “\(now.name)” were changed in DotStudio in the meantime. Nothing was changed; call get_style and try again.")
+        }
+        return now.effects[i]
+    }
+
     func whereNote(_ viaApp: Bool) -> String {
         viaApp ? "DotStudio is running: the change is live in the app." : "DotStudio isn't running: library.json was updated; the app shows it next time it opens."
     }
@@ -209,32 +232,30 @@ final class Toolbox {
                                                      "inputs": StyleBuilder.inputsSchema],
                                                     required: ["index"]), "Edits to individual effects.", min: 1, max: 6)],
                               required: ["style"])) { [unowned self] a in
-                var p = try self.resolve(a)
+                let p = try self.resolve(a)
                 if a["effects"] != nil, a["patch"] != nil { throw ToolError("Pass `effects` (replace the stack) or `patch` (edit effects), not both.") }
-                if let n = a["name"] as? String {
-                    let t = n.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !t.isEmpty else { throw ToolError("name can't be empty") }
-                    p.name = t
-                }
-                if let f = a["fps"] as? Int { p.fps = f }
-                var effectsJSON: [JSONObject] = p.effects.map { JSON.from($0) as? JSONObject ?? [:] }
-                if let items = a["effects"] as? [Any] {
-                    effectsJSON = try self.buildEffects(items)
-                } else if let patches = a["patch"] as? [Any] {
-                    for case let pt as JSONObject in patches {
+                let name = (a["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard name != "" else { throw ToolError("name can't be empty") }
+                // Only what was asked changes (a rename keeps an Auto frame rate, the effects…).
+                let (next, viaApp) = try self.editStyle(p) { now in
+                    var s = now
+                    if let name { s.name = name }
+                    if let f = a["fps"] as? Int { s.fps = f; s.fpsAuto = false }
+                    if let items = a["effects"] as? [Any] {
+                        let stack = try StyleBuilder.preset(id: p.id, name: s.name, fps: s.fps, effects: try self.buildEffects(items))
+                        s.effects = stack.effects
+                        s.unknownEffects = stack.unknownEffects
+                    }
+                    for case let pt as JSONObject in a["patch"] as? [Any] ?? [] {
                         let i = (pt["index"] as! NSNumber).intValue
                         guard p.effects.indices.contains(i) else { throw ToolError("patch index \(i): the style has \(p.effects.count) effect(s) (0…\(p.effects.count - 1)).") }
-                        var e: JSONObject = ["kind": p.effects[i].kind.rawValue]
+                        let effect = try self.sameEffect(i, s, as: p)
+                        var e: JSONObject = ["kind": effect.kind.rawValue]
                         for k in ["params", "colorA", "colorB", "enabled", "inputs"] { if let v = pt[k] { e[k] = v } }
-                        effectsJSON[i] = try StyleBuilder.effect(e, index: i, ctx: self.builderContext, existing: p.effects[i])
+                        s.effects[i] = try JSON.decode(EffectInstance.self, from: try StyleBuilder.effect(e, index: i, ctx: self.builderContext, existing: effect))
                     }
+                    return s
                 }
-                // Effects this build can't decode (from a newer DotStudio) keep their places.
-                for u in p.unknownEffects where a["effects"] == nil {
-                    if case .object(let o) = u.json { effectsJSON.insert(JSON.from(JSONValue.object(o)) as? JSONObject ?? [:], at: min(u.index, effectsJSON.count)) }
-                }
-                let next = try StyleBuilder.preset(id: p.id, name: p.name, fps: p.fps, effects: effectsJSON)
-                let (_, viaApp) = try self.perform(BridgeRequest(op: .upsertStyle, preset: next))
                 let advice = StyleBuilder.advice(next)
                 return .ok("Updated “\(next.name)”. \(self.whereNote(viaApp))" + (advice.isEmpty ? "" : "\nAdvice:\n- " + advice.joined(separator: "\n- ")),
                            ["id": next.id.uuidString, "style": JSON.from(next), "advice": advice])

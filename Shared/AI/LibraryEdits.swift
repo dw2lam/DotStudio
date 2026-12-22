@@ -121,6 +121,42 @@ extension Library {
     }
 }
 
+// MARK: - Undo of an assistant's change
+
+extension Library {
+    /// Undo one change an assistant made to what plays (`before` → `after`): only what it changed
+    /// goes back, and only where the user hasn't changed it again since (JSONValue.undo).
+    mutating func takeBack(_ before: Library, _ after: Library) {
+        let now = self
+        activeID = JSONValue.undo(before.activeID, after.activeID, now: now.activeID)
+        rotation = JSONValue.undo(before.rotation, after.rotation, now: now.rotation)
+        schedule = JSONValue.undo(before.schedule, after.schedule, now: now.schedule)
+        // A display's own style is kept in its pin, its setup and the display itself.
+        displaySetups = JSONValue.undo(before.displaySetups, after.displaySetups, now: now.displaySetups)
+        knownDisplays = JSONValue.undo(before.knownDisplays, after.knownDisplays, now: now.knownDisplays)
+        displayPrefs = JSONValue.undo(before.displayPrefs, after.displayPrefs, now: now.displayPrefs)
+        let pins = JSONValue.undo(before.displayStyles ?? [:], after.displayStyles ?? [:], now: now.displayStyles ?? [:])
+        displayStyles = pins.isEmpty ? nil : pins
+        let ruled = JSONValue.undo(before.rules ?? [], after.rules ?? [], now: now.rules ?? [])
+        rules = ruled.isEmpty ? nil : ruled
+        var live = JSONValue.undo(before.signals ?? [], after.signals ?? [], now: now.signals ?? [])
+        // Who chose a signal's address decides how it's fetched: that goes back only with the address.
+        for i in live.indices {
+            if let s = now.signal(live[i].id), s.url == live[i].url { live[i].createdBy = s.createdBy }
+        }
+        signals = live.isEmpty ? nil : live
+        // Scene inputs (delete_signal with force disconnects them).
+        for (was, then) in zip(before.presets, after.presets) where was.id == then.id && was != then {
+            guard let i = presets.firstIndex(where: { $0.id == was.id }) else { continue }
+            for (e, f) in zip(was.effects, then.effects) where e.id == f.id && e.inputs != f.inputs {
+                guard let j = presets[i].effects.firstIndex(where: { $0.id == e.id }) else { continue }
+                let inputs = JSONValue.undo(e.inputs ?? [:], f.inputs ?? [:], now: presets[i].effects[j].inputs ?? [:])
+                presets[i].effects[j].inputs = inputs.isEmpty ? nil : inputs
+            }
+        }
+    }
+}
+
 // MARK: - Signals and When rules (docs/signals-design.md) — the app's Settings and editor, and
 // dotstudio-mcp's create_signal / set_rule (via the app or on the file), all edit through these.
 
@@ -147,12 +183,15 @@ extension Library {
         if let i {
             let old = list[i]
             let urlChanged = old.url != s.url
-            // A key is tied to its signal, not to a host: an assistant must never be able to point a
+            // A key is sent to its signal's address: an assistant must never be able to point a
             // signal that holds the user's key at a host of its choosing (the key would be sent there
-            // on the next fetch or test_signal). Same host: fine. Another host: only the user, in Settings.
-            if forAI, urlChanged, old.auth != nil, Self.signalHost(old.url) != Self.signalHost(s.url) {
-                return "“\(old.name)” sends an API key to \(Self.signalHost(old.url) ?? "its server"). Pointing it at "
-                    + "\(Self.signalHost(s.url) ?? "another address") would send the key there too, so only the user can do that, "
+            // on the next fetch or test_signal). Same address: fine. Another one: only the user, in
+            // Settings. (SignalKeys holds a key back at any other address, however it got there.)
+            let address = SignalKeys.address(ofURL: old.url)
+            if forAI, urlChanged, old.auth != nil, address == nil || address != SignalKeys.address(ofURL: s.url) {
+                let from = Self.signalHost(old.url), to = Self.signalHost(s.url)
+                return "“\(old.name)” sends an API key to \(from ?? "its server"). Pointing it at "
+                    + "\(to == from ? "another port there" : to ?? "another address") would send the key there too, so only the user can do that, "
                     + "in DotStudio ▸ Settings ▸ Signals. Or create a new signal for the new address."
             }
             // Whoever chose the address decides the fetch policy: an address an assistant picked is

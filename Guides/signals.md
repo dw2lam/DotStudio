@@ -14,6 +14,7 @@ Signals are live values DotStudio watches — the weather, the sun, the time, th
 
 - **Never put an API key in a URL.** DotStudio refuses URLs whose query has a key-like parameter (key, apikey, api_key, token, access_token, appid, secret, password, sig, signature).
 - **Never ask the user to paste a key into the chat.** Set `auth` `{in: "header" | "query", name: "X-API-Key"}` on the signal and tell the user: *paste the key in DotStudio ▸ Settings ▸ Signals ▸ ⟨name⟩*. It goes to the macOS Keychain. You can never read or set it, and no tool returns it.
+- **A saved key belongs to the address it was entered for** (https host and port). If a signal's address changes any other way than by the user in Settings, the key isn't sent there: test_signal answers `needsSecret`, and the user enters the key again in Settings. A `draft` never gets a saved key: test a keyed signal by its name or id.
 - A signal with a key can only be tested (test_signal) while DotStudio runs: the app holds the key.
 
 ## Limits and privacy

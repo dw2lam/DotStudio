@@ -628,11 +628,12 @@ enum AppSettings {
     static func suggestions(_ key: String) -> [String] {
         let k = key.lowercased()
         let leaf = k.split(separator: ".").last.map(String.init) ?? k
+        let group = k.contains(".") ? k.split(separator: ".").first.map { $0 + "." } : nil   // (nothing in a key of dots)
         let scored: [(String, Int)] = all.compactMap { d in
             let dk = d.key.lowercased()
             let dleaf = dk.split(separator: ".").last.map(String.init) ?? dk
             if dk.hasSuffix("." + leaf) || (leaf.count >= 4 && (dk.contains(leaf) || d.label.lowercased().contains(leaf))) { return (d.key, 0) }
-            let dist = min(distance(k, dk), distance(leaf, dleaf) + (k.contains(".") && !dk.hasPrefix(k.split(separator: ".")[0] + ".") ? 2 : 0))
+            let dist = min(distance(k, dk), distance(leaf, dleaf) + (group.map { !dk.hasPrefix($0) } ?? false ? 2 : 0))
             return dist <= max(2, leaf.count / 3) ? (d.key, dist) : nil
         }
         return Array(scored.sorted { $0.1 < $1.1 }.prefix(3).map(\.0))

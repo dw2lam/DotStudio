@@ -82,8 +82,7 @@ extension Toolbox {
                  readOnly: true, idempotent: true) { [unowned self] a in
                 guard self.scenes.isAvailable else { throw ToolError(UnavailableCustomScenes.message) }
                 if let id = a["id"] as? String {
-                    let dir = AIStore.scenesDir(self.store).appendingPathComponent(id)
-                    guard FileManager.default.fileExists(atPath: dir.path) else { throw ToolError("No installed scene \(id).") }
+                    let dir = try self.installedScene(id)
                     let src = self.entrySource(dir)
                     return self.reportResult(try self.scenes.validate(packageAt: dir), source: src, installed: nil)
                 }
@@ -114,7 +113,7 @@ extension Toolbox {
                               required: ["id"])) { [unowned self] a in
                 guard self.scenes.isAvailable else { throw ToolError(UnavailableCustomScenes.message) }
                 let id = a["id"] as! String
-                let dir = AIStore.scenesDir(self.store).appendingPathComponent(id)
+                let dir = try self.installedScene(id)
                 guard let d = try? Data(contentsOf: dir.appendingPathComponent("scene.json")), var m = JSON.parse(d) as? JSONObject else {
                     throw ToolError("No installed scene \(id). list_custom_scenes shows them.")
                 }
@@ -138,9 +137,36 @@ extension Toolbox {
         return o
     }
 
+    /// An installed scene's folder, by its id (never a path to somewhere else).
+    func installedScene(_ id: String) throws -> URL {
+        let dir = AIStore.scenesDir(store).appendingPathComponent(id)
+        guard CustomScenes.isValidID(id), FileManager.default.fileExists(atPath: dir.path) else {
+            throw ToolError("No installed scene \(id). list_custom_scenes shows them.")
+        }
+        return dir
+    }
+
+    /// Whether a folder is a link or has one anywhere inside.
+    static func hasLinks(_ dir: URL) -> Bool {
+        let fm = FileManager.default
+        func isLink(_ path: String) -> Bool {
+            (try? fm.attributesOfItem(atPath: path))?[.type] as? FileAttributeType == .typeSymbolicLink
+        }
+        if isLink(dir.path) { return true }
+        guard let all = fm.enumerator(atPath: dir.path) else { return false }
+        for case let rel as String in all where isLink(dir.path + "/" + rel) { return true }
+        return false
+    }
+
+    /// A source file's name in a package: inside it, and never the manifest's (however spelled).
+    static func isSourceName(_ name: String) -> Bool {
+        CustomScenes.isSafeRelativePath(name) && name.lowercased() != "scene.json"
+    }
+
     func entrySource(_ dir: URL) -> String {
         let m = (try? Data(contentsOf: dir.appendingPathComponent("scene.json"))).flatMap { JSON.parse($0) as? JSONObject } ?? [:]
         let entry = m["entry"] as? String ?? "scene.metal"
+        guard Self.isSourceName(entry) else { return "" }
         return (try? String(contentsOf: dir.appendingPathComponent(entry), encoding: .utf8)) ?? ""
     }
 
@@ -178,11 +204,13 @@ extension Toolbox {
         var extra: [(String, String)] = []
         for (name, v) in files ?? [:] {
             guard let text = v as? String else { problems.append("files.\(name) must be a string"); continue }
-            if name.range(of: "^[A-Za-z0-9._-]{1,64}(/[A-Za-z0-9._-]{1,64})?$", options: .regularExpression) == nil || name.contains("..") || name == "scene.json" {
+            if name.range(of: "^[A-Za-z0-9._-]{1,64}(/[A-Za-z0-9._-]{1,64})?$", options: .regularExpression) == nil || !Self.isSourceName(name) {
                 problems.append("files: \"\(name)\" isn't an allowed file name"); continue
             }
             extra.append((name, text))
         }
+        let entry = m["entry"] as? String ?? (engine == "shadertoy" ? "scene.glsl" : "scene.metal")
+        if !Self.isSourceName(entry) { problems.append("entry \"\(entry)\" must be a source file inside the package") }
         guard problems.isEmpty else {
             throw ToolError("The manifest needs fixing:\n- " + problems.joined(separator: "\n- "), details: ["problems": problems])
         }
@@ -195,19 +223,24 @@ extension Toolbox {
         }
         m["id"] = id
         m["format"] = m["format"] ?? 1
-        let entry = m["entry"] as? String ?? (engine == "shadertoy" ? "scene.glsl" : "scene.metal")
         m["entry"] = entry
         let dir = store.appendingPathComponent(".staging", isDirectory: true).appendingPathComponent(UUID().uuidString)
         let fm = FileManager.default
         if let copyFrom { try fm.createDirectory(at: dir.deletingLastPathComponent(), withIntermediateDirectories: true); try fm.copyItem(at: copyFrom, to: dir) }
         else { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
-        try JSON.data(m, pretty: true).write(to: dir.appendingPathComponent("scene.json"))
+        // (Checked on the copy: a write through a link would land outside it.)
+        if Self.hasLinks(dir) {
+            try? fm.removeItem(atPath: dir.path)
+            throw ToolError("The scene \(id) has links to other files in its folder, so it can't be edited here. Nothing was changed.")
+        }
         try Data(source.utf8).write(to: dir.appendingPathComponent(entry))
         for (name, text) in extra {
             let u = dir.appendingPathComponent(name)
             try fm.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data(text.utf8).write(to: u)
         }
+        // Last, so nothing else in the package can stand in for it.
+        try JSON.data(m, pretty: true).write(to: dir.appendingPathComponent("scene.json"))
         return (dir, id)
     }
 
@@ -286,7 +319,7 @@ extension Toolbox {
                                "loop_seconds": S.num("Loop length; whole-number periods of every motion must fit it (default: the template's).", min: 8, max: 120),
                                "look": FilmLook.schema,
                                "scene_files": ["type": "object", "maxProperties": 12,
-                                               "description": "A NEW set instead of a template: the toolkit scene module's files by name — scene.py (ASSETS, VARIANTS, CAMERAS, build(ctx); see read_guide film and the toolkit's own docs), assets.json (CC0 refs only), optional helper .py modules. Use with `spec` whose `scene` is \"local\".",
+                                               "description": "A NEW set instead of a template: the toolkit scene module's files by name — scene.py (ASSETS, VARIANTS, CAMERAS, build(ctx); see read_guide film and the toolkit's own docs), assets.json (CC0 refs only), optional helper .py modules. This is Python that Blender runs on the user's Mac when the draft is rendered. Use with `spec` whose `scene` is \"local\".",
                                                "additionalProperties": ["type": "string", "maxLength": 400_000]]])) { [unowned self] a in
                 guard self.film.isAvailable else { throw ToolError(UnavailableFilmToolkit.message) }
                 var spec: JSONObject
@@ -354,13 +387,13 @@ extension Toolbox {
                 return try self.saveFilmDraft(spec, id: draft)
             },
             Tool(name: "render_film_stills", title: "Render film stills",
-                 description: "Ray-traced (Cycles) stills of a film draft, one per variant, so the user can approve the base scene BEFORE the long loop render. Runs as a background job; waits up to `wait_seconds` (default 20) and returns the images if done, else the job id for film_job_status.",
+                 description: "RUNS CODE ON THE USER'S MAC: Blender runs the draft's Python scene module (the toolkit's own, or one an assistant wrote in `scene_files`) with the user's permissions and no sandbox, so it could read, change or delete files or use the network. If the draft has scene_files or a scene_dir, tell the user what the code does and ask before running it. Ray-traced (Cycles) stills of a film draft, one per variant, so the user can approve the base scene BEFORE the long loop render. Runs as a background job; waits up to `wait_seconds` (default 20) and returns the images if done, else the job id for film_job_status.",
                  input: S.obj(["draft": S.str("Draft id from create_film_scene.", pattern: "^film-[0-9a-f]{8}$"), "variants": variants,
                                "width": S.num("Default 1280.", min: 320, max: 3840, integer: true),
                                "height": S.num("Default 800 (16:10, like Mac displays).", min: 180, max: 2160, integer: true),
                                "samples": S.num("Cycles samples (default 64).", min: 1, max: 4096, integer: true),
                                "wait_seconds": S.num("How long to wait for the result (0–45, default 20).", min: 0, max: 45)],
-                              required: ["draft"]), openWorld: false) { [unowned self] a in
+                              required: ["draft"]), destructive: true, openWorld: true) { [unowned self] a in
                 guard self.film.isAvailable else { throw ToolError(UnavailableFilmToolkit.message) }
                 let draft = a["draft"] as! String
                 let spec = try self.draftSpecURL(draft)
@@ -376,7 +409,7 @@ extension Toolbox {
                 return try self.jobStatus(job.id)
             },
             Tool(name: "render_film_loop", title: "Render a film loop",
-                 description: "Start the long render: a seamless video loop per variant, or (recommended) \"layers\" — one render per light source that DotStudio relights live for every time of day and weather (Blender headless, nice'd, in the background — it keeps going if this chat ends). Check a layers render first with still_frame (minutes). Returns a job id at once; poll film_job_status (progress, ETA, log tail). When it finishes, the clips are packaged as a film scene and installed; its id goes into create_style {\"kind\": \"custom\", \"scene\": id}. Confirm with the user first: it can take hours and hundreds of MB.",
+                 description: "RUNS CODE ON THE USER'S MAC: Blender runs the draft's Python scene module (the toolkit's own, or one an assistant wrote in `scene_files`) with the user's permissions and no sandbox, so it could read, change or delete files or use the network. If the draft has scene_files or a scene_dir, tell the user what the code does and ask before running it. Start the long render: a seamless video loop per variant, or (recommended) \"layers\" — one render per light source that DotStudio relights live for every time of day and weather (Blender headless, nice'd, in the background — it keeps going if this chat ends). Check a layers render first with still_frame (minutes). Returns a job id at once; poll film_job_status (progress, ETA, log tail). When it finishes, the clips are packaged as a film scene and installed; its id goes into create_style {\"kind\": \"custom\", \"scene\": id}. Confirm with the user first: it can take hours and hundreds of MB.",
                  input: S.obj(["draft": S.str("Draft id.", pattern: "^film-[0-9a-f]{8}$"), "variants": loopVariants,
                                "seconds": S.num("Loop length (default: the draft's loop.seconds).", min: 4, max: 120),
                                "fps": ["type": "integer", "enum": [24, 30], "description": "Default: the draft's loop.fps (24 if unset)."],
@@ -384,7 +417,7 @@ extension Toolbox {
                                "height": S.num("Default 1200; 1000 for a layers tile.", min: 360, max: 4320, integer: true),
                                "still_frame": S.num("Layers only: render just this frame — a relightable still in minutes (~1.5 min at 1600×1000) to check the light before the long loop.", min: 1, max: 100_000, integer: true),
                                "quality": S.str("draft, standard (default) or final", enum: ["draft", "standard", "final"])],
-                              required: ["draft"])) { [unowned self] a in
+                              required: ["draft"]), destructive: true, openWorld: true) { [unowned self] a in
                 guard self.film.isAvailable else { throw ToolError(UnavailableFilmToolkit.message) }
                 let draft = a["draft"] as! String
                 let spec = try self.draftSpecURL(draft)

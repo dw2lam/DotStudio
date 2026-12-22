@@ -10,7 +10,8 @@
 //         dotstudio-mcp --write-settings-guides <dir>                 the generated settings/*.md
 //         dotstudio-mcp --set-signal <name>=<value>                   a file signal's value (signal-files/<name>.txt)
 //  test-only: --fake-app (a stand-in app that owns the library in memory and serves the AI
-//  bridge, for tools/mcp-selftest), --test-film-worker (the fake film render).
+//  bridge, for tools/mcp-selftest), --test-film-worker (the fake film render), --self-checks
+//  (the app's rules no MCP call reaches: SelfChecks.swift).
 //  Store: DOTSTUDIO_STORE_DIR, else ~/Library/Application Support/DotStudio.
 
 import AppKit
@@ -86,6 +87,8 @@ case "--set-signal":
     }
 case "--fake-app":
     FakeApp.run(Array(argv.dropFirst()))
+case "--self-checks":
+    SelfChecks.run()
 case "--test-film-worker":
     FakeFilmToolkit.runWorker(Array(argv.dropFirst()))
 default:

@@ -73,7 +73,7 @@ final class AIBridgeHost {
         var lib = model.library
         var wall = w.settings.choice
         let wallBefore = wall
-        let undo = LibraryOps.isNoticed(req.op) ? snapshot(model) : nil
+        let before = lib
         var r = LibraryOps.apply(req, library: &lib, wallpaper: &wall, ctx)
         guard r.ok else { return r }
         model.adoptAIEdit(lib, deleted: req.op == .deleteStyle ? req.id : nil,
@@ -85,24 +85,18 @@ final class AIBridgeHost {
         default: break
         }
         r.appVersion = appVersion
-        if let undo, settings.showNotices, let msg = r.message { AINoticePanel.shared.show("\(who): \(msg)", undo: undo) }
+        if LibraryOps.isNoticed(req.op), settings.showNotices, let msg = r.message {
+            AINoticePanel.shared.show("\(who): \(msg)", undo: undoing(before, wallBefore, model))
+        }
         return r
     }
 
-    /// test_signal: a draft (the AI host policy) or a saved signal with its Keychain key (never
-    /// prompting). Only the outcome goes back — value, status, an outline — never the key.
+    /// test_signal: a draft (the AI host policy; it has no key of its own) or a saved signal with its
+    /// Keychain key (never prompting). Only the outcome goes back — value, status, an outline — never the key.
     private func testSignal(_ req: BridgeRequest, reply: @escaping (BridgeResponse) -> Void) {
         guard let model else { reply(.fail("DotStudio isn't ready yet")); return }
         Breadcrumbs.note("AI bridge: testSignal from \(req.client ?? "AI")")
-        let target: Signal
-        let forAI: Bool
-        if let draft = req.signal {
-            target = draft
-            forAI = true
-        } else if let id = req.id, let s = model.library.signal(id) {
-            target = s
-            forAI = s.createdByAI
-        } else { reply(.fail("No such signal. Call list_signals.")); return }
+        guard let (target, forAI) = req.signalToTest(in: model.library) else { reply(.fail("No such signal. Call list_signals.")); return }
         SignalService.shared.test(target, forAI: forAI) { [appVersion] r in
             reply(BridgeResponse(ok: true, appVersion: appVersion, test: r))
         }
@@ -110,32 +104,21 @@ final class AIBridgeHost {
 
     static var playbackOff: String { LibraryOps.playbackOff }
 
-    /// What plays now, to put back on Undo.
-    private func snapshot(_ model: AppModel) -> () -> Void {
-        let lib = model.library
-        let wall = WallpaperController.shared.settings.choice
-        // Scene inputs bound to signals (delete_signal with force unbinds them), by style and effect.
-        var bindings: [UUID: [UUID: [String: InputBinding]?]] = [:]
-        for p in lib.presets where p.effects.contains(where: { $0.inputs != nil }) {
-            // (uniquing: a hand-edited library can repeat an effect id — never trap on Undo's snapshot)
-            bindings[p.id] = Dictionary(p.effects.map { ($0.id, $0.inputs) }, uniquingKeysWith: { first, _ in first })
-        }
+    /// Undo of the change just made: what it changed goes back, the user's edits since stay.
+    private func undoing(_ before: Library, _ wallBefore: WallpaperChoice, _ model: AppModel) -> () -> Void {
+        let after = model.library, wallAfter = WallpaperController.shared.settings.choice
         return { [weak model] in
             guard let model else { return }
-            model.library.activeID = lib.activeID
-            model.library.rotation = lib.rotation
-            model.library.schedule = lib.schedule
-            model.library.displayStyles = lib.displayStyles
-            model.library.rules = lib.rules          // When rules and signals are part of what plays
-            model.library.signals = lib.signals
-            for i in model.library.presets.indices {
-                guard let was = bindings[model.library.presets[i].id] else { continue }
-                for j in model.library.presets[i].effects.indices {
-                    if let inputs = was[model.library.presets[i].effects[j].id] { model.library.presets[i].effects[j].inputs = inputs }
-                }
+            // The wallpaper first: the setup sync must see its displays' pins and the library's
+            // setups in step (as in update_settings' Undo).
+            let w = WallpaperController.shared
+            w.adopt(w.settings.choice.takingBack(wallBefore, wallAfter))
+            var lib = model.library
+            lib.takeBack(before, after)
+            if lib != model.library {
+                model.library = lib
+                model.save()
             }
-            model.save()
-            WallpaperController.shared.adopt(wall)
             SignalService.shared.evaluate()
         }
     }

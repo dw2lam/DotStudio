@@ -249,9 +249,9 @@ struct CustomSceneManifest: Codable, Equatable {
             }
         }
 
-        /// Columns × rows (3×2 when absent or malformed).
-        var columns: Int { (grid?.count == 2 && grid![0] > 0) ? grid![0] : 3 }
-        var rows: Int { (grid?.count == 2 && grid![1] > 0) ? grid![1] : 2 }
+        /// Columns × rows, each 1…8 (3×2 when absent or malformed).
+        var columns: Int { (grid?.count == 2 && (1...8).contains(grid![0])) ? grid![0] : 3 }
+        var rows: Int { (grid?.count == 2 && (1...8).contains(grid![1])) ? grid![1] : 2 }
         /// The gap between tiles in pixels (0…64; 0 when absent or out of range).
         var gutterPixels: Int { min(max(gutter ?? 0, 0), 64) }
         /// One tile's size inside a `videoWidth`×`videoHeight` grid video, gutters excluded.

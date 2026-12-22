@@ -6,7 +6,7 @@
 //
 //  Rules every fetch keeps: https only, GET only, no body, an ephemeral session (no cookies, no
 //  cache), UA "DotStudio/<version>", 10 s timeout, 256 KB cap, at most 3 redirects each re-checked
-//  against the same policy (and the key header dropped when the host changes). Signals an AI makes
+//  against the same policy (and the key header dropped when the address changes). Signals an AI makes
 //  can't reach localhost, *.local, or loopback / private / link-local / ULA addresses — written as
 //  an address, or behind a name that resolves to one (checked before each fetch and redirect, and
 //  the connection's peer after it: "Where a name points" below). A URL whose
@@ -479,7 +479,7 @@ enum SignalFetcher {
         let started = Date()
         let go = { [req] in
             let delegate = FetchDelegate(signal: s, forAI: forAI, authHeader: s.auth?.placement == .header ? s.auth?.name : nil,
-                                         originalHost: base.host?.lowercased(), started: started, completion: completion)
+                                         origin: SignalKeys.origin(base), started: started, completion: completion)
             let session = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
             delegate.queue = session.delegateQueue
             session.dataTask(with: req).resume()
@@ -509,7 +509,7 @@ enum SignalFetcher {
         let signal: Signal
         let forAI: Bool
         let authHeader: String?
-        let originalHost: String?
+        let origin: String?
         let started: Date
         var completion: ((SignalFetchResult) -> Void)?
         var data = Data()
@@ -526,10 +526,10 @@ enum SignalFetcher {
         /// The result, held until the peer is checked.
         var pending: SignalFetchResult?
 
-        init(signal: Signal, forAI: Bool, authHeader: String?, originalHost: String?, started: Date,
+        init(signal: Signal, forAI: Bool, authHeader: String?, origin: String?, started: Date,
              completion: @escaping (SignalFetchResult) -> Void) {
             self.signal = signal; self.forAI = forAI; self.authHeader = authHeader
-            self.originalHost = originalHost; self.started = started; self.completion = completion
+            self.origin = origin; self.started = started; self.completion = completion
         }
 
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
@@ -538,8 +538,8 @@ enum SignalFetcher {
             if redirects > SignalPolicy.maxRedirects { refused = "Too many redirects"; completionHandler(nil); return }
             if let why = SignalPolicy.refusal(request.url, forAI: forAI) { refused = "Redirected somewhere not allowed: " + why; completionHandler(nil); return }
             var next = request
-            // The key never follows a redirect to another host.
-            if let h = authHeader, request.url?.host?.lowercased() != originalHost { next.setValue(nil, forHTTPHeaderField: h) }
+            // The key never follows a redirect to another address (host, port or scheme).
+            if let h = authHeader, SignalKeys.origin(request.url) != origin { next.setValue(nil, forHTTPHeaderField: h) }
             // An AI-made signal: where the new name points, too (off this queue: it's a lookup).
             guard forAI, let host = SignalPolicy.hostToResolve(request.url) else { completionHandler(next); return }
             DispatchQueue.global(qos: .utility).async { [self, queue] in

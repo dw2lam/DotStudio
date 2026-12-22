@@ -47,6 +47,10 @@ struct BridgeRequest: Codable, Equatable {
     }
     var op: Op
     var preset: Preset?
+    /// upsertStyle, an edit of a saved style: that style as `preset` was made from it. If it isn't
+    /// like that any more, nothing is written and the answer carries the style as it is now
+    /// (`style`), to edit again. nil = a new style (or an older dotstudio-mcp).
+    var base: Preset?
     var id: UUID?
     var name: String?
     var display: String?
@@ -61,6 +65,17 @@ struct BridgeRequest: Codable, Equatable {
     var force: Bool?
     /// Who asks ("Claude", "Cursor"…), for the notice.
     var client: String?
+
+    /// testSignal: what to fetch, and whether the AI host policy applies. A draft gets an id of
+    /// its own, so it's never taken for a saved signal: a saved key isn't its key.
+    func signalToTest(in lib: Library) -> (signal: Signal, forAI: Bool)? {
+        if var draft = signal {
+            draft.id = UUID()
+            draft.createdBy = "ai"
+            return (draft, true)
+        }
+        return id.flatMap { lib.signal($0) }.map { ($0, $0.createdByAI) }
+    }
 }
 
 struct BridgeResponse: Codable, Equatable {
@@ -75,6 +90,8 @@ struct BridgeResponse: Codable, Equatable {
     var settings: [String: JSONValue]?
     /// testSignal: what one fetch got (value, status, timing, an outline of the document).
     var test: SignalFetchResult?
+    /// upsertStyle refused because the style changed since `base`: the style as it is now.
+    var style: Preset?
 
     static func fail(_ error: String) -> BridgeResponse { BridgeResponse(ok: false, error: error) }
 }
@@ -117,12 +134,16 @@ enum AIBridge {
         return nil
     }
 
-    static func writeAll(_ fd: Int32, _ data: Data) -> Bool {
+    /// `within`: seconds for all of it (a reader that takes a few bytes now and then doesn't keep
+    /// it going); each write also has the socket's own timeout.
+    static func writeAll(_ fd: Int32, _ data: Data, within: Int = 30) -> Bool {
         var d = data
         d.append(10)
+        let deadline = DispatchTime.now() + .seconds(within)
         return d.withUnsafeBytes { raw -> Bool in
             var off = 0
             while off < raw.count {
+                if DispatchTime.now() > deadline { return false }
                 let n = write(fd, raw.baseAddress! + off, raw.count - off)
                 if n <= 0 { return false }
                 off += n
@@ -200,7 +221,7 @@ enum AIBridge {
                 }
             }
             umask(old)
-            guard rc == 0, listen(s, 8) == 0 else { close(s); return false }
+            guard rc == 0, listen(s, 8) == 0 else { close(s); unlink(path); return false }   // (no socket file = no bridge)
             chmod(path, 0o600)
             fd = s
             let t = Thread { [weak self] in self?.acceptLoop(s) }
@@ -231,9 +252,12 @@ enum AIBridge {
                         close(c)
                         return
                     }
+                    // The app answers on its main thread, which must never wait for a slow reader.
                     handler(req) { resp in
-                        _ = AIBridge.writeAll(c, (try? JSONEncoder().encode(resp)) ?? Data())
-                        close(c)
+                        DispatchQueue.global(qos: .utility).async {
+                            _ = AIBridge.writeAll(c, (try? JSONEncoder().encode(resp)) ?? Data())
+                            close(c)
+                        }
                     }
                 }
             }

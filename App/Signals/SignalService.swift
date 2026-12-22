@@ -52,17 +52,19 @@ final class SignalService: ObservableObject {
     @Published private(set) var statuses: [UUID: Status] = [:]
 
     private weak var model: AppModel?
+    private let keys: SignalKeyStore = SignalKeychain.Store()
     private var subs: [AnyCancellable] = []
     private var started = false
     private var demo = false
     private var tick: Timer?
     private var fileTick: Timer?
     private var next: [UUID: DispatchWorkItem] = [:]
+    /// When each of `next` is due (the timers stand still while the Mac sleeps).
+    private var due: [UUID: Date] = [:]
     private var failures: [UUID: Int] = [:]
     private var inFlight: Set<UUID> = []
     private var fetchLog: [Date] = []
     private var fileStamps: [UUID: FileStamp?] = [:]
-    private var lastWrite: Date = .distantPast
     private var writtenState: SignalState?
     private var fileURL: URL? { model.map { $0.store.baseDir.appendingPathComponent(SignalState.fileName) } }
     private var store: URL? { model?.store.baseDir }
@@ -90,7 +92,18 @@ final class SignalService: ObservableObject {
         guard !demo, !DemoHooks.isActive else { return }
         started = true
         SignalKeychain.pruneOrphans(keep: Set((model?.library.signals ?? []).map(\.id)))
+        SignalKeys.adopt(model?.library.signals ?? [], in: keys)
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
+            .receive(on: DispatchQueue.main).sink { [weak self] _ in self?.woke() }.store(in: &subs)
         libraryChanged()
+    }
+
+    /// Back from sleep. The timers stood still, so the lease may have run out and the readings may
+    /// be old: decide at once, and fetch what came due meanwhile (a few seconds for the network).
+    private func woke() {
+        guard started, !demo, isActive else { return }
+        for id in next.keys { schedule(id, after: max(due[id]?.timeIntervalSinceNow ?? 0, 5)) }
+        evaluate()
     }
 
     /// Offscreen UI shots: show these values and statuses; never fetch.
@@ -199,6 +212,7 @@ final class SignalService: ObservableObject {
             self?.fetch(id)
         }
         next[id] = work
+        due[id] = Date().addingTimeInterval(max(seconds, 0))
         DispatchQueue.main.asyncAfter(deadline: .now() + max(seconds, 0), execute: work)
     }
 
@@ -220,7 +234,7 @@ final class SignalService: ObservableObject {
         var secret: String?
         var st = statuses[id] ?? Status()
         if s.auth != nil {
-            let k = SignalKeychain.read(id)
+            let k = SignalKeys.key(for: s, in: keys)
             st.key = k
             guard case .found(let v) = k else {
                 st.error = Self.keyStatusText(k)
@@ -298,14 +312,18 @@ final class SignalService: ObservableObject {
         evaluate()
     }
 
-    /// Settings' Retry / a key just saved: fetch now.
+    /// Settings just saved this signal (and maybe its key): the key belongs to its address, and
+    /// it's fetched now. (`lastInputs` still has the library from before: it follows a turn later.)
     func refresh(_ id: UUID) {
+        if started, !demo, let s = library?.signal(id) {
+            SignalKeys.savedInSettings(s, before: lastInputs?.signals?.first { $0.id == id }, in: keys)
+        }
         failures[id] = 0
         if isNeeded(library?.signal(id) ?? Signal(name: "")) { schedule(id, after: 0) }
     }
 
-    /// One fetch for Settings' Test or the AI's test_signal: a draft or a saved signal, with its
-    /// key (never prompting unless `interactive`). Completion on the main queue.
+    /// One fetch for Settings' Test or the AI's test_signal (saved signals; a draft has no key),
+    /// with its key (never prompting unless `interactive`). Completion on the main queue.
     func test(_ s: Signal, forAI: Bool, interactive: Bool = false, completion: @escaping (SignalFetchResult) -> Void) {
         if s.kind == .file {
             let r = store.map { SignalFileReader.read(s, store: $0) } ?? SignalFetchResult(error: "No store")
@@ -314,7 +332,8 @@ final class SignalService: ObservableObject {
         }
         var secret: String?
         if s.auth != nil {
-            switch SignalKeychain.read(s.id, interactive: interactive) {
+            // Settings (`interactive`) may test an address the user typed but hasn't saved yet.
+            switch SignalKeys.key(for: s, current: interactive ? library?.signal(s.id) : nil, in: keys, interactive: interactive) {
             case .found(let v): secret = v
             case let k:
                 completion(SignalFetchResult(error: Self.keyStatusText(k), needsSecret: true))
@@ -394,10 +413,9 @@ final class SignalService: ObservableObject {
         let decision = RuleEngine.decide(rules: lib.rules ?? [], styles: Set(lib.presets.map(\.id)),
                                          values: { values.value($0, at: now) }, range: { lib.signalInfo($0)?.range },
                                          isNight: Playback.isNight(lib), previous: state.rule, now: now)
-        let changed = decision.id != state.rule?.id
-        if changed || state.rule == nil || now.timeIntervalSince(lastWrite) >= SignalState.leaseRefresh {
-            state.rule = decision
-        }
+        var s = state
+        let changed = s.take(decision, at: now)
+        if s != state { state = s }
         write(now: now)
         if changed {
             Breadcrumbs.note("When rule: \(decision.id.flatMap { id in lib.rules?.first { $0.id == id }?.name } ?? "none")")
@@ -407,11 +425,9 @@ final class SignalService: ObservableObject {
 
     private func write(now: Date) {
         guard let url = fileURL else { return }
+        // Only what changed (the lease does, every 10 minutes).
+        if let writtenState, state.saysTheSame(as: writtenState) { return }
         var s = state
-        // Compare without the timestamp: write only what changed (or the lease refresh).
-        s.writtenAt = writtenState?.writtenAt
-        let due = now.timeIntervalSince(lastWrite) >= SignalState.leaseRefresh
-        guard s != writtenState || due else { return }
         s.writtenAt = now.timeIntervalSince1970
         let enc = JSONEncoder()
         enc.outputFormatting = [.sortedKeys]
@@ -419,7 +435,6 @@ final class SignalService: ObservableObject {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try enc.encode(s).write(to: url, options: .atomic)
             writtenState = s
-            lastWrite = now
         } catch {
             Breadcrumbs.note("signal-values.json: couldn't write (\((error as NSError).code))")
         }
