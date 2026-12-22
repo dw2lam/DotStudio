@@ -290,10 +290,10 @@ struct SignalEditorSheet: View {
                             HStack(spacing: Space.xs) {
                                 Spacer(minLength: 0)
                                 Text("×").foregroundStyle(.secondary)
-                                TextField("Scale", value: $s.scale, format: .number, prompt: Text("1")).labelsHidden()
+                                TextField("Scale", value: $s.scale, format: .finiteNumber, prompt: Text("1")).labelsHidden()
                                     .multilineTextAlignment(.trailing).modifier(SignalFieldLook()).frame(maxWidth: layout.scaled(72))
                                 Text("+").foregroundStyle(.secondary)
-                                TextField("Offset", value: $s.offset, format: .number, prompt: Text("0")).labelsHidden()
+                                TextField("Offset", value: $s.offset, format: .finiteNumber, prompt: Text("0")).labelsHidden()
                                     .multilineTextAlignment(.trailing).modifier(SignalFieldLook()).frame(maxWidth: layout.scaled(72))
                             }
                         }
@@ -304,15 +304,15 @@ struct SignalEditorSheet: View {
                         LabeledContent("Usual range") {
                             HStack(spacing: Space.xs) {
                                 Spacer(minLength: 0)
-                                TextField("Low", value: $rangeLo, format: .number, prompt: Text("Low")).labelsHidden()
+                                TextField("Low", value: $rangeLo, format: .finiteNumber, prompt: Text("Low")).labelsHidden()
                                     .multilineTextAlignment(.trailing).modifier(SignalFieldLook()).frame(maxWidth: layout.scaled(72))
                                 Text("–").foregroundStyle(.secondary)
-                                TextField("High", value: $rangeHi, format: .number, prompt: Text("High")).labelsHidden()
+                                TextField("High", value: $rangeHi, format: .finiteNumber, prompt: Text("High")).labelsHidden()
                                     .multilineTextAlignment(.trailing).modifier(SignalFieldLook()).frame(maxWidth: layout.scaled(72))
                             }
                         }
                         field("When missing") {
-                            TextField("When missing", value: $s.defaultValue, format: .number, prompt: Text("0"))
+                            TextField("When missing", value: $s.defaultValue, format: .finiteNumber, prompt: Text("0"))
                         }
                     }
                     if s.kind == .web {

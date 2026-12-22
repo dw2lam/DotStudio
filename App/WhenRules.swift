@@ -459,7 +459,7 @@ struct RuleSentenceEditor: View {
             .modifier(RuleMenuStyle())
             .fixedSize()
             HStack(spacing: Space.xxs) {
-                TextField("Value", value: $draft.number, format: .number)
+                TextField("Value", value: $draft.number, format: .finiteNumber)
                     .modifier(RuleFieldStyle())
                     .frame(width: layout.scaled(64))
                 if let moreValues { Text(moreValues).textRole(console ? .consoleBody : .body) }
