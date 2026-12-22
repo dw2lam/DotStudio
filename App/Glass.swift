@@ -46,12 +46,6 @@ extension View {
     func panelSurface<S: Shape>(in shape: S) -> some View {
         modifier(PanelSurface(shape: shape))
     }
-
-    /// Ties sibling glass shapes together so they blend and morph (macOS 26).
-    @ViewBuilder
-    func glassID<ID: Hashable>(_ id: ID, in ns: Namespace.ID) -> some View {
-        if #available(macOS 26, *) { self.glassEffectID(id, in: ns) } else { self }
-    }
 }
 
 @available(macOS 26, *)
@@ -124,12 +118,6 @@ extension View {
             case .prominent: self.buttonStyle(.borderedProminent)
             }
         }
-    }
-
-    /// Softens where scrolling content meets the toolbar (macOS 26).
-    @ViewBuilder
-    func softScrollEdges() -> some View {
-        if #available(macOS 26, *) { self.scrollEdgeEffectStyle(.soft, for: .top) } else { self }
     }
 
     /// The page's top edge: soft (macOS 26+) — or, with `hidden`, no edge effect at all. Console
