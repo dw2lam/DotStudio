@@ -78,6 +78,7 @@ extension MusicSelfTest {
         lyricsSize()
         lyricsChoice()
         lyricsResolver()
+        lyricsBorrowedTimes()
         lyricsPublishing(store: store)
         lyricsOffline(store: store)
         lyricsPosition(store: store)
@@ -415,6 +416,69 @@ extension MusicSelfTest {
         var old = request(); old.since = Date().addingTimeInterval(-30)
         let t0 = Date()
         check(found(ask(s, old)) != nil && Date().timeIntervalSince(t0) < 0.4, "a song that's been on for a while isn't made to wait")
+    }
+
+    /// Word times from another release are only times: whose words are shown never changes.
+    private static func lyricsBorrowedTimes() {
+        say("\n[L5b] Another release's times, our words")
+        /// Ours by the line; theirs by the word, a longer cut. Lines 5 s apart, words 0.7 s.
+        var before: LyricsTrack?
+        func borrow(_ ours: [String], _ theirs: [[String]]) -> LyricsTrack? {
+            var a = record(1, "Paper Song", words: false), b = record(2, "Paper Song", album: "Long", duration: 212)
+            a["syncedLyrics"] = ours.enumerated().map { String(format: "[00:%02d.00]", 10 + $0 * 5) + $1 }.joined(separator: "\n")
+            a["lyricsfile"] = NSNull()
+            b["lyricsfile"] = "lines:\n" + theirs.enumerated().map { i, ws in
+                yamlLine(ws.joined(separator: " "), at: "\(10_000 + i * 5000)", ws.enumerated().map { ($1, "\(10_000 + i * 5000 + $0 * 700)", nil) })
+            }.joined()
+            guard let x = LyricsRecord(a, exact: true)?.track, let r = LyricsRecord(b), r.track?.timing == .word else { check(false, "fixtures"); return nil }
+            before = x
+            return MusicLyricsResolver.withWords(x, from: [r])
+        }
+        let rest = [["silver", "boats", "drift"], ["under", "the", "bridge"], ["nobody", "waves", "back"], ["we", "count", "them", "all"]]
+        let ours = ["I know (stay)"] + rest.map { $0.joined(separator: " ") }
+        let t = borrow(ours, [["I", "know", "(go)"]] + rest)
+        check(t?.timing == .word && t?.lines.map(\.text) == ours, "“(stay)” stays “(stay)” where the other release sings “(go)” (\(t?.lines.first?.text ?? "∅"))")
+        check(t?.lines.first != nil && t?.lines.first == before?.lines.first, "…with the times it had")
+        check(near(t?.lines[1].words[2].start, 16.4, 0.001) && near(t?.lines[4].words[3].start, 32.1, 0.001), "…and the others get theirs")
+        let more = borrow(ours, [["I", "know"]] + rest)
+        check(more?.lines.first?.text == ours[0] && more?.timing == .word, "a word the other release hasn't got isn't lost")
+        let written = ["Élan, it's PAPER!", "Silver Boats — drift…", "under the bridge?", "Nobody waves, back", "We count them all"]
+        let u = borrow(written, [["elan", "its", "paper"]] + rest)
+        check(u?.lines.map(\.text) == written && u?.timing == .word, "capitals, accents and punctuation: still ours")
+        check(near(u?.lines[0].words[2].start, 11.4, 0.001) && near(u?.lines[1].words.last?.start, 16.4, 0.001), "…at their times")
+        let han = borrow(["纸风筝飞"] + ours.dropFirst(), [["纸", "风", "筝", "飞"]] + rest)
+        check(han?.lines.first?.words.map(\.text) == ["纸", "风", "筝", "飞"] && near(han?.lines.first?.words[2].start, 11.4, 0.001), "scripts without spaces are cut at the words' times")
+        let other = borrow(["a (one)", "b (two)", "c (three)", "d (four)", "we count"], [["a", "(five)"], ["b", "(six)"], ["c", "(seven)"], ["d", "(eight)"], ["we", "count"]])
+        check(other?.timing == .line && other?.lines.map(\.text) == ["a (one)", "b (two)", "c (three)", "d (four)", "we count"], "mostly other words: left as it was")
+
+        // What's kept on disk: times that can't be, and words an older build may have swapped.
+        let service = FakeLyricsService { _, _ in .init(body: record(1, "Paper Song")) }
+        var c = MusicLyricsResolver.Config()
+        c.debounce = 0; c.transport = service.transport; c.requestsPerMinute = 100
+        let dir = out.appendingPathComponent("lyrics-cache-kept", isDirectory: true)
+        let r = MusicLyricsResolver(cacheDir: dir, config: c)
+        func ask() -> LyricsTrack? { found(awaitValue { await r.resolve(request()) }) }
+        func plant(end: Double, rules: Int?) {
+            guard var t = LyricsRecord(record(3, "Kept Song"))?.track else { return check(false, "a track to keep") }
+            t.lines[t.lines.count - 1].end = end
+            t.lines[t.lines.count - 1].words[3].end = end
+            guard let d = try? JSONEncoder().encode(t), let o = try? JSONSerialization.jsonObject(with: d) else { return check(false, "a track to keep") }
+            var kept: [String: Any] = ["kind": "lyrics", "until": Date().timeIntervalSince1970 + 9_999, "track": o]
+            kept["rules"] = rules
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? JSONSerialization.data(withJSONObject: kept).write(to: dir.appendingPathComponent(MusicLyricsResolver.key(request()) + ".json"))
+        }
+        plant(end: 37, rules: 2)
+        check(ask()?.lines.first?.text.hasPrefix("keptsong") == true && service.asked.isEmpty, "kept words are used as they are")
+        plant(end: 37, rules: nil)
+        check(ask()?.lines.first?.text.hasPrefix("keptsong") == true && service.asked.isEmpty, "…from before any were borrowed too")
+        plant(end: 37, rules: 1)
+        check(ask()?.lines.first?.text.hasPrefix("papersong") == true && service.asked.count == 1, "kept while they could be another release's: looked up again")
+        plant(end: 1.79e9, rules: 2)
+        check(ask()?.lines.first?.text.hasPrefix("papersong") == true && service.asked.count == 2, "kept with a word that ends in years: looked up again")
+        plant(end: 1.79e9, rules: 2); service.set { _, _ in .init(offline: true) }
+        let offline = ask()
+        check(offline?.lines.first?.text.hasPrefix("keptsong") == true && offline?.isSane == true && (offline?.lines.last?.end ?? 99) < 40, "…and put right when that can't be (\(offline?.lines.last?.end ?? -1))")
     }
 
     // MARK: music.json

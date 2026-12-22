@@ -253,11 +253,13 @@ actor MusicLyricsResolver {
 
     /// `t`, timed by the line, with word times from another release of the song (a longer cut, a
     /// compilation) when its lines are the same ones, sung at the same pace: nearly all of them a
-    /// steady distance from ours. Our lines stay where they are; one it hasn't got keeps the
-    /// estimate. Unchanged when no record fits.
+    /// steady distance from ours. Only times are taken: our lines stay where they are, in our words,
+    /// and one the other release hasn't got, or sings in other words, keeps the estimate. Unchanged
+    /// when no record fits.
     static func withWords(_ t: LyricsTrack, from records: [LyricsRecord]) -> LyricsTrack {
         guard t.timing == .line, t.lines.count >= 4 else { return t }
         let texts = t.lines.map { MusicArtworkResolver.fold($0.text) }
+        let nexts = t.lines.indices.map { $0 + 1 < t.lines.count ? t.lines[$0 + 1].start : nil }
         var found: (count: Int, lines: [LyricsTrack.Line?])?
         for r in records {
             guard let other = r.track, other.timing == .word else { continue }
@@ -270,21 +272,27 @@ actor MusicLyricsResolver {
             guard !gaps.isEmpty else { continue }
             let shift = gaps[gaps.count / 2]
             let fits = t.lines.indices.map { i in near(i, shift).flatMap { abs($0.start + shift - t.lines[i].start) <= steady ? $0 : nil } }
-            let n = fits.lazy.filter { $0 != nil }.count
-            if Double(n) >= 0.8 * Double(t.lines.count), n > found?.count ?? 0 { found = (n, fits) }
+            guard Double(fits.lazy.filter { $0 != nil }.count) >= 0.8 * Double(t.lines.count) else { continue }
+            let timed = t.lines.indices.map { i in fits[i].flatMap { Self.timed(t.lines[i], like: $0, next: nexts[i]) } }
+            let n = timed.lazy.filter { $0 != nil }.count
+            if n * 2 >= t.lines.count, n > found?.count ?? 0 { found = (n, timed) }
         }
         guard let found else { return t }
         var out = t
-        for (i, l) in found.lines.enumerated() {
-            guard let l else { continue }
-            let d = t.lines[i].start - l.start
-            out.lines[i].words = l.words.map { LyricsTrack.Word(text: $0.text, start: $0.start + d, end: $0.end + d) }
-            out.lines[i].end = l.end + d
-        }
+        for (i, l) in found.lines.enumerated() { if let l { out.lines[i] = l } }
         out.timing = .word
         out = out.normalized()
         out.otherLength = t.otherLength
         return out
+    }
+
+    /// Our line with the times another release has for its words; nil when they aren't the same
+    /// words (capitals, accents and punctuation aside).
+    private static func timed(_ ours: LyricsTrack.Line, like other: LyricsTrack.Line, next: Double?) -> LyricsTrack.Line? {
+        let d = ours.start - other.start
+        let tokens = other.words.map { MusicLyricsParser.Token(text: $0.text, start: max($0.start + d, 0), end: $0.end + d) }
+        let raw = MusicLyricsParser.RawLine(start: ours.start, end: other.end + d, text: ours.text, tokens: tokens)
+        return MusicLyricsParser.line(raw, next: next)
     }
 
     /// Lines this close to a steady distance from another record's are the same performance.
@@ -385,10 +393,17 @@ actor MusicLyricsResolver {
         var track: LyricsTrack?
         /// `rules` when it was kept.
         var rules: Int?
-        /// Lines kept before word times were taken from other releases are looked up again (and
-        /// used meanwhile if they can't be).
-        static let rules = 1
-        var current: Bool { track?.timing != .line || (rules ?? 0) >= Self.rules }
+        /// Kept by an older version and maybe not what this one would choose, so looked up again (and
+        /// used meanwhile if that can't be): lines kept before word times were taken from other
+        /// releases (no `rules`), and words kept while those could bring the other release's (1).
+        static let rules = 2
+        var current: Bool {
+            switch track?.timing {
+            case .line: return rules != nil
+            case .word: return rules != 1
+            case nil: return true
+            }
+        }
 
         var outcome: MusicLyricsOutcome? {
             switch kind {
