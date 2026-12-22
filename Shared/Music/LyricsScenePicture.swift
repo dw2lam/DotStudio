@@ -2938,7 +2938,9 @@ private final class ConstellationPicture: PictureScene {
             let rows = min(least + pass, max(most, least), n)
             let deal = Self.rows(ws.map { $0 * 0.8 }, space: gap, rows: rows)
             best = Chart()
-            for _ in 0..<(n == 1 ? 1 : 60) {
+            // (Fewer tries at a line far longer than anybody sings: each takes longer, and none has room.)
+            let tries = n == 1 ? 1 : n <= 40 ? 60 : max(96_000 / (n * n), 1)
+            for _ in 0..<tries {
                 let c = chart(os, rows: deal, area: area, gap: gap, &seed, rtl: rtl)
                 if c.cost < best.cost { best = c }
                 if best.clashes == 0, best.knots == 0 { break }

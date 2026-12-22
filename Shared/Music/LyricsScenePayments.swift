@@ -180,7 +180,7 @@ final class PaymentsLyricScene: LyricScene {
         let parts = voices.map { max($0.end - $0.start, 0.05) * (1 + 1.4 * $0.held) }, all = max(parts.reduce(0, +), 0.01)
         var run = 0.0
         for (v, part) in zip(voices, parts) {
-            let steps = v.held > 0.12 ? max(Int((v.end - v.start) / 0.30), 1) : 1
+            let steps = v.held > 0.12 ? max(Int(min((v.end - v.start) / 0.30, 400)), 1) : 1       // (a broken file can hold one for years)
             for k in 0..<steps {
                 run += part / Double(steps)
                 let at = v.start + (v.end - v.start) * Double(k) / Double(steps), value = before + min(Int((Double(cents) * run / all).rounded()), cents)

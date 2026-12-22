@@ -96,7 +96,8 @@ final class WalkLyricScene: LyricScene {
             map = CGRect(x: (c.safe.midX - size.width / 2).rounded(), y: (c.safe.midY - size.height / 2).rounded(), width: size.width.rounded(), height: size.height.rounded())
             safe = map.insetBy(dx: 0.04 * unit, dy: 0.04 * unit)
         } else { map = CGRect(origin: .zero, size: c.size); safe = c.safe; unit = c.unit }
-        city = PhoneCity.make(size: map.size, unit: unit, scale: c.scale, seed: c.seed)
+        // (Larger blocks where the view is a strip far longer than any display, or it would take thousands of them.)
+        city = PhoneCity.make(size: map.size, unit: max(unit, max(map.width, map.height) / 12), scale: c.scale, seed: c.seed)
         super.init(track: track, context: c)
         guard !track.lines.isEmpty else { return }
         let u = unit, s = safe, small = min(max(c.typeScale, 0.8), 1.25)

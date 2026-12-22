@@ -810,6 +810,8 @@ private final class CoverLine {
                 return small[..<n] + [Row(items: [i], width: drawn[i].1.width, k: big)] + small[n...]
             }
         case .nearing:
+            // (A whole page on one line: too many ways to divide it to try them all.)
+            if drawn.count > 200 { return shrunk { k in lay(all, room.width / k).map { Row(items: $0.items, width: $0.width, k: k) } } }
             // The sizes a number of rows comes out at, each filling a measure wider than the one before it.
             func filled(_ n: Int) -> Set? {
                 guard let cut = split(n) else { return nil }
@@ -827,22 +829,27 @@ private final class CoverLine {
             func split(_ n: Int) -> [Row]? {
                 guard n <= drawn.count else { return nil }
                 let share = (0..<n).map { pow(0.84, CGFloat($0)) }, sum = share.reduce(0, +), total = row(all).width
-                var best: [Row]?, least = CGFloat.infinity
-                func go(_ from: Int, _ r: Int, _ got: [Row], _ cost: CGFloat) {
+                // (Only widths while it looks: the rows are made once it knows where they end.)
+                let rest = all.map { row($0..<drawn.count).width }
+                var best: [Int]?, least = CGFloat.infinity
+                func go(_ from: Int, _ r: Int, _ ends: [Int], _ cost: CGFloat) {
                     guard cost < least else { return }
                     if r == n - 1 {
-                        let l = row(from..<drawn.count), c = cost + pow(log(l.width / (total * share[r] / sum)), 2)
-                        if c < least { least = c; best = got + [l] }
+                        let c = cost + pow(log(rest[from] / (total * share[r] / sum)), 2)
+                        if c < least { least = c; best = ends + [drawn.count] }
                         return
                     }
+                    var width: CGFloat = 0
                     for to in from + 1...drawn.count - (n - 1 - r) {
-                        let l = row(from..<to), off = log(l.width / (total * share[r] / sum))
-                        go(to, r + 1, got + [l], cost + off * off)
+                        width += drawn[to - 1].1.width
+                        if to - 1 > from, !drawn[to - 1].0.glued { width += space }
+                        let off = log(width / (total * share[r] / sum))
+                        go(to, r + 1, ends + [to], cost + off * off)
                         if off > 0.9 { break }
                     }
                 }
                 go(0, 0, [], 0)
-                return best
+                return best.map { ends in zip([0] + ends, ends).map { row($0..<$1) } }
             }
             func mean(_ s: Set) -> CGFloat { s.rows.reduce(0) { $0 + $1.width * $1.k } / s.rows.reduce(0) { $0 + $1.width } }
             return (1...max(most, 1)).compactMap(filled).max { mean($0) < mean($1) * 1.0001 } ?? stacked([row(all)])
@@ -1276,7 +1283,7 @@ final class ZoomLyricScene: CoverLyricScene {
     /// Works out the speed over the whole song: a verse cruises, a chorus flies, a held note surges for as long as it's
     /// held, a break slows to nearly nothing and sets off again hard, a moment before its line.
     private func chart() {
-        let end = (spans.last?.end ?? 0) + 8, n = Int((end - Self.setOff) / Self.step) + 1
+        let end = max(spans.last?.end ?? 0, 0) + 8, n = Int((end - Self.setOff) / Self.step) + 1
         speeds = (0..<n).map { i in
             let t = Self.setOff + Double(i) * Self.step, lift = feel.lift(at: t)
             return (0.085 + 0.20 * lift + 0.34 * swell(at: t).amount) * (1 - 0.93 * rest(t))

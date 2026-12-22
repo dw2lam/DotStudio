@@ -284,6 +284,8 @@ private enum Cut {
     static func halos(_ words: [(path: CGPath, box: CGRect)], em: CGFloat, color: RGBA) -> [CALayer] {
         let pad = 0.52 * em, k = 13 / em, frames = words.map { $0.box.insetBy(dx: -pad, dy: -pad) }
         let w = max(Int(((frames.map(\.width).max() ?? 1) * k).rounded(.up)), 1), rows = frames.map { max(Int(($0.height * k).rounded(.up)), 1) }, h = max(rows.reduce(0, +), 1)
+        // A page of words on one line, or one as long as a page, would take gigabytes: those go without.
+        guard w * h < 4_000_000 else { return frames.map { let l = CALayer(); l.bounds = $0; return l } }
         let c = context(w, h)
         c.setFillColor(color.cg)
         var y = 0
@@ -889,7 +891,7 @@ final class SlicesLyricScene: LyricScene {
         cText = colors.text.cg; cNow = colors.highlight.cg; cAccent = accent.cg
         let u = context.unit, size = context.size, desk = context.overDesktop
         if desk {
-            let s = min(0.66 * u, context.safe.width * 0.8, context.safe.height * 0.8)
+            let s = max(min(0.66 * u, context.safe.width * 0.8, context.safe.height * 0.8), 1)
             area = CGRect(x: (context.safe.midX - s / 2).rounded(), y: (context.safe.midY - s / 2).rounded(), width: s.rounded(), height: s.rounded())
             side = area.width
             reach = min(0.12 * u, max((context.safe.height - s) / 2, 0))
@@ -934,6 +936,7 @@ final class SlicesLyricScene: LyricScene {
         var edges: [CGFloat], blade: CGFloat
         if v || context.overDesktop {
             edges = split(lo, hi) + [hi]
+            if edges.count < 2 { edges = [lo, hi] }     // (a picture a point wide)
             let aim = v ? block.origins[0].x + block.width(0) / 2 : block.rows[0].base + 0.34 * block.size
             blade = edges.dropFirst().dropLast().min { abs($0 - aim) < abs($1 - aim) } ?? aim
         } else {

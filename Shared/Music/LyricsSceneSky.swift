@@ -120,7 +120,7 @@ final class SkyLyricScene: PictureScene {
             nonisolated(unsafe) let out = out
             DispatchQueue.concurrentPerform(iterations: 3) { k in
                 let p = plan[k]
-                out[k] = SkyPaint.bank(Int(Double(wide / u) * px), Int(Double(p.high) * px), seed: seed &+ UInt64(k) &* 977, heaps: max(Int(Double(wide / u) * p.heaps), 2), top: p.top, puff: p.puff, bed: k == 0 ? 3 : 1)
+                out[k] = SkyPaint.bank(max(Int(Double(wide / u) * px), 2), max(Int(Double(p.high) * px), 2), seed: seed &+ UInt64(k) &* 977, heaps: max(Int(Double(wide / u) * p.heaps), 2), top: p.top, puff: p.puff, bed: k == 0 ? 3 : 1)
             }
         }
         for (k, p) in plan.enumerated() {

@@ -2089,7 +2089,8 @@ final class StackLyricScene: LyricScene {
 
         // The changes that are still settling: where each line was, and a spring for every one since.
         var base = cur
-        while base >= 0, t - items[base].at < 2.4 { base -= 1 }
+        // (Nobody sings ten lines a second: a file that says so doesn't get to move them all at once.)
+        while base >= 0, cur - base < 24, t - items[base].at < 2.4 { base -= 1 }
         var now = cur, veil = 1.0
         if still {
             // Nothing travels: the column goes out where it was and comes back where it is.
