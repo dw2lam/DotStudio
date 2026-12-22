@@ -1242,13 +1242,14 @@ final class SlicesLyricScene: LyricScene {
                 Cut.set(q.layer, a)
                 guard since > 0 else { continue }
                 Cut.fill(q.layer, color)
-                var off: CGFloat = 0, apart: CGFloat = 0
+                var off: CGFloat = 0
                 if !still {
                     off = q.way * f * (0.34 * CGFloat(1 - LyricsEase.spring(since, response: 0.30, damping: 0.86)) + 0.30 * out)
-                    if held?.word == k { if v { off += 0.09 * f * q.way * CGFloat(pull) } else { apart = 0.055 * f * (q.above ? 1 : -1) * CGFloat(pull) } }
+                    // (Along the cut: opened across it, a word cut lengthwise reads as struck out.)
+                    if held?.word == k { off += (v ? 0.09 : 0.065) * f * q.way * CGFloat(pull) }
                 }
                 if abs(off) < 0.05 { off = 0 }
-                let at = v ? CGPoint(x: 0, y: off) : CGPoint(x: off, y: apart)
+                let at = v ? CGPoint(x: 0, y: off) : CGPoint(x: off, y: 0)
                 if q.layer.position != at { q.layer.position = at }
             }
         }

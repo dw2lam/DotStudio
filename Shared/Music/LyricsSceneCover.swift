@@ -1629,7 +1629,8 @@ final class ExpandLyricScene: CoverLyricScene {
         if let count {
             // Under the song's name, then down to where the line will start as the picture opens.
             let r = feel.rest(at: t), d = count.layer.bounds.size
-            count.pose(r, at: t)
+            // Gone before the line it counts in, which is there ahead of its first word.
+            count.pose(r, at: t, presence: r?.next.map { 1 - LyricsEase.smooth(LyricsEase.ramp(t, from: spans[$0].enter - 0.12, 0.20)) } ?? 1)
             if let n = r?.next, !count.layer.isHidden {
                 let from = CGPoint(x: safe.midX, y: context.overDesktop ? closed.minY + 0.12 * size.height : closed.minY - 0.215 * u)
                 let edge = middle(n, d.width), to = CGPoint(x: min(max(edge, box.minX + 0.07 * u), box.maxX - 0.07 * u), y: foot + 0.06 * u), k = CGFloat(still ? (o > 0.5 ? 1 : 0) : LyricsEase.smooth(o))
