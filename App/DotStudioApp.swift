@@ -60,7 +60,9 @@ struct DotStudioApp: App {
         }
         // dotstudio-mcp writes library.json itself only while the app isn't running, under this
         // lock; the app holds it from loading the library until its AI bridge is open, so the
-        // two never interleave (Shared/AI/AIBridge.swift). Never blocks a launch for long.
+        // two never interleave (Shared/AI/AIBridge.swift). Never blocks a launch for long: when a
+        // slow edit (a big video being copied in) still has it, AppModel's first save changes the
+        // file, and that edit is then refused instead of written over it (SharedStore.save).
         let storeLock = StoreLock.acquire(store: SharedStore.appBaseDir, timeout: 5)
         let model = AppModel()
         _model = StateObject(wrappedValue: model)
@@ -77,7 +79,9 @@ struct DotStudioApp: App {
         LoginNudge.shared.attach(model: model)             // started in applicationDidFinishLaunching
         LyricsNudge.shared.attach(model: model)            // (as is this)
         AIBridgeHost.shared.start(model: model)            // AI assistants' changes (AIBridgeHost.swift)
-        storeLock?.release()
+        // No socket (it couldn't be opened, e.g. a very long home folder path): dotstudio-mcp would
+        // take the app for closed and edit the files under it, so the lock stays held until quit.
+        if FileManager.default.fileExists(atPath: AIStore.socketURL(model.store.baseDir).path) { storeLock?.release() }
         // After an app update, silently refresh the installed .saver so the
         // screensaver actually gets the new code (takes effect next start).
         Installer.reinstallIfOutdated()

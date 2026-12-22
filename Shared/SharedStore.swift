@@ -60,6 +60,11 @@ final class SharedStore {
     let debugEnabled: Bool
     /// Why the most recent save failed (shown in the app's alert).
     private(set) var lastSaveError: String?
+    /// library.json is there, but the last read got nothing out of it and no copy could be made:
+    /// it's the only one, so `save` leaves it alone.
+    private var libraryUnread = false
+    /// library.json as the last read found it (nil inside: no file); nil = never read here.
+    private var readStamp: FileStamp??
 
     init(role: StoreRole) {
         let fm = FileManager.default
@@ -93,7 +98,7 @@ final class SharedStore {
     private static func migrateFromContainer(to dir: URL) {
         let fm = FileManager.default
         let newLib = dir.appendingPathComponent("library.json")
-        guard !fm.fileExists(atPath: newLib.path) else { return }
+        guard !hasLibrary(in: dir) else { return }
         let old = legacyContainerDir
         guard let data = try? Data(contentsOf: old.appendingPathComponent("library.json")) else { return }
         try? fm.createDirectory(at: dir.appendingPathComponent("media"), withIntermediateDirectories: true)
@@ -108,9 +113,10 @@ final class SharedStore {
 
     // MARK: Library
 
-    /// Outcome of reading library.json. `.corrupt` means the file exists but failed to
-    /// decode — the caller must NOT overwrite it blindly; a timestamped backup has
-    /// already been made (nil if even the backup copy failed).
+    /// Outcome of reading library.json. `.missing`: there is no file (a first launch), the only
+    /// case that may start a new library. `.corrupt`: the file is there but couldn't be read or
+    /// decoded — the caller must NOT overwrite it blindly. A timestamped backup has already been
+    /// made; nil = it couldn't be, and `save` refuses.
     enum LibraryLoad {
         case loaded(Library)
         case missing
@@ -118,7 +124,16 @@ final class SharedStore {
     }
 
     func loadLibrary() -> LibraryLoad {
-        guard let data = try? Data(contentsOf: libraryURL) else { return .missing }
+        readStamp = .some(FileStamp(path: libraryURL.path))
+        libraryUnread = false
+        let data: Data
+        do { data = try Data(contentsOf: libraryURL) } catch {
+            // Only "there is no file" starts a new library.
+            guard SharedStore.hasLibrary(in: baseDir) else { return .missing }
+            debug("library.json couldn't be read (\(error))")
+            libraryUnread = true
+            return .corrupt(backup: nil)
+        }
         do {
             var lib = try JSONDecoder().decode(Library.self, from: data)
             // Params from any build, or a hand-edited file: clamped to their ranges (in-range
@@ -127,9 +142,18 @@ final class SharedStore {
             return .loaded(lib)
         } catch {
             let backup = backupCorruptLibrary()
+            libraryUnread = backup == nil
             debug("library.json corrupt (\(error)) — backup: \(backup?.lastPathComponent ?? "FAILED")")
             return .corrupt(backup: backup)
         }
+    }
+
+    /// library.json is in `dir`, whether or not it can be opened. A link to somewhere that isn't
+    /// there right now (a drive that isn't connected) counts too — for the file or its folder.
+    private static func hasLibrary(in dir: URL) -> Bool {
+        var s = stat()
+        if lstat(dir.appendingPathComponent("library.json").path, &s) == 0 || errno != ENOENT { return true }
+        return lstat(dir.path, &s) == 0 && stat(dir.path, &s) != 0
     }
 
     /// Convenience for callers that treat missing and corrupt the same (e.g. Shots).
@@ -140,29 +164,42 @@ final class SharedStore {
 
     /// Preserve an undecodable library.json before anything can overwrite it.
     /// Named after the corrupt file's mtime so the saver's 1 Hz reload poll reuses
-    /// one backup per corruption instead of minting a new file every second.
+    /// one backup per corruption instead of minting a new file every second. A file of that name
+    /// that isn't a whole copy (cut short by a full disk) doesn't count: the next name is used.
     private func backupCorruptLibrary() -> URL? {
         let fmt = DateFormatter()
         fmt.dateFormat = "yyyyMMdd-HHmmss"
         let stamp = fmt.string(from: libraryModified() ?? Date())
-        let dst = writableDir.appendingPathComponent("library.json.backup-\(stamp)")
-        if FileManager.default.fileExists(atPath: dst.path) { return dst }   // already saved
-        do {
-            try FileManager.default.copyItem(at: libraryURL, to: dst)
-            return dst
-        } catch {
-            return nil
+        let fm = FileManager.default
+        for n in 1...9 {
+            let dst = writableDir.appendingPathComponent("library.json.backup-\(stamp)" + (n == 1 ? "" : "-\(n)"))
+            if fm.contentsEqual(atPath: dst.path, andPath: libraryURL.path) { return dst }   // already saved
+            if fm.fileExists(atPath: dst.path) { continue }
+            return (try? fm.copyItem(at: libraryURL, to: dst)) == nil ? nil : dst
         }
+        return nil
     }
 
+    /// `overwriting`: the app, whose library in memory is the one that counts while it runs. Anyone
+    /// else (dotstudio-mcp, editing the file while the app is closed) is refused when the file
+    /// changed since this store read it: the app opened meanwhile, and what it wrote stands.
     @discardableResult
-    func save(_ library: Library) -> Bool {
+    func save(_ library: Library, overwriting: Bool = false) -> Bool {
+        if libraryUnread {
+            lastSaveError = "The library that's there couldn't be read, so it was left as it is."
+            return false
+        }
+        if !overwriting, let read = readStamp, read != FileStamp(path: libraryURL.path) {
+            lastSaveError = "The library was changed in DotStudio meanwhile. Nothing was written; try again."
+            return false
+        }
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         do {
             let data = try enc.encode(library)
             try FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
             try data.write(to: libraryURL, options: .atomic)
+            if readStamp != nil { readStamp = .some(FileStamp(path: libraryURL.path)) }
             lastSaveError = nil
             return true
         } catch {
