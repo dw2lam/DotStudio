@@ -17,12 +17,10 @@ struct SetupWalkthrough: View {
         let detail: String
     }
 
-    /// macOS 14 and 15: Screen Saver is a page of its own, with no Done.
-    static let steps: [Step] = Installer.hasScreenSaverPage ? [
+    /// One for each of CoachStep.clicks but Done (macOS 14 and 15 open the list directly).
+    static let steps: [Step] = SetupOS.hasScreenSaverPage ? [
         Step(title: "Open Screen Saver",
              detail: "Click **Screen Saver** in the sidebar."),
-        Step(title: "Find the list",
-             detail: "The screen savers are listed on that page."),
         Step(title: "Scroll to Other",
              detail: "Scroll down to **Other**."),
         Step(title: "Choose DotStudio",
@@ -37,6 +35,9 @@ struct SetupWalkthrough: View {
         Step(title: "Choose DotStudio",
              detail: "Click **DotStudio**, then **Done**. More displays? Do each."),
     ]
+
+    /// The mock's step for step `i`.
+    private static func picture(_ i: Int) -> Int { CoachStep.clicks[i].rawValue }
 
     /// The picture's widest (it grows with the text by half the text's growth).
     static let maxPictureWidth: CGFloat = 520
@@ -67,9 +68,9 @@ struct SetupWalkthrough: View {
     // MARK: Animated
 
     private var animated: some View {
-        let shown = frozenStep ?? step
+        let shown = min(frozenStep ?? step, Self.steps.count - 1)
         return VStack(alignment: .leading, spacing: layout.itemGap) {
-            SettingsMock(step: shown, phase: frozenStep == nil ? phase : .clicked)
+            SettingsMock(step: Self.picture(shown), phase: frozenStep == nil ? phase : .clicked)
                 // A picture, not a page: stacked under big text it stays a picture's size.
                 .frame(maxWidth: layout.scaled(Self.maxPictureWidth))
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -92,10 +93,10 @@ struct SetupWalkthrough: View {
             try await Task.sleep(for: .seconds(0.35))
             withAnimation(.easeInOut(duration: 0.9)) { phase = .moved }
             try await Task.sleep(for: .seconds(1.05))
-            withAnimation(step == 2 ? .easeInOut(duration: 1.2) : .spring(response: 0.32, dampingFraction: 0.7)) {
+            withAnimation(Self.picture(step) == 2 ? .easeInOut(duration: 1.2) : .spring(response: 0.32, dampingFraction: 0.7)) {
                 phase = .clicked
             }
-            try await Task.sleep(for: .seconds(step == 3 ? 3.2 : 2.4))
+            try await Task.sleep(for: .seconds(Self.picture(step) == 3 ? 3.2 : 2.4))
             withAnimation(.easeInOut(duration: 0.35)) { step = (step + 1) % Self.steps.count }
         } catch {}
     }
@@ -165,7 +166,7 @@ struct SetupWalkthrough: View {
                   alignment: .leading, spacing: layout.itemGap) {
             ForEach(Self.steps.indices, id: \.self) { i in
                 VStack(alignment: .leading, spacing: layout.controlGap) {
-                    SettingsMock(step: i, phase: .clicked)
+                    SettingsMock(step: Self.picture(i), phase: .clicked)
                         .accessibilityHidden(true)
                     HStack(alignment: .firstTextBaseline, spacing: layout.controlGap) {
                         StepNumber(number: i + 1)
@@ -245,7 +246,7 @@ struct SettingsMock: View {
             ("Desktop & Dock", "dock.rectangle", Color(white: 0.38)),
             ("Displays", "sun.max.fill", .blue),
             ("Spotlight", "magnifyingglass", .gray),
-            ("Wallpaper", "photo", .cyan),
+            (SetupOS.page, SetupOS.hasScreenSaverPage ? "moon.stars.fill" : "photo", SetupOS.hasScreenSaverPage ? .teal : .cyan),
             ("Notifications", "bell.badge.fill", .red),
             ("Sound", "speaker.wave.2.fill", .pink),
             ("Lock Screen", "lock.fill", Color(white: 0.38)),
@@ -295,7 +296,9 @@ struct SettingsMock: View {
         let phase: Phase
 
         private var wallpaperSelected: Bool { step > 0 || phase == .clicked }
-        private var sheetShown: Bool { step >= 2 }
+        /// macOS 14/15: the list is the page itself, there from the first click.
+        private var listIsPage: Bool { SetupOS.hasScreenSaverPage }
+        private var sheetShown: Bool { step >= 2 || listIsPage && phase == .clicked }
         private var scroll: CGFloat { step >= 3 || (step == 2 && phase == .clicked) ? G.scrollDistance : 0 }
         private var dotStudioChosen: Bool { step == 3 && phase == .clicked || step >= 4 }
         private var donePressed: Bool { step >= 4 && phase == .clicked }
@@ -304,11 +307,13 @@ struct SettingsMock: View {
             ZStack(alignment: .topLeading) {
                 window
                 if sheetShown {
-                    Color.black.opacity(0.16)
-                        .clipShape(RoundedRectangle(cornerRadius: 12 * k, style: .continuous))
-                        .transition(.opacity)
+                    if !listIsPage {
+                        Color.black.opacity(0.16)
+                            .clipShape(RoundedRectangle(cornerRadius: 12 * k, style: .continuous))
+                            .transition(.opacity)
+                    }
                     sheet
-                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                        .transition(listIsPage ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
                 }
                 ring
                 pointer
@@ -332,7 +337,7 @@ struct SettingsMock: View {
                 searchField
                 ForEach(G.sidebar.indices, id: \.self) { i in sidebarRow(i) }
                 // Content
-                wallpaperPage
+                if !(listIsPage && sheetShown) { wallpaperPage }
                 RoundedRectangle(cornerRadius: 12 * k, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.14), lineWidth: max(0.5, 0.8 * k))
             }
@@ -415,7 +420,7 @@ struct SettingsMock: View {
                         .frame(width: 56 * k, height: 36 * k)
                         .offset(x: (x0 + CGFloat(i % 5) * 64) * k, y: (152 + CGFloat(i / 5) * 46) * k)
                 }
-                screenSaverButton
+                if !listIsPage { screenSaverButton }
             }
         }
 
@@ -437,13 +442,15 @@ struct SettingsMock: View {
         private var sheet: some View {
             let s = G.sheet, v = G.viewport
             return ZStack(alignment: .topLeading) {
-                RoundedRectangle(cornerRadius: 11 * k, style: .continuous)
-                    .fill(Color(nsColor: .windowBackgroundColor))
-                    .shadow(color: .black.opacity(0.3), radius: 12 * k, y: 5 * k)
-                    .overlay(RoundedRectangle(cornerRadius: 11 * k, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.14), lineWidth: max(0.5, 0.8 * k)))
-                    .frame(width: s.width * k, height: s.height * k)
-                    .offset(x: s.minX * k, y: s.minY * k)
+                if !listIsPage {
+                    RoundedRectangle(cornerRadius: 11 * k, style: .continuous)
+                        .fill(Color(nsColor: .windowBackgroundColor))
+                        .shadow(color: .black.opacity(0.3), radius: 12 * k, y: 5 * k)
+                        .overlay(RoundedRectangle(cornerRadius: 11 * k, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.14), lineWidth: max(0.5, 0.8 * k)))
+                        .frame(width: s.width * k, height: s.height * k)
+                        .offset(x: s.minX * k, y: s.minY * k)
+                }
                 list
                     .frame(width: v.width * k, height: v.height * k, alignment: .topLeading)
                     .clipped()
@@ -453,14 +460,16 @@ struct SettingsMock: View {
                     .fill(Color.primary.opacity(0.25))
                     .frame(width: 3 * k, height: v.height * v.height / G.contentHeight * k)
                     .offset(x: (v.maxX + 4) * k, y: (v.minY + scroll * v.height / G.contentHeight) * k)
-                Text("Done")
-                    .font(.system(size: 9.5 * k, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: G.done.width * k, height: G.done.height * k)
-                    .background(RoundedRectangle(cornerRadius: 6 * k, style: .continuous).fill(Color.accentColor))
-                    .overlay(RoundedRectangle(cornerRadius: 6 * k, style: .continuous)
-                        .fill(Color.black.opacity(donePressed ? 0.18 : 0)))
-                    .offset(x: G.done.minX * k, y: G.done.minY * k)
+                if !listIsPage {
+                    Text("Done")
+                        .font(.system(size: 9.5 * k, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: G.done.width * k, height: G.done.height * k)
+                        .background(RoundedRectangle(cornerRadius: 6 * k, style: .continuous).fill(Color.accentColor))
+                        .overlay(RoundedRectangle(cornerRadius: 6 * k, style: .continuous)
+                            .fill(Color.black.opacity(donePressed ? 0.18 : 0)))
+                        .offset(x: G.done.minX * k, y: G.done.minY * k)
+                }
             }
         }
 
@@ -542,7 +551,7 @@ struct SettingsMock: View {
         }
 
         private var pointer: some View {
-            let from = step == 0 ? G.rest : G.target(step - 1)
+            let from = step == 0 ? G.rest : G.target(CoachStep.clicks.last { $0.rawValue < step }?.rawValue ?? step - 1)
             let p = phase == .start ? from : G.target(step)
             return PointerShape()
                 .fill(Color.black)

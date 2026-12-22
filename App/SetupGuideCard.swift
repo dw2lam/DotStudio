@@ -12,7 +12,8 @@ import SwiftUI
 // MARK: - The five clicks
 
 /// The clicks in System Settings, one short line each: a verb first, the thing to click in bold.
-/// The same order as CoachStep (openWallpaper … clickDone), so a coach step's rawValue is its index.
+/// In CoachStep's order, only the ones this macOS needs (CoachStep.clicks; `clickIndex` is a coach
+/// step's place here).
 enum SetupSteps {
     struct Step {
         /// Markdown: the on-screen label in bold.
@@ -22,13 +23,13 @@ enum SetupSteps {
     }
 
     static let all: [Step] = [
-        Step(line: Installer.hasScreenSaverPage ? "Click **Screen Saver**" : "Click **Wallpaper**", hint: "In the sidebar."),
-        Step(line: Installer.hasScreenSaverPage ? "Stay on **Screen Saver**" : "Click **Screen Saver\u{2026}**",
-             hint: Installer.hasScreenSaverPage ? "The list is on this page." : "At the bottom of the page."),
+        Step(line: "Click **\(SetupOS.page)**", hint: "In the sidebar."),
+        Step(line: "Click **Screen Saver\u{2026}**", hint: "At the bottom of the page."),
         Step(line: "Scroll down to **Other**", hint: "Near the end of the list."),
         Step(line: "Click **DotStudio**", hint: "Under Other."),
         Step(line: "Click **Done**", hint: "That\u{2019}s it."),
     ]
+    .enumerated().filter { CoachStep.clicks.map(\.rawValue).contains($0.offset) }.map(\.element)
 
     /// Also "every step done" when used as the current step.
     static var count: Int { all.count }
@@ -70,7 +71,7 @@ struct SetupCard: View {
 
     /// The highlighted step, 0…4; `SetupSteps.count` when everything's done.
     private var current: Int {
-        if coaching { return min(coach.shownStep.rawValue, SetupSteps.count) }
+        if coaching { return coach.shownStep.clickIndex }
         if let picked { return picked }
         if let frozenStep { return min(max(frozenStep, 0), SetupSteps.count) }
         return status == .ready && !partial ? SetupSteps.count : 0
@@ -191,7 +192,7 @@ struct SetupCard: View {
         }
         if partial, case .chosen(let on, let of) = guide.snapshot.choice {
             return ("exclamationmark.circle.fill", .orange, "On \(on) of \(of) Displays",
-                    "Pick the other display at the top of Wallpaper, then repeat.")
+                    "\(SetupOS.nextDisplay), then repeat.")
         }
         switch status {
         case .ready:
@@ -203,12 +204,12 @@ struct SetupCard: View {
             if case .chosen(_, let of) = guide.snapshot.choice, of > 1 {
                 where_ = of == 2 ? "On both displays." : "On all \(of) displays."
             } else {
-                where_ = "Chosen in System Settings \u{203A} Wallpaper."
+                where_ = "Chosen in System Settings \u{203A} \(SetupOS.page)."
             }
             return ("checkmark.circle.fill", .green, "DotStudio Is Your Screensaver", where_)
         default:
             return ("exclamationmark.circle.fill", .orange, "Choose DotStudio",
-                    "Five clicks in System Settings.")
+                    SetupSteps.count == 3 ? "Three clicks in System Settings." : "Five clicks in System Settings.")
         }
     }
 
@@ -217,7 +218,7 @@ struct SetupCard: View {
     private var picture: some View {
         let shown = min(current, SetupSteps.count - 1)
         let animate = frozenStep == nil && !forceStill && !reduceMotion && !OffscreenCapture.isActive
-        return SetupStepPicture(step: shown, finished: current >= SetupSteps.count, animate: animate)
+        return SetupStepPicture(step: CoachStep.clicks[shown].rawValue, finished: current >= SetupSteps.count, animate: animate)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Picture of System Settings")
             .accessibilityValue(current >= SetupSteps.count
@@ -319,8 +320,8 @@ struct SetupCard: View {
                         let open = Button(action: onOpenSettings) {
                             actionLabel("Open System Settings", symbol: "gearshape", consoleSymbol: "gearshape")
                         }
-                        .help("Opens System Settings at Wallpaper, with this guide beside it")
-                        .accessibilityHint("Opens System Settings at Wallpaper")
+                        .help("Opens System Settings at \(SetupOS.page), with this guide beside it")
+                        .accessibilityHint("Opens System Settings at \(SetupOS.page)")
                         if status == .ready && !partial {
                             open.modifier(SetupActionStyle(prominent: false))
                         } else {

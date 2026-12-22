@@ -37,6 +37,27 @@ import CoreGraphics
 ///                 Allow Until Tomorrow, which is all a setup guide needs. Lasting access is set by
 ///                 hand: +, DotStudio, Choose Apps, System Settings. macOS shows an indicator in
 ///                 the menu bar while it's used.
+/// The macOS the setup explains. DEV: DOTSTUDIO_SETUP_OS=15.6 shows another version's steps
+/// (UI shots of Macs we don't have).
+enum SetupOS {
+    static let version: (major: Int, minor: Int) = {
+        if let s = ProcessInfo.processInfo.environment["DOTSTUDIO_SETUP_OS"] {
+            let p = s.split(separator: ".").compactMap { Int($0) }
+            if let major = p.first { return (major, p.count > 1 ? p[1] : 0) }
+        }
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        return (v.majorVersion, v.minorVersion)
+    }()
+
+    /// macOS 14 and 15: the screen savers have a System Settings page of their own (Apple's guides
+    /// for those versions), with no Done. macOS 26 and later: a sheet from the Wallpaper page.
+    static let hasScreenSaverPage = version.major < 26
+    /// The page the setup opens, by its name in the sidebar.
+    static let page = hasScreenSaverPage ? "Screen Saver" : "Wallpaper"
+    /// Where the next display is picked.
+    static let nextDisplay = hasScreenSaverPage ? "Pick the next display in System Settings" : "Pick the next display at the top of Wallpaper"
+}
+
 struct CoachPermission: Equatable {
     enum Era: Equatable { case accessibility, deviceControl, protectionOverride }
     let era: Era
@@ -45,10 +66,7 @@ struct CoachPermission: Equatable {
         era = major > 27 || (major == 27 && minor >= 3) ? .protectionOverride : major == 27 ? .deviceControl : .accessibility
     }
 
-    static let current: CoachPermission = {
-        let v = ProcessInfo.processInfo.operatingSystemVersion
-        return CoachPermission(major: v.majorVersion, minor: v.minorVersion)
-    }()
+    static let current = CoachPermission(major: SetupOS.version.major, minor: SetupOS.version.minor)
 
     /// The list's name in Privacy & Security.
     var pane: String {
@@ -299,6 +317,8 @@ struct CoachScene: Equatable {
     var window: CGRect?
     /// The sidebar's Wallpaper row, when it's in view.
     var wallpaperRow: CGRect?
+    /// The sidebar's Screen Saver row (macOS 14/15 only), when it's in view.
+    var screenSaverRow: CGRect?
     var screenSaverButton: CGRect?
     /// The button is on the page but scrolled out of view: this is the page's visible area.
     var pageScrollArea: CGRect?
@@ -388,7 +408,9 @@ enum CoachMatcher {
         if let id = main.id { scene.ids.insert(id) }
 
         // The sidebar's Wallpaper row: a Wallpaper label inside an outline/list/table.
-        scene.wallpaperRow = sidebarRow(in: main, strings: strings, scene: &scene)
+        scene.wallpaperRow = sidebarRow(in: main, labels: strings.wallpaper, scene: &scene)
+        // macOS 14/15 list Screen Saver there too: its page is the chooser itself.
+        scene.screenSaverRow = sidebarRow(in: main, labels: strings.screenSaverPage, scene: &scene)
 
         // The chooser: an AXSheet in any window, else another (dialog) window with Done.
         var chooser: AXNodeSnapshot?
@@ -472,9 +494,9 @@ enum CoachMatcher {
         return (other, tile, marker, done)
     }
 
-    private static func sidebarRow(in window: AXNodeSnapshot, strings: CoachStrings, scene: inout CoachScene) -> CGRect? {
+    private static func sidebarRow(in window: AXNodeSnapshot, labels: Set<String>, scene: inout CoachScene) -> CGRect? {
         let hits = find(in: window) { n in
-            n.frame != nil && n.role != "AXWindow" && has(n, in: strings.wallpaper)
+            n.frame != nil && n.role != "AXWindow" && n.role != "AXButton" && has(n, in: labels)
         }
         for h in hits {
             guard let listIndex = h.ancestors.lastIndex(where: { ["AXOutline", "AXList", "AXTable"].contains($0.role) })
@@ -623,19 +645,30 @@ enum CoachMatcher {
 
 // MARK: - The step
 
-/// The coach's steps, in order. The illustrated walkthrough has four steps; Done shares the
-/// fourth (Choose DotStudio, then Done).
+/// The coach's steps, in order. In the illustrated walkthrough Done shares the last one
+/// (Choose DotStudio, then Done).
 enum CoachStep: Int, CaseIterable, Comparable {
     case openWallpaper, openChooser, scrollToTile, chooseTile, clickDone, finished
 
     static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
 
-    /// The illustrated walkthrough's step (SetupWalkthrough.steps) for this one.
-    var walkthroughStep: Int { min(rawValue, 3) }
+    /// The clicks this macOS needs, in order (the setup's list): 14 and 15 have a Screen Saver page
+    /// with no Done, so three.
+    static let clicks: [CoachStep] = SetupOS.hasScreenSaverPage
+        ? [.openWallpaper, .scrollToTile, .chooseTile]
+        : [.openWallpaper, .openChooser, .scrollToTile, .chooseTile, .clickDone]
+
+    /// Its place in `clicks` (a step this macOS doesn't have: the next one it does); `clicks.count`
+    /// when finished.
+    var clickIndex: Int { Self.clicks.firstIndex { $0 >= self } ?? Self.clicks.count }
+
+    /// The illustrated walkthrough's step (SetupWalkthrough.steps) for this one: Done shares Choose's.
+    var walkthroughStep: Int { min(clickIndex, Self.walkthroughCount - 1) }
+    static let walkthroughCount = clicks.filter { $0 != .clickDone }.count
 
     var title: String {
         switch self {
-        case .openWallpaper: return "Open Wallpaper"
+        case .openWallpaper: return "Open \(SetupOS.page)"
         case .openChooser: return "Click Screen Saver\u{2026}"
         case .scrollToTile: return "Scroll to Other"
         case .chooseTile: return "Choose DotStudio"
@@ -688,6 +721,9 @@ enum CoachPlanner {
         case .none:
             return CoachDecision(step: .openWallpaper, situation: .settingsClosed)
         case .elsewhere:
+            if let row = scene.screenSaverRow {
+                return CoachDecision(step: .openWallpaper, situation: .elsewhere, target: row, callout: "Click Screen Saver")
+            }
             return CoachDecision(step: .openWallpaper, situation: .elsewhere, target: scene.wallpaperRow,
                                  callout: scene.wallpaperRow == nil ? nil : "Click Wallpaper")
         case .wallpaper:
@@ -699,6 +735,10 @@ enum CoachPlanner {
             if let a = scene.pageScrollArea {
                 return CoachDecision(step: .openChooser, situation: situation, target: a, kind: .area,
                                      callout: "Scroll down to Screen Saver\u{2026}")
+            }
+            // macOS 14/15: no button on this page, but a Screen Saver page in the sidebar.
+            if let row = scene.screenSaverRow {
+                return CoachDecision(step: .openWallpaper, situation: situation, target: row, callout: "Click Screen Saver")
             }
             return CoachDecision(step: .openChooser, situation: situation)
         case .chooser:

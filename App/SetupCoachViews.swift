@@ -239,11 +239,11 @@ struct CoachCard: View {
         } else if !manual && coach.decision.situation == .settingsClosed && step != .finished {
             Button { coach.reopenWallpaper() } label: { keyLegend("Open System Settings") }
                 .buttonStyle(.keycap(.signal))
-                .accessibilityHint("Opens System Settings at Wallpaper")
+                .accessibilityHint("Opens System Settings at \(SetupOS.page)")
         } else if !manual && coach.decision.situation == .elsewhere {
-            Button { coach.reopenWallpaper() } label: { keyLegend("Go Back to Wallpaper") }
+            Button { coach.reopenWallpaper() } label: { keyLegend("Go Back to \(SetupOS.page)") }
                 .buttonStyle(.keycap(.signal))
-                .accessibilityHint("Opens System Settings at Wallpaper")
+                .accessibilityHint("Opens System Settings at \(SetupOS.page)")
         }
     }
 
@@ -316,7 +316,7 @@ struct CoachCard: View {
         if coach.accessibilityOff { return permission.refusedTitle }
         switch coach.decision.situation {
         case .settingsClosed: return "System Settings Is Closed"
-        case .elsewhere: return "Go Back to Wallpaper"
+        case .elsewhere: return "Go Back to \(SetupOS.page)"
         case .otherDisplay where step == .openChooser: return "Now Your Other Display"
         default: break
         }
@@ -335,7 +335,9 @@ struct CoachCard: View {
         case .elsewhere: return "System Settings is on another page."
         case .otherDisplay where step == .openChooser:
             if case .chosen(let on, let of) = guide.snapshot.choice {
-                return "Done on \(on) of \(of). Pick the other display at the top of Wallpaper, then click **Screen Saver\u{2026}**."
+                return SetupOS.hasScreenSaverPage
+                    ? "Done on \(on) of \(of). \(SetupOS.nextDisplay), then click **Screen Saver**."
+                    : "Done on \(on) of \(of). \(SetupOS.nextDisplay), then click **Screen Saver\u{2026}**."
             }
         default: break
         }
@@ -371,12 +373,12 @@ struct CoachCard: View {
             Button { coach.reopenWallpaper() } label: { Text("Open System Settings").textRole(.body) }
                 .buttonStyle(.borderedProminent)
                 .adaptiveControlSize()
-                .accessibilityHint("Opens System Settings at Wallpaper")
+                .accessibilityHint("Opens System Settings at \(SetupOS.page)")
         } else if !manual && coach.decision.situation == .elsewhere {
-            Button { coach.reopenWallpaper() } label: { Text("Go Back to Wallpaper").textRole(.body) }
+            Button { coach.reopenWallpaper() } label: { Text("Go Back to \(SetupOS.page)").textRole(.body) }
                 .buttonStyle(.borderedProminent)
                 .adaptiveControlSize()
-                .accessibilityHint("Opens System Settings at Wallpaper")
+                .accessibilityHint("Opens System Settings at \(SetupOS.page)")
         }
     }
 

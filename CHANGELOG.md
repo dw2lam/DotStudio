@@ -10,7 +10,8 @@
   when no song is playing, or while the wallpaper is covered.
 
 ### Fixed
-- On macOS 14 and 15, setup opens the Screen Saver page instead of Wallpaper.
+- On macOS 14 and 15, setup opens the Screen Saver page and shows the three clicks those versions
+  need.
 - A song that starts after a quiet spell shows up right away instead of up to a second later.
 
 ## 1.8.1 — Lyrics across your displays

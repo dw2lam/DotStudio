@@ -220,10 +220,10 @@ extension AIBridgeHost {
             model.installScreensaver()
             guard Installer.isInstalled else { return .fail("DotStudio couldn't install its screensaver (the app shows why).") }
             return done(model.setupStatus == .ready ? "Installed DotStudio's screensaver; it's the chosen screensaver."
-                        : "Installed DotStudio's screensaver. System Settings ▸ Wallpaper is open: the user clicks Screen Saver… and picks DotStudio.")
+                        : "Installed DotStudio's screensaver. System Settings ▸ \(SetupOS.page) is open: the user \(SetupOS.hasScreenSaverPage ? "" : "clicks Screen Saver… and ")picks DotStudio.")
         case "open_screensaver_settings":
             Installer.openScreenSaverSettings()
-            return done("Opened System Settings ▸ Wallpaper: the user clicks Screen Saver… and picks DotStudio.")
+            return done("Opened System Settings ▸ \(SetupOS.page): the user \(SetupOS.hasScreenSaverPage ? "" : "clicks Screen Saver… and ")picks DotStudio.")
         case "show_setup_guide":
             MainActor.assumeIsolated { SetupGuidePanel.shared.show(model: model) }
             return done("Opened the setup guide. It checks each step live; Guide Me points at the next click.")

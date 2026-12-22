@@ -350,13 +350,13 @@ final class SetupCoach: ObservableObject {
     func back() {
         let s = shownStep
         guard s > .openWallpaper else { return }
-        setOverride(CoachStep(rawValue: min(s.rawValue, CoachStep.clickDone.rawValue) - 1))
+        setOverride(CoachStep.clicks.last { $0 < min(s, .clickDone) })
     }
 
     func skip() {
         let s = shownStep
-        guard s < .clickDone else { return }
-        setOverride(CoachStep(rawValue: s.rawValue + 1))
+        guard let next = CoachStep.clicks.first(where: { $0 > s }) else { return }
+        setOverride(next)
     }
 
     private func setOverride(_ s: CoachStep?) {
@@ -496,7 +496,7 @@ final class SetupCoach: ObservableObject {
         if ring != nil { lastTarget = ring }
 
         if let until = celebrateUntil, now < until, let last = lastTarget {
-            showOverlay(ring: last, kind: .control, callout: "DotStudio is your screensaver", step: 4, celebrate: true)
+            showOverlay(ring: last, kind: .control, callout: "DotStudio is your screensaver", step: CoachStep.walkthroughCount, celebrate: true)
         } else {
             celebrateUntil = nil
             if let ring {
@@ -536,10 +536,10 @@ final class SetupCoach: ObservableObject {
         let text: String
         switch d.situation {
         case .settingsClosed: text = "Open System Settings to continue the setup."
-        case .elsewhere: text = "Go back to Wallpaper in System Settings."
+        case .elsewhere: text = "Go back to \(SetupOS.page) in System Settings."
         default:
             text = d.step == .finished ? "DotStudio is your screensaver."
-                : "Step \(d.step.walkthroughStep + 1) of 4. \(d.callout ?? d.step.title)."
+                : "Step \(d.step.walkthroughStep + 1) of \(CoachStep.walkthroughCount). \(d.callout ?? d.step.title)."
         }
         guard text != lastAnnounced else { return }
         lastAnnounced = text

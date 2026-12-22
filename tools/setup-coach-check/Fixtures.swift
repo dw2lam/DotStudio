@@ -261,11 +261,14 @@ func cases() -> [Case] {
                                       N("AXCheckBox", label: "DotStudio", value: "1", frame: R(860, 206, 30, 18))])])]),
                           N("AXStaticText", value: "Other", frame: R(430, 420, 100, 18))])])]),
                   page: .elsewhere, step: .openWallpaper, situation: .elsewhere, ringAround: wallpaperRow))
-    // 14/15 sidebar has a Screen Saver row too: the Wallpaper row moves down one
+    // 14/15 sidebar has a Screen Saver row, right above Wallpaper: that page is the chooser
     c.append(Case(name: "14: Battery page (wandered off)",
                   tree: app([window(title: "Battery", .sonoma, selected: "Battery", content: [])]),
                   page: .elsewhere, step: .openWallpaper, situation: .elsewhere,
-                  ringAround: R(200, 160 + 11 * 28, 215, 28)))
+                  ringAround: R(200, 160 + 10 * 28, 215, 28)))
+    c.append(Case(name: "15: Wallpaper page without a Screen Saver… button",
+                  tree: app([window(title: "Wallpaper", .sequoia, selected: "Wallpaper", content: [])]),
+                  page: .wallpaper, step: .openWallpaper, ringAround: R(200, 160 + 10 * 28, 215, 28)))
 
     // macOS 26/27 sheet, each tile shape
     let styles: [(TileStyle, String)] = [(.buttonAndLabel, "button+label"), (.imageAndLabel, "image+label"),

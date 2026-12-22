@@ -142,9 +142,6 @@ enum Installer {
         }
     }
 
-    /// macOS 14 and 15: System Settings has a Screen Saver page of its own.
-    static let hasScreenSaverPage = ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 26
-
     static func openScreenSaverSettings() {
         // macOS 26/27: the picker is the Wallpaper page's "Screen Saver…" button (no separate
         // page; verified on 27.3). macOS 14/15: Screen Saver has its own page in the sidebar
@@ -153,7 +150,7 @@ enum Installer {
             "x-apple.systempreferences:com.apple.Wallpaper-Settings.extension",
             "x-apple.systempreferences:com.apple.ScreenSaver-Settings.extension"
         ]
-        if hasScreenSaverPage { candidates.reverse() }
+        if SetupOS.hasScreenSaverPage { candidates.reverse() }
         for s in candidates {
             if let url = URL(string: s), NSWorkspace.shared.open(url) { return }
         }

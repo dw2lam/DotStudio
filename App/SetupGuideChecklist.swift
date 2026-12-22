@@ -21,8 +21,8 @@ struct SetupOpenSettingsButton: View {
                 .textRole(.body)
         }
         .adaptiveControlSize(.large)
-        .help("Opens System Settings at Wallpaper — the guide stays on top while you follow it")
-        .accessibilityHint("Opens System Settings at Wallpaper")
+        .help("Opens System Settings at \(SetupOS.page) — the guide stays on top while you follow it")
+        .accessibilityHint("Opens System Settings at \(SetupOS.page)")
         if guide.snapshot.status == .notChosen {
             // Return opens it while choosing DotStudio is what's left to do.
             button.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
@@ -133,10 +133,10 @@ struct SetupChecklist: View {
         switch s.choice {
         case .chosen(let on, let of) where s.installed && on > 0 && on < of:
             title = "Chosen on \(on) of \(of) displays"
-            detail = "Pick the next display at the top of Wallpaper, then choose DotStudio."
+            detail = "\(SetupOS.nextDisplay), then choose DotStudio."
         case .chosen(let on, let of) where s.installed && on > 0:
             title = "DotStudio is your screensaver"
-            detail = of == 2 ? "On both displays." : of > 2 ? "On all \(of) displays." : "Set in System Settings › Wallpaper."
+            detail = of == 2 ? "On both displays." : of > 2 ? "On all \(of) displays." : "Set in System Settings › \(SetupOS.page)."
         case .unknown where s.installed:
             title = "Choose DotStudio as your screensaver"
             detail = coaching ? "Can't check this here. Follow the ring."
