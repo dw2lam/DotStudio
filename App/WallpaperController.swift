@@ -762,6 +762,8 @@ final class WallpaperController: ObservableObject {
         scheduleSlotTimer()
         updateMusicOverlays(animated: true)
         updateMusicSubscription()
+        // Power Saving's frame rate while plugged in: a running wallpaper follows it at once.
+        if model?.library.frameRate != pacedFrameRate { reevaluate() }
     }
 
     /// Push each display's style + the shared source to the render thread (only when something
@@ -923,6 +925,7 @@ final class WallpaperController: ObservableObject {
         let shown = placedKey.map { resolve(nil, musicSpec(ms, display: $0)) } ?? .none
         var musicSpans: [CGDirectDisplayID: SpanSlice] = [:]
         var unspanned: Set<CGDirectDisplayID> = []
+        let wordSpans = WallpaperPick.lyricsSpans(spanPlans, lyrics: ms.lyricsSettings, displays: displays)
         for h in hosts.values {
             let spec = musicSpec(ms, display: h.key)
             specs[h.displayID] = spec
@@ -933,7 +936,9 @@ final class WallpaperController: ObservableObject {
             //  the foreground sits on one member; music placed on one display is that display's
             //  alone, its backdrop its own picture unless the others continue it, #9)
             let plan = role.hostPlan(own: resolve(style, spec), shown: shown, placed: placedKey != nil, others: others,
-                                     legacyScene: style?.musicScene != nil) { SpanHosting.presentation($0, key: h.key, plans: spanPlans) }
+                                     legacyScene: style?.musicScene != nil) {
+                SpanHosting.presentation($0, key: h.key, plans: $0.overlay == .lyrics ? wordSpans : spanPlans)
+            }
             var p = plan.presentation
             // "Show on <display>" off: no lyrics on that desktop, whichever of us would draw them.
             if p.overlay == .lyrics, let k = h.key, ms.lyricsSettings.showsWhileUnlocked, !ms.lyricsSettings.shows(onDisplay: k) { p = .none }
@@ -964,7 +969,7 @@ final class WallpaperController: ObservableObject {
         for h in hosts.values {
             let mode = next[h.displayID]?.overlay ?? .hidden
             let canvas = mode == .lyrics && placedKey == nil
-                ? h.key.flatMap { spanPlans[$0]?.layout.lyricsCanvas(for: $0, insets: SpanLayout.edges(desktop: true)) } : nil
+                ? h.key.flatMap { wordSpans[$0]?.layout.lyricsCanvas(for: $0, insets: SpanLayout.edges(desktop: true)) } : nil
             h.setMusic(mode: mode, canvas: canvas, music: musicSnapshot,
                        settings: specs[h.displayID] ?? ms, animated: animated)
         }
@@ -1036,8 +1041,12 @@ final class WallpaperController: ObservableObject {
         return Date().timeIntervalSince(since) < Self.coverGrace
     }
 
+    /// The library's frame rate limit the wallpaper last ran by (libraryChanged).
+    private var pacedFrameRate: Int?
+
     /// Re-decide what runs, and hand the decision to the render thread as one snapshot.
     private func reevaluate(forceDraw: Bool = false) {
+        pacedFrameRate = model?.library.frameRate
         guard settings.enabled, !hosts.isEmpty else { power.activityRests = true; return }
         let hard = hardPauseReason
         let visible = Set(hosts.values.filter(isVisible).map(\.displayID))
@@ -1079,6 +1088,7 @@ final class WallpaperController: ObservableObject {
                 configure(h)
                 force = true
             }
+            if still != nil, let preset { profile = WallpaperPacing.held(profile, for: preset) }
             pacing[id] = .init(profile: profile, fps: targetFPS(preset, display: h.key),
                                stepFPS: preset.flatMap(WallpaperPacing.steppedFPS))
         }

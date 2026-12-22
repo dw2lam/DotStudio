@@ -296,6 +296,22 @@ enum WallpaperPick {
     }
 }
 
+extension WallpaperPick {
+    /// The spans as the wallpaper's lyrics cross them: without the displays "Show on" keeps the
+    /// words off, the others lay them out among themselves (as LyricsWindows.canvases does for its
+    /// windows). One left has them to itself: no plan. A display kept off keeps its own plan.
+    static func lyricsSpans(_ plans: [String: SpanHostPlan], lyrics: LyricsSpec, displays: [SpanDisplay]) -> [String: SpanHostPlan] {
+        guard lyrics.showsWhileUnlocked, plans.keys.contains(where: { !lyrics.shows(onDisplay: $0) }) else { return plans }
+        let here = displays.filter { lyrics.shows(onDisplay: $0.key) }
+        var out = plans
+        for (key, plan) in plans where lyrics.shows(onDisplay: key) {
+            guard let layout = SpanGeometry.solve(plan.group, displays: here) else { out[key] = nil; continue }
+            out[key]?.layout = layout
+        }
+        return out
+    }
+}
+
 /// A screen's desktop picture as macOS had it (NSWorkspace.desktopImageURL + desktopImageOptions).
 struct SavedDesktopPicture: Codable, Equatable {
     /// The file URL (absoluteString).
@@ -608,6 +624,16 @@ enum WallpaperPacing {
             if burst > 0, wall.truncatingRemainder(dividingBy: period) < burst { return .continuous(fps: fps) }
             return .after(untilBoundary(1))
         }
+    }
+
+    /// A held style's profile: a clock whose seconds hand sweeps (it runs as motion) turns over
+    /// once a minute like every other clock, so a hold never leaves the wrong time up. The scene
+    /// clocks people made (Custom Scenes that read the clock) likewise.
+    static func held(_ profile: Profile, for preset: Preset) -> Profile {
+        guard profile == .motion else { return profile }
+        let first = preset.effects.first(where: \.enabled)?.kind
+        guard first == .dialClock || first == .watchClock || preset.customUses("clock") else { return profile }
+        return .clock(period: 60, burst: 0)
     }
 
     /// Whether a still of the style goes stale with the time of day: a clock, the live weather,
