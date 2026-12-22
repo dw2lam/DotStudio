@@ -108,69 +108,7 @@ final class WalkLyricScene: LyricScene {
         let chrome = CGSize(width: 2 * pad + arrow + gap, height: 1.30 * pad + 1.30 * over)
         let most = min(s.width * 0.94, 1.12 * u * max(c.typeScale, 1)) - chrome.width, tall = min(s.height * 0.66, s.height - stem - 0.20 * u) - chrome.height
         let least = bold.width("000 m")
-
-        // The walk: from crossing to crossing, far enough that the cards never meet.
-        var at = (x: city.xs.count / 2, y: city.ys.count / 2), walked: CGFloat = 0, climb = 1.0, cameUp: CGFloat = 0
-        let lines = track.lines
-        while city.nearWater(city.point(at.x, at.y)), at.y < city.ys.count * 2 { at.y += 1 }
-        for (i, line) in lines.enumerated() {
-            var r = LyricsSeed(c.seed, 9000 + i)
-            let text = PhoneText(line, voices: feel.voices[i], em: em, weight: .semibold, width: most, height: tall)
-            text.spread = 0.08
-            let card = CGSize(width: max(text.size.width, least) + chrome.width, height: text.size.height + chrome.height)
-            var way = [city.point(at.x, at.y)]
-            if i > 0 {
-                let old = stops[i - 1].card
-                if r.next() < 0.3 { climb = -climb }
-                var best = (score: Double.infinity, x: at.x + 2, y: at.y, flat: true)
-                for dx in 0...8 {
-                    for dy in -8...8 where dx + abs(dy) > 0 {
-                        // As it lies on the screen.
-                        let a = city.point(at.x, at.y), b = city.point(at.x + dx, at.y + dy), v = turned(CGPoint(x: b.x - a.x, y: b.y - a.y)), w = v.x, h = v.y
-                        let apart = w >= card.width / 2 + 0.36 * old.width + 0.04 * u || h >= 0.72 * old.height + 0.05 * u || -h >= card.height + stem + 0.03 * u
-                        var score = abs(Double((abs(w) + abs(h)) / u) - 0.84) + r.next() * 0.30
-                        score += max(0, Double(w / s.width) - 0.50) * 4
-                        // The walker stays in the picture all the way there.
-                        let low = s.height / 2 - (stem + old.height) / 2 - 0.05 * u, high = s.height / 2 + (stem + old.height) / 2 - 0.12 * u
-                        let under: CGFloat = -h - low, over: CGFloat = h - high, outside: CGFloat = max(0, under, over)
-                        score += Double(outside / u) * 12
-                        if !apart { score += 3 }
-                        if dy != 0, (dy > 0) != (climb > 0) { score += 0.25 }
-                        if dx == 0 { score += 0.5 }
-                        let back = cameUp != 0 && CGFloat(dy) * cameUp < 0
-                        if score > best.score { continue }
-                        for flat in [true, false] {
-                            // Not straight back down the street it came up.
-                            if back, !flat || dx == 0 { continue }
-                            let wet = city.crosses(at.x, at.y, at.x + dx, at.y + dy, flatFirst: flat) ? 6.0 : 0
-                            // Nor behind the card that's being read.
-                            let hidden = dy > 0 && (!flat || b.x - a.x < old.width / 2 + 0.05 * u) ? 1.2 : 0
-                            if score + wet + hidden < best.score { best = (score + wet + hidden, at.x + dx, at.y + dy, flat) }
-                        }
-                    }
-                }
-                let a = way[0], b = city.point(best.x, best.y)
-                if a.x != b.x, a.y != b.y { way.append(best.flat ? CGPoint(x: b.x, y: a.y) : CGPoint(x: a.x, y: b.y)) }
-                way.append(b)
-                at = (best.x, best.y)
-                let end = way[way.count - 1], turn = way[way.count - 2]
-                cameUp = end.x == turn.x ? end.y - turn.y : 0
-            }
-            way = Self.rounded(way, 0.030 * u)
-            let length = zip(way, way.dropFirst()).reduce(0) { $0 + hypot($1.1.x - $1.0.x, $1.1.y - $1.0.y) }
-            walked += length
-            let pin = way[way.count - 1], up = unturned(CGPoint(x: 0, y: (stem + card.height) / 2))
-            var leave = line.start, arrive = line.start
-            if i > 0 {
-                leave = max(min(lines[i - 1].end, line.start - 0.50), stops[i - 1].arrive)
-                arrive = max(line.start + 0.28, leave + 0.05)
-                stops[i - 1].turn = Self.turn(from: stops[i - 1].way, onto: way)
-            }
-            stops.append(Stop(text: text, line: line, card: card, pin: pin, view: CGPoint(x: pin.x + up.x, y: pin.y + up.y),
-                              zoom: CGFloat(0.96 + 0.13 * r.next()), way: way, length: length, walked: walked, box: way.reduce(CGRect(origin: pin, size: .zero)) { $0.union(CGRect(origin: $1, size: .zero)) }, leave: leave, arrive: arrive))
-            starts.append(max(line.start - 0.22, i > 0 ? lines[i - 1].start + 0.05 : 0))
-            comes.append(leave)
-        }
+        plan(chrome: chrome, most: most, tall: tall, least: least)
 
         foresee(0)
         if !feel.choruses.isEmpty { city.lightUp() }
@@ -269,7 +207,7 @@ final class WalkLyricScene: LyricScene {
         let h = minor * 3.3, edge = minor * 0.42, disc = h - 2 * edge, face = WalkFigures.Face(size: minor * 1.28, weight: .bold, extra: " km"), under = WalkFigures.Face(size: minor * 0.92, weight: .medium, extra: "Stop f")
         distance = WalkFigures(face, color: Ink.text, scale: c.scale)
         count = WalkFigures(under, color: Ink.small, scale: c.scale)
-        let widest = max(face.width(walked > 47 * u ? "88.88 km" : "8.88 km"), under.width("Stop \(stops.count) of \(stops.count)"))
+        let widest = max(face.width(stops[stops.count - 1].walked > 47 * u ? "88.88 km" : "8.88 km"), under.width("Stop \(stops.count) of \(stops.count)"))
         let pill = glass(CGSize(width: edge + disc + minor * 0.6 + widest + minor * 1.1, height: h), radius: h / 2)
         let badge = PhoneKit.panel(CGSize(width: disc, height: disc), radius: disc / 2, top: RGBA(0.24, 0.60, 1), bottom: Ink.me), walker = PhoneKit.symbol("figure.walk", box: disc * 0.62, color: .white, scale: c.scale)
         badge.cornerCurve = .circular
@@ -282,6 +220,72 @@ final class WalkLyricScene: LyricScene {
         odometer.addSublayer(pill)
         screen.addSublayer(odometer)
         root.addSublayer(screen)
+    }
+
+    /// The walk: from crossing to crossing, far enough that the cards never meet.
+    private func plan(chrome: CGSize, most: CGFloat, tall: CGFloat, least: CGFloat) {
+        let c = context, u = unit, s = safe
+        var at = (x: city.xs.count / 2, y: city.ys.count / 2), walked: CGFloat = 0, climb = 1.0, cameUp: CGFloat = 0
+        let lines = track.lines
+        while city.nearWater(city.point(at.x, at.y)), at.y < city.ys.count * 2 { at.y += 1 }
+        for (i, line) in lines.enumerated() {
+            var r = LyricsSeed(c.seed, 9000 + i)
+            let text = PhoneText(line, voices: feel.voices[i], em: em, weight: .semibold, width: most, height: tall)
+            text.spread = 0.08
+            let card = CGSize(width: max(text.size.width, least) + chrome.width, height: text.size.height + chrome.height)
+            var way = [city.point(at.x, at.y)]
+            if i > 0 {
+                let old = stops[i - 1].card
+                if r.next() < 0.3 { climb = -climb }
+                var best = (score: Double.infinity, x: at.x + 2, y: at.y, flat: true)
+                for dx in 0...8 {
+                    for dy in -8...8 where dx + abs(dy) > 0 {
+                        // As it lies on the screen.
+                        let a = city.point(at.x, at.y), b = city.point(at.x + dx, at.y + dy), v = turned(CGPoint(x: b.x - a.x, y: b.y - a.y)), w = v.x, h = v.y
+                        let apart = w >= card.width / 2 + 0.36 * old.width + 0.04 * u || h >= 0.72 * old.height + 0.05 * u || -h >= card.height + stem + 0.03 * u
+                        var score = abs(Double((abs(w) + abs(h)) / u) - 0.84) + r.next() * 0.30
+                        score += max(0, Double(w / s.width) - 0.50) * 4
+                        // The walker stays in the picture all the way there.
+                        let low = s.height / 2 - (stem + old.height) / 2 - 0.05 * u, high = s.height / 2 + (stem + old.height) / 2 - 0.12 * u
+                        let under: CGFloat = -h - low, over: CGFloat = h - high, outside: CGFloat = max(0, under, over)
+                        score += Double(outside / u) * 12
+                        if !apart { score += 3 }
+                        if dy != 0, (dy > 0) != (climb > 0) { score += 0.25 }
+                        if dx == 0 { score += 0.5 }
+                        let back = cameUp != 0 && CGFloat(dy) * cameUp < 0
+                        if score > best.score { continue }
+                        for flat in [true, false] {
+                            // Not straight back down the street it came up.
+                            if back, !flat || dx == 0 { continue }
+                            let wet = city.crosses(at.x, at.y, at.x + dx, at.y + dy, flatFirst: flat) ? 6.0 : 0
+                            // Nor behind the card that's being read.
+                            let hidden = dy > 0 && (!flat || b.x - a.x < old.width / 2 + 0.05 * u) ? 1.2 : 0
+                            if score + wet + hidden < best.score { best = (score + wet + hidden, at.x + dx, at.y + dy, flat) }
+                        }
+                    }
+                }
+                let a = way[0], b = city.point(best.x, best.y)
+                if a.x != b.x, a.y != b.y { way.append(best.flat ? CGPoint(x: b.x, y: a.y) : CGPoint(x: a.x, y: b.y)) }
+                way.append(b)
+                at = (best.x, best.y)
+                let end = way[way.count - 1], turn = way[way.count - 2]
+                cameUp = end.x == turn.x ? end.y - turn.y : 0
+            }
+            way = Self.rounded(way, 0.030 * u)
+            let length = zip(way, way.dropFirst()).reduce(0) { $0 + hypot($1.1.x - $1.0.x, $1.1.y - $1.0.y) }
+            walked += length
+            let pin = way[way.count - 1], up = unturned(CGPoint(x: 0, y: (stem + card.height) / 2))
+            var leave = line.start, arrive = line.start
+            if i > 0 {
+                leave = max(min(lines[i - 1].end, line.start - 0.50), stops[i - 1].arrive)
+                arrive = max(line.start + 0.28, leave + 0.05)
+                stops[i - 1].turn = Self.turn(from: stops[i - 1].way, onto: way)
+            }
+            stops.append(Stop(text: text, line: line, card: card, pin: pin, view: CGPoint(x: pin.x + up.x, y: pin.y + up.y),
+                              zoom: CGFloat(0.96 + 0.13 * r.next()), way: way, length: length, walked: walked, box: way.reduce(CGRect(origin: pin, size: .zero)) { $0.union(CGRect(origin: $1, size: .zero)) }, leave: leave, arrive: arrive))
+            starts.append(max(line.start - 0.22, i > 0 ? lines[i - 1].start + 0.05 : 0))
+            comes.append(leave)
+        }
     }
 
     /// A way's corners, turned the way people cut them.
