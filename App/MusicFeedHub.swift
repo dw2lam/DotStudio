@@ -1,7 +1,8 @@
 //  MusicFeedHub.swift — one MusicFeed for the whole app (main thread): the live wallpaper,
 //  in-app previews, the full-screen preview and the thumbnailer all listen to it, so
 //  music.json is stat'ed once a second and each new cover decoded once, however many
-//  views show it. The timer runs only while someone listens.
+//  views show it. The timer runs only while someone listens, and rests between songs: with
+//  nothing playing or lingering, the hub waits for the file to change instead (pace).
 
 import Foundation
 import QuartzCore
@@ -52,21 +53,77 @@ final class MusicFeedHub {
         listeners[t.id] = handler
         poll()
         handler(current, true)
-        if timer == nil {
-            let tm = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
-            tm.tolerance = 0.15
-            RunLoop.main.add(tm, forMode: .common)
-            timer = tm
-        }
+        pace()
         return t
     }
 
     private func remove(_ id: UUID) {
         listeners.removeValue(forKey: id)
-        if listeners.isEmpty {
+        if listeners.isEmpty { pace() }
+    }
+
+    // MARK: Pace
+
+    /// Looks a second apart while a song plays or a paused one may still be on screen.
+    private static let playingInterval: TimeInterval = 1
+    /// At rest the folder tells; a look now and then is only a safety net.
+    private static let restingInterval: TimeInterval = 15
+    /// The longest a paused song stays up, in minutes (Settings › Music, "Keep a paused song for").
+    private static let longestLinger = 15.0
+
+    /// Whether listeners have nothing to follow until music.json changes: no song, one paused
+    /// longer than any screen keeps it, or one a dead player left "playing".
+    static func rests(_ state: MusicState?, at now: Date = Date()) -> Bool {
+        state?.isVisible(at: now, lingerMinutes: longestLinger) != true
+    }
+
+    /// The timer for what there is to follow now; none without listeners.
+    private func pace() {
+        guard !listeners.isEmpty else {
             timer?.invalidate()
             timer = nil
+            unwatch()
+            return
         }
+        let resting = demoSnapshot == nil && Self.rests(current.state) && watch()
+        if !resting { unwatch() }
+        let interval = resting ? Self.restingInterval : Self.playingInterval
+        guard timer?.timeInterval != interval else { return }
+        timer?.invalidate()
+        let tm = Timer(timeInterval: interval, repeats: true) { [weak self] _ in self?.tick() }
+        tm.tolerance = interval * (resting ? 0.5 : 0.15)
+        RunLoop.main.add(tm, forMode: .common)
+        timer = tm
+    }
+
+    /// music.json's folder while at rest: the file is replaced, never written in place
+    /// (MusicStateWriter), so every new song changes the folder.
+    private var watcher: DispatchSourceFileSystemObject?
+
+    /// Watching (false: the folder can't be opened — keep looking every second).
+    private func watch() -> Bool {
+        if watcher != nil { return true }
+        guard let dir = feed?.fileURL.deletingLastPathComponent().path else { return false }
+        let fd = open(dir, O_EVTONLY)
+        guard fd >= 0 else { return false }
+        let src = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .delete, .rename], queue: .main)
+        src.setEventHandler { [weak self, weak src] in
+            guard let self, let src, src === self.watcher else { return }
+            if !src.data.isDisjoint(with: [.delete, .rename]) { self.unwatch() }     // (pace opens the new one)
+            self.lastPoll = -.infinity
+            self.poll()
+            // (the folder holds the library and the settings too: only the song matters here)
+            if self.current.revision != self.deliveredRevision || self.watcher == nil { self.tick() }
+        }
+        src.setCancelHandler { close(fd) }
+        watcher = src
+        src.resume()
+        return true
+    }
+
+    private func unwatch() {
+        watcher?.cancel()
+        watcher = nil
     }
 
     private func ensureFeed(_ store: SharedStore) {
@@ -90,6 +147,7 @@ final class MusicFeedHub {
         let changed = snap.revision != deliveredRevision
         deliveredRevision = snap.revision
         for l in Array(listeners.values) { l(snap, changed) }
+        pace()
     }
     private var deliveredRevision = -1
 }

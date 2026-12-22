@@ -37,6 +37,28 @@ final class AppModel: ObservableObject {
     /// (in the background, Thumbnailer.prewarm).
     func releaseThumbnails() {
         _thumbnailer = nil
+        trimWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self._thumbnailer == nil else { return }     // a window is back
+            self.trimWork = nil
+            Self.trimMemory(keepingFor: WallpaperController.shared.shownPresets)
+        }
+        trimWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.trimDelay, execute: work)
+    }
+    private var trimWork: DispatchWorkItem?
+    /// The window's views, and a still being rendered when it closed, are gone by then.
+    private static let trimDelay: TimeInterval = 5
+
+    /// What the gallery's stills left behind for the whole process — the films' first frames, the
+    /// clocks' type, Bounce's and Penguin's pictures — goes, except what the live wallpaper
+    /// (`shown`) draws with; and the heap hands the pages it no longer uses back to the system.
+    private static func trimMemory(keepingFor shown: [Preset]) {
+        CustomFilm.purgePosters()                                        // (a playing film holds its own)
+        if !shown.contains(where: TextAtlas.serves) { TextAtlas.purge() }
+        let logos: Set<EffectKind> = [.bounce, .waddle]
+        if !shown.contains(where: { $0.effects.contains { logos.contains($0.kind) } }) { BounceLogo.purge() }
+        DispatchQueue.global(qos: .utility).async { malloc_zone_pressure_relief(nil, 0) }
     }
     @Published var library: Library
     @Published var selectedID: UUID? {

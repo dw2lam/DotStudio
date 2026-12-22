@@ -191,6 +191,14 @@ final class CustomFilm {
     private static let posterLock = NSLock()
     private static var posters: [String: MTLTexture] = [:]
 
+    /// Forgets the clips' first frames (15 MB each at 1440p, ~75 MB for a layered film's tiles):
+    /// they are kept for the gallery, whose stills draw them at every size. A film that is playing
+    /// holds its own; the next still decodes afresh.
+    static func purgePosters() {
+        posterLock.lock(); posters = [:]; posterLock.unlock()
+        FilmLayers.purgePosters()
+    }
+
     /// A clip's first frame as a texture (cached per file and size/mtime).
     static func poster(_ url: URL, device: MTLDevice) -> MTLTexture? {
         let st = FileStamp(path: url.path)
@@ -471,6 +479,7 @@ final class FilmLayers {
 
     private static let posterLock = NSLock()
     private static var posters: [String: YCbCrFrame] = [:]
+    static func purgePosters() { posterLock.lock(); posters = [:]; posterLock.unlock() }
 
     /// The video's first frame (stills), cached per file and size/mtime.
     func poster(_ device: MTLDevice) -> YCbCrFrame? {

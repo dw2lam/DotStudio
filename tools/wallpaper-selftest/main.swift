@@ -178,9 +178,28 @@ do {
         for i in 80..<90 { lv = gov.feed(cpu: 0.05, gpu: 0.05, now: t0 + Double(i)) }
         check(lv == .quiet, "governor: released after the hold")
         var smp = ActivitySampler()
-        _ = smp.read()
+        check(smp.read().cpu == nil, "sampler: no CPU load from a single reading")
         let r2 = smp.read()
-        check((0...1).contains(r2.cpu) && (0...1).contains(r2.gpu) && r2.idleSeconds >= 0, "sampler: readings in range")
+        check((0...1).contains(r2.cpu ?? -1) && (0...1).contains(r2.gpu) && r2.idleSeconds >= 0, "sampler: readings in range")
+        gov = LoadGovernor()
+        _ = gov.feed(cpu: 0.9, gpu: 0, now: t0); _ = gov.feed(cpu: 0.9, gpu: 0, now: t0 + 1)
+        gov.resume()
+        check(gov.level == .busy, "governor: a rest keeps the level")
+        check(gov.feed(cpu: 0.05, gpu: 0.05, now: t0 + 600) == .busy, "governor: one calm reading after it isn't enough")
+        for i in 601..<606 { lv = gov.feed(cpu: 0.05, gpu: 0.05, now: t0 + Double(i)) }
+        check(lv == .quiet, "governor: …a few are")
+        // the readings are taken only while frames follow them
+        let mon = WallpaperPowerMonitor()
+        mon.samplesActivity = true
+        check(mon.isSampling, "activity: Dynamic takes readings")
+        mon.activityRests = true
+        check(!mon.isSampling, "activity: none while nothing is drawn")
+        mon.samplesActivity = false; mon.samplesActivity = true
+        check(!mon.isSampling, "activity: …nor when the mode changes meanwhile")
+        mon.activityRests = false
+        check(mon.isSampling, "activity: back with the frames")
+        mon.samplesActivity = false
+        check(!mon.isSampling && mon.state.load == .quiet, "activity: Forced takes none")
     }
     st.thermalHot = true
     check(WallpaperBudget.stillReason(WallpaperSettings(), st) == "Still — Mac is running hot", "hot Mac holds")

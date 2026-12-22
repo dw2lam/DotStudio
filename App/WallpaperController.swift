@@ -817,7 +817,7 @@ final class WallpaperController: ObservableObject {
     }
 
     /// The styles on the desktop now, one per display.
-    private var shownPresets: [Preset] {
+    var shownPresets: [Preset] {
         hosts.keys.compactMap { applied?.styles[$0] ?? applied?.fallback }
     }
 
@@ -1032,7 +1032,7 @@ final class WallpaperController: ObservableObject {
 
     /// Re-decide what runs, and hand the decision to the render thread as one snapshot.
     private func reevaluate(forceDraw: Bool = false) {
-        guard settings.enabled, !hosts.isEmpty else { return }
+        guard settings.enabled, !hosts.isEmpty else { power.activityRests = true; return }
         let hard = hardPauseReason
         let visible = Set(hosts.values.filter(isVisible).map(\.displayID))
         let still = stillReason
@@ -1087,6 +1087,10 @@ final class WallpaperController: ObservableObject {
                                                displays: pacing),
                            forceDraw: force)
         updateMusicSubscription()
+        // The Mac's load and input matter only while frames are drawn at a rate they can change
+        // (and to the note about it: adaptiveStatus).
+        power.activityRests = hard != nil || visible.isEmpty || still != nil
+            || settings.fpsMode(onBattery: onBattery) == .forced
     }
 
     // MARK: Desktop stills (menu-bar still + lock screen picture)
