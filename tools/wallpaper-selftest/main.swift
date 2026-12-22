@@ -39,6 +39,8 @@ do {
     check(raw["batteryMode"] as? String == "still" && raw["freezeOnBattery"] as? Bool == true,
           "writes batteryMode and the old freezeOnBattery (Still ⇔ true) for older builds")
     check(WallpaperSettings.load(from: url) == s, "round-trips (lockScreen, saved pictures)")
+    check(!s.save(to: tmp.appendingPathComponent("no such folder/wallpaper.json")) && s.save(to: url),
+          "a save that doesn't reach the disk says so (no still replaces a picture whose record isn't kept)")
     s.batteryMode = .efficient
     s.savedDesktopPictures = [:]
     s.save(to: url)
@@ -209,6 +211,21 @@ do {
     lp.lowPowerMode = true
     check(WallpaperBudget.stillReason(WallpaperSettings(), lp) == "Still — Low Power Mode", "Low Power Mode holds a still")
     check(WallpaperPacing.plan(.motion, fps: 30, still: true) == .none, "a held still runs no display link (one frame, drawn on entry)")
+    // A clock whose seconds hand sweeps runs as motion; held, it turns over each minute.
+    var chrono = EffectInstance(.watchClock), dial = EffectInstance(.dialClock)
+    chrono.params["seconds"] = 0
+    dial.params["seconds"] = 1
+    let half = Date(timeIntervalSince1970: 1_800_000_030)      // 30 s into a minute
+    for (inst, name) in [(chrono, "Chronometer, Sweep"), (dial, "Dial Clock with seconds")] {
+        let p = Preset(name: name, effects: [inst])
+        let profile = WallpaperPacing.profile(for: p, source: SourceSpec())
+        var next: Double?
+        if case .after(let s) = WallpaperPacing.plan(WallpaperPacing.held(profile, for: p), fps: 30, still: true, now: half) { next = s }
+        check(profile == .motion && next.map { abs($0 - 30) < 0.1 } == true, "\(name), held: the next frame at the minute (\(next ?? -1) s)")
+        check(WallpaperPacing.held(.still, for: p) == .still, "…behind black it stays one frame")
+    }
+    let chrome = Preset(name: "Chrome", effects: [EffectInstance(.liquidChrome)])
+    check(WallpaperPacing.held(.motion, for: chrome) == .motion, "a moving scene that tells no time stays one held frame")
     check(WallpaperPacing.divisorRate(target: 20, refresh: 120) == 20 && WallpaperPacing.divisorRate(target: 20, refresh: 60) == 20,
           "20 fps is an exact divisor of 60 and 120 Hz")
     // Bloom steps its time at 24 fps: drawn at the slowest exact divisor at or above that
@@ -915,25 +932,32 @@ do {
     p = DesktopStills.plan([scr("A", shown: nil)], saved: [:], phase: .awake)
     check(p == [.skip("A")], "no picture URL and nothing on record: left alone")
     p = DesktopStills.plan([scr("A", shown: nil)], saved: ["A": light], phase: .awake)
-    check(p == [.still("A")], "no picture URL but one on record: still")
+    check(p == [.skip("A")], "no picture URL but one on record: that may be another Space's, left alone")
     p = DesktopStills.plan([scr("A", shown: dark)], saved: ["A": light], phase: .awake)
-    check(p == [.record("A", dark), .still("A")], "a picture picked meanwhile replaces the record")
+    check(p == [.record("A~s2", dark), .still("A")], "another picture (picked meanwhile, or another Space's) gets a record of its own")
+    p = DesktopStills.plan([scr("A", shown: dark)], saved: ["A": light, "A~s2": dark], phase: .awake)
+    check(p == [.still("A")], "…once")
+    var tinted = light, again = light
+    tinted.fillColor = [0.1, 0.2, 0.3, 1]
+    again.fillColor = [0.1, 0.2, 0.3000001, 1]
+    p = DesktopStills.plan([scr("A", shown: again)], saved: ["A": tinted], phase: .awake)
+    check(p == [.still("A")], "a colour that comes back off in its last digits is the same picture")
     // The wallpaper off on a display, even with the lock picture on: its own back (the old leak).
     p = DesktopStills.plan([scr("A", shown: ours, ours: true), scr("D", covered: false, lock: true, shown: ours, ours: true)],
                            saved: ["A": light, "D": dark], phase: .awake)
-    check(p == [.still("A"), .restore("D")], "wallpaper off on D (lock picture on): D restored, A keeps its still")
+    check(p == [.still("A"), .restore("D", dark)], "wallpaper off on D (lock picture on): D restored, A keeps its still")
     p = DesktopStills.plan([scr("D", covered: false, lock: true, shown: light)], saved: [:], phase: .awake)
     check(p.isEmpty, "not covered and nothing on record: nothing touched")
     p = DesktopStills.plan([scr("D", covered: false, shown: dark)], saved: ["D": light], phase: .awake)
     check(p.isEmpty, "not covered, showing the user's own picture: left alone (record kept for other Spaces)")
     let mixed = [scr("A", lock: true, shown: ours, ours: true), scr("B", lock: false, shown: ours, ours: true)]
     let rec = ["A": light, "B": dark]
-    check(DesktopStills.plan(mixed, saved: rec, phase: .locked) == [.still("A"), .restore("B")], "locked: B (no lock picture) gets its own back")
-    check(DesktopStills.plan(mixed, saved: rec, phase: .quitting) == [.still("A"), .restore("B")], "quitting: likewise; A keeps the still")
+    check(DesktopStills.plan(mixed, saved: rec, phase: .locked) == [.still("A"), .restore("B", dark)], "locked: B (no lock picture) gets its own back")
+    check(DesktopStills.plan(mixed, saved: rec, phase: .quitting) == [.still("A"), .restore("B", dark)], "quitting: likewise; A keeps the still")
     check(DesktopStills.plan(mixed, saved: rec, phase: .awake) == [.still("A"), .still("B")], "unlocked again: both show stills")
     let stopped = mixed.map { var s = $0; s.covered = false; return s }
-    check(DesktopStills.plan(stopped, saved: rec, phase: .awake) == [.restore("A"), .restore("B")], "wallpaper stopped: all restored")
-    check(DesktopStills.plan(stopped, saved: rec, phase: .quitting) == [.restore("A"), .restore("B")],
+    check(DesktopStills.plan(stopped, saved: rec, phase: .awake) == [.restore("A", light), .restore("B", dark)], "wallpaper stopped: all restored")
+    check(DesktopStills.plan(stopped, saved: rec, phase: .quitting) == [.restore("A", light), .restore("B", dark)],
           "quit with the wallpaper off: all restored, lock picture or not")
 
     // End to end against a fake desktop WITH SPACES: each Space has its own picture per display,
@@ -969,9 +993,13 @@ do {
     }
     func run(_ phase: DesktopStills.Phase) -> [String: String] {
         let (stills, outcomes) = pic.apply(DesktopStills.plan(facts(), saved: saved, phase: phase), saved: &saved)
+        // (each still into the files of the record it goes with, as WallpaperController does)
+        let record = Dictionary(uniqueKeysWithValues: facts().map { ($0.key, DesktopStills.recordKey($0, saved: saved) ?? $0.key) })
         pic.set(pic.prepare(screens: desk.connected.filter { stills.contains($0.key) },
-                            slot: { pic.slot(for: $0.key, avoiding: [desk.picture(for: $0.key)?.url]) }) { solid($0.pixelWidth, $0.pixelHeight) })
-        pic.collectGarbage(keep: Set(saved.keys).union(desk.connected.map(\.key)), shown: Set(desk.connected.compactMap { desk.picture(for: $0.key)?.url }))
+                            slot: { pic.slot(for: record[$0.key]!, avoiding: [desk.picture(for: $0.key)?.url]) }) { solid($0.pixelWidth, $0.pixelHeight) })
+        let files = DesktopStills.files(saved)
+        pic.collectGarbage(keep: files.keep.union(desk.connected.map(\.key)), drop: files.drop,
+                           shown: Set(desk.connected.compactMap { desk.picture(for: $0.key)?.url }))
         return outcomes
     }
     func exists(_ p: SavedDesktopPicture?) -> Bool { p.flatMap { URL(string: $0.url) }.map { FileManager.default.fileExists(atPath: $0.path) } ?? false }
@@ -1024,7 +1052,7 @@ do {
     _ = run(.awake)
     desk.spaces[0]["A"] = dark
     _ = run(.awake)
-    check(saved["A"] == dark && oursOn(0, "A"), "a picture picked while covered becomes the record")
+    check(saved["A~s2"] == dark && saved["A"] == light && oursOn(0, "A"), "a picture picked while covered goes on record too")
     covered = []
     _ = run(.awake)
     check(desk.spaces[0]["A"] == dark, "…and is what comes back")
@@ -1033,6 +1061,49 @@ do {
     saved["C"] = nil
     out = run(.awake)
     check(desk.spaces[0]["C"] == nil && saved["C"] == nil && out["C"]?.hasPrefix("skipped") == true, "no picture URL: left alone (logged as skipped)")
+
+    // A different picture on each Space of one display: each gets its own back, whatever order the
+    // Spaces are shown in, also after a relaunch; the records read by older versions stay.
+    let third = SavedDesktopPicture(url: "file:///Users/x/Pictures/third.png", scaling: 3, allowClipping: true, fillColor: [0, 0, 0, 1])
+    desk.spaces = [["A": light, "B": light], ["A": dark, "B": light], ["A": third, "B": light], ["A": dark, "B": light]]
+    saved = [:]
+    lockOn = []
+    covered = ["A", "B"]
+    for space in [0, 1, 2, 3, 0, 2, 1, 1, 3] { desk.active = space; _ = run(.awake) }
+    check((0..<4).allSatisfy { oursOn($0, "A") && exists(desk.spaces[$0]["A"]) }, "four Spaces, three pictures: a still on each")
+    check(saved == ["A": light, "A~s2": dark, "A~s3": third, "B": light], "each picture on record once (\(saved.keys.sorted()))")
+    var relaunched = WallpaperSettings()
+    relaunched.savedDesktopPictures = saved
+    let file = tmp.appendingPathComponent("spaces.json")
+    relaunched.save(to: file)
+    saved = WallpaperSettings.load(from: file).savedDesktopPictures
+    covered = []
+    for space in [2, 0, 3, 1] { desk.active = space; _ = run(.awake) }
+    check(desk.spaces.map { $0["A"] } == [light, dark, third, dark] && desk.spaces.allSatisfy { $0["B"] == light },
+          "the wallpaper off: every Space has its own picture back")
+    // The Mac locks on one Space and unlocks on another.
+    covered = ["A"]
+    desk.active = 1; _ = run(.awake)
+    out = run(.locked)
+    check(desk.spaces[1]["A"] == dark && out["A"] == "restored", "locked: this Space's own picture, not the first one recorded")
+    // From a version that kept one record a display: that one comes back.
+    desk.spaces = [["A": LockScreenPicture.picture(pic.slots(for: "A")[1])], ["A": LockScreenPicture.picture(pic.dir.appendingPathComponent("lock-3024x1964-1.heic"))]]
+    saved = ["A": light]
+    covered = []
+    for space in [0, 1] { desk.active = space; _ = run(.awake) }
+    check(desk.spaces.allSatisfy { $0["A"] == light }, "an older version's stills: its one record comes back")
+
+    // An app that changes the picture all day: the records stay, the oldest ones' files go.
+    var many = ["A": light, "B": light]
+    for n in 2...40 { many["A~s\(n)"] = SavedDesktopPicture(url: "file:///p\(n).jpg", scaling: nil, allowClipping: nil, fillColor: nil) }
+    let split = DesktopStills.files(many)
+    check(split.drop == Set((2...16).map { "A~s\($0)" }) && split.keep.isSuperset(of: ["A", "B", "A~s17", "A~s40"]),
+          "files stay for a display's first record and its newest 24 others")
+    check(DesktopStills.nextKey(for: "A", many) == "A~s41" && DesktopStills.nextKey(for: "A#2", many) == "A#2", "records are numbered on, per display")
+    for k in ["A~s2", "A~s3", "A~s17"] { FileManager.default.createFile(atPath: pic.slots(for: k)[0].path, contents: Data([1])) }
+    let went = pic.collectGarbage(keep: split.keep, drop: split.drop, shown: [pic.slots(for: "A~s3")[0].absoluteString])
+    check(went.contains("still-A_s2-a.heic") && !went.contains("still-A_s3-a.heic") && !went.contains("still-A_s17-a.heic"),
+          "…at once, but never the one on screen (\(went))")
 }
 
 // MARK: Signals: where an AI-made signal's host points (Shared/Signals/Fetch/SignalFetch.swift)
@@ -1197,7 +1268,7 @@ do {
     let ours = SavedDesktopPicture(url: "file:///store/lockscreen/still-B-a.heic", scaling: 3, allowClipping: true, fillColor: nil)
     let back = DesktopStills.plan([DesktopStills.Screen(key: "B", covered: false, lockPicture: false, shown: ours, shownIsOurs: true)],
                                   saved: ["B": dark], phase: .awake)
-    check(back.contains(.restore("B")), "a display turned off: its own picture comes back (\(back))")
+    check(back.contains(.restore("B", dark)), "a display turned off: its own picture comes back (\(back))")
     // The colour's still, rendered: exactly the colour.
     if let r = MetalRenderer(pixelFormat: .bgra8Unorm, store: store),
        let img = r.renderThumbnail(preset: colour.preset, source: colour.source, width: 64, height: 40) {
@@ -1238,6 +1309,146 @@ do {
         check(prepared.count == 1, String(format: "%@: renderer + render %.0f ms, HEIC write %.0f ms, %d KB",
                                           name, tRender * 1000, (total - tRender) * 1000, bytes / 1024))
     }
+}
+
+// MARK: Lyrics across the wallpaper's span, with "Show on" off for one of its displays
+
+print("lyrics across a span")
+do {
+    func panel(_ key: String, _ x: CGFloat) -> SpanDisplay {
+        SpanDisplay(key: key, frame: CGRect(x: x, y: 0, width: 2560, height: 1440), pixels: CGSize(width: 5120, height: 2880), scale: 2,
+                    physicalMM: CGSize(width: 597, height: 336), rotation: 0, isMain: x == 0, mirrorOf: nil, name: key)
+    }
+    let desk = [panel("A", 0), panel("B", 2560), panel("C", 5120)]
+    var lib = DefaultPresets.makeLibrary(), setup = DisplaySetup(displays: ["A", "B", "C"], names: [:])
+    _ = setup.span(["A", "B", "C"], style: lib.presets[1].id)
+    lib.displaySetups = [setup]
+    let plans = SpanHosting.plan(lib, displays: desk)
+    var ly = LyricsSpec()
+    ly.whileUnlocked = true
+    check(plans.count == 3 && WallpaperPick.lyricsSpans(plans, lyrics: ly, displays: desk) == plans, "shown on every display: the span as it is")
+    ly.hiddenDisplays = ["C"]
+    let two = WallpaperPick.lyricsSpans(plans, lyrics: ly, displays: desk)
+    let a = two["A"]?.layout.lyricsCanvas(for: "A"), b = two["B"]?.layout.lyricsCanvas(for: "B")
+    check(a != nil && a?.size == b?.size && abs((a?.part.width ?? 0) + (b?.part.width ?? 0) - (a?.size.width ?? -9)) < 2,
+          "off on C: A and B hold all the words between them")
+    check(two["A"]?.slice == plans["A"]?.slice, "…the picture's own parts stay as they were")
+    ly.hiddenDisplays = ["B", "C"]
+    check(WallpaperPick.lyricsSpans(plans, lyrics: ly, displays: desk)["A"] == nil, "off on B and C: A has the words to itself")
+    ly.whileUnlocked = false
+    check(WallpaperPick.lyricsSpans(plans, lyrics: ly, displays: desk) == plans, "no lyrics on the desktop's own windows: Show on doesn't apply")
+}
+
+// MARK: Films and video: who plays, and for how long
+
+print("films and video")
+do {
+    let store = SharedStore(role: .app)
+    let film = "butterflies-4b8d2e6f"
+    var inst = EffectInstance(.custom)
+    inst.custom = CustomSceneRef(id: film)
+    let filmStyle = Preset(name: "Film", effects: [inst]), chrome = Preset(name: "Chrome", effects: [EffectInstance(.liquidChrome)])
+    func player(_ f: CustomFilm?) -> VideoSource? {
+        f.flatMap { Mirror(reflecting: $0).descendant("current", "some", "video", "some") as? VideoSource }
+    }
+    guard let r = MetalRenderer(pixelFormat: .bgra8Unorm, store: store) else { fatalError("no GPU") }
+    r.waitsForScenePipelines = true
+    r.apply(filmStyle, source: SourceSpec())
+    _ = r.renderFrame(width: 160, height: 100)
+    weak var playing = r.customLink.film(film)
+    check(player(playing)?.isPaused == false, "a film on screen plays")
+    r.transition(to: chrome, source: SourceSpec(), duration: 0.3)
+    _ = r.renderFrame(width: 160, height: 100)
+    check(playing != nil, "…also while it fades out")
+    Thread.sleep(forTimeInterval: 0.35)
+    for _ in 0..<2 { autoreleasepool { _ = r.renderFrame(width: 160, height: 100) } }
+    check(playing == nil, "another style: its player is let go once the fade is over")
+    // The same on a display whose frames another one's renderer draws (twins): it began the fade.
+    r.apply(filmStyle, source: SourceSpec())
+    _ = r.renderFrame(width: 160, height: 100)
+    playing = r.customLink.film(film)
+    r.transition(to: chrome, source: SourceSpec(), duration: 0.3)
+    _ = r.renderFrame(width: 160, height: 100)
+    Thread.sleep(forTimeInterval: 0.35)
+    autoreleasepool { _ = r.mirrorDrawable(for: CAMetalLayer()) }
+    check(playing == nil, "…also on a display that only shows another one's frames")
+    // A film picked while held (Low Power Mode, Pause).
+    r.setMediaPaused(true)
+    r.apply(filmStyle, source: SourceSpec())
+    _ = r.renderFrame(width: 160, height: 100, settled: true)
+    check(player(r.customLink.film(film))?.isPaused == true, "a film picked while the wallpaper holds doesn't start playing")
+    r.setMediaPaused(false)
+    check(player(r.customLink.film(film))?.isPaused == false, "…and plays when it goes on")
+    // Stills (thumbnails, exports): the last film drawn only.
+    guard let off = MetalRenderer(pixelFormat: .bgra8Unorm, store: store) else { fatalError("no GPU") }
+    _ = off.renderThumbnail(preset: filmStyle, source: SourceSpec(), width: 160, height: 100)
+    weak var drawn = off.customLink.film(film)
+    check(drawn != nil && player(drawn) == nil, "a still of a film plays nothing")
+    autoreleasepool { _ = off.renderThumbnail(preset: chrome, source: SourceSpec(), width: 160, height: 100) }
+    check(drawn == nil, "…and the next style's lets it go")
+
+    // The shared video source, behind a scene that never shows it.
+    let clip = CustomScenes.builtInPackageDir(id: film)!.appendingPathComponent("clips/day.mov")
+    try? FileManager.default.createDirectory(at: store.mediaDir, withIntermediateDirectories: true)
+    try? FileManager.default.copyItem(at: clip, to: store.mediaDir.appendingPathComponent("clip.mov"))
+    var video = SourceSpec()
+    video.kind = .video
+    video.mediaFilename = "clip.mov"
+    let look = Preset(name: "Look", effects: [EffectInstance(.halftone)])
+    func source() -> VideoSource? { Mirror(reflecting: r).descendant("media", "some") as? VideoSource }
+    r.apply(chrome, source: video)
+    let until = Date().addingTimeInterval(10)
+    repeat {
+        _ = r.renderFrame(width: 160, height: 100)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    } while source()?.isPaused == false && Date() < until
+    check(source()?.isPaused == true && source()?.hasFrame == true, "a video no style on screen shows rests, a frame ready")
+    r.apply(look, source: video)
+    _ = r.renderFrame(width: 160, height: 100)
+    check(source()?.isPaused == false, "a look that shows it: it plays")
+    r.setMediaPaused(true)
+    check(source()?.isPaused == true, "held: it rests")
+    r.setMediaPaused(false)
+    // A style file with a fill mode there isn't.
+    video.fillMode = Int.max
+    r.apply(look, source: video)
+    let odd = r.renderFrame(width: 160, height: 100)
+    video.fillMode = -7
+    check(odd != nil && r.renderThumbnail(preset: look, source: video, width: 160, height: 100) != nil, "an unknown fill mode draws (as Fill)")
+
+    // Stills of a video (Exporter).
+    var lib = DefaultPresets.makeLibrary()
+    lib.source = video
+    lib.source.fillMode = 1
+    func still(_ p: Preset) -> CGImage? { Exporter.renderImage(preset: p, library: lib, store: store, width: 160, height: 100, time: 2) }
+    check(still(look) != nil, "a still of a video look")
+    try? Data([1, 2, 3]).write(to: store.mediaDir.appendingPathComponent("bad.mov"))
+    lib.source.mediaFilename = "bad.mov"
+    check(still(look) == nil, "a video that gives no frame: no still, rather than the gradient")
+    check(still(chrome) != nil, "…a scene doesn't need it")
+    lib.source.mediaFilename = "gone.mov"
+    check(still(look) != nil, "a video whose file is gone: the gradient, as live")
+}
+
+// MARK: Exporter: which old desktop pictures go
+
+print("old desktop pictures")
+do {
+    let dir = tmp.appendingPathComponent("Wallpapers"), fm = FileManager.default
+    try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    let day = 86_400.0, now = Date()
+    for n in 1...40 {
+        let f = dir.appendingPathComponent("Style-\(n) day.png")
+        fm.createFile(atPath: f.path, contents: Data([1]))
+        try? fm.setAttributes([.modificationDate: now.addingTimeInterval(-(Double(n) * 2 - 1) * day)], ofItemAtPath: f.path)
+    }
+    let onRecord = URL(string: dir.appendingPathComponent("Style-39 day.png").absoluteString)!     // (a saved original, as macOS spells it)
+    Exporter.cleanOldWallpapers(in: dir, keeping: [onRecord], now: now)
+    var left = Set((try? fm.contentsOfDirectory(atPath: dir.path)) ?? [])
+    check(left == Set((1...24).map { "Style-\($0) day.png" } + ["Style-39 day.png"]), "kept: the newest 24, and one a display gets back later (\(left.count))")
+    Exporter.cleanOldWallpapers(in: dir, keeping: [], newest: 2, now: now)
+    left = Set((try? fm.contentsOfDirectory(atPath: dir.path)) ?? [])
+    check(left == Set((1...15).map { "Style-\($0) day.png" }), "kept: anything made in the last 30 days (\(left.count))")
 }
 
 print(failures == 0 ? "all checks passed" : "\(failures) FAILED")

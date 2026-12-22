@@ -830,7 +830,8 @@ struct RateRangeSlider: View {
                         .offset(x: from - (lo == nil ? knob / 2 : 0))
                         .padding(.leading, lo == nil ? knob / 2 : 0)
                     }
-                    if let lo { thumb(.lower).position(x: x(lo), y: knobHeight / 2) }
+                    // (with the limit at the first stop there is no lower one to drag to)
+                    if let lo, upper > 0 { thumb(.lower).position(x: x(lo), y: knobHeight / 2) }
                     thumb(.upper).position(x: x(upper), y: knobHeight / 2)
                 }
                 .frame(height: knobHeight)
@@ -910,13 +911,13 @@ struct RateRangeSlider: View {
     private func move(_ h: Handle, to i: Int) {
         switch h {
         case .upper:
-            let lowest = lower == nil ? 0 : 1
+            let lowest = lower == nil ? 0 : min(1, upper)
             let v = min(max(i, lowest), count - 1)
             guard v != upper else { return }
             upper = v
             tick()
         case .lower:
-            guard let lower else { return }
+            guard let lower, upper > 0 else { return }
             let v = min(max(i, 0), upper - 1)
             guard v != lower.wrappedValue else { return }
             lower.wrappedValue = v

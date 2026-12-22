@@ -195,6 +195,8 @@ final class WallpaperController: ObservableObject {
 
     private weak var model: AppModel?
     private var settingsURL: URL?
+    /// The last save of `settings` didn't reach the disk (lockPictureNow tries again).
+    private var settingsUnsaved = false
     private var hosts: [CGDirectDisplayID: WallpaperHost] = [:]
     private let power = WallpaperPowerMonitor()
     private var observers: [NSObjectProtocol] = []
@@ -480,7 +482,7 @@ final class WallpaperController: ObservableObject {
         guard s != settings else { return }
         let old = settings
         settings = s
-        if let url = settingsURL { s.save(to: url) }
+        if let url = settingsURL { settingsUnsaved = !s.save(to: url) }
         syncLibraryTimeBase()
         if s.lockScreen != old.lockScreen || s.enabled != old.enabled || s.presetID != old.presetID
             || s.followsScreensaver != old.followsScreensaver || s.displayStyles != old.displayStyles {
@@ -760,6 +762,8 @@ final class WallpaperController: ObservableObject {
         scheduleSlotTimer()
         updateMusicOverlays(animated: true)
         updateMusicSubscription()
+        // Power Saving's frame rate while plugged in: a running wallpaper follows it at once.
+        if model?.library.frameRate != pacedFrameRate { reevaluate() }
     }
 
     /// Push each display's style + the shared source to the render thread (only when something
@@ -921,6 +925,7 @@ final class WallpaperController: ObservableObject {
         let shown = placedKey.map { resolve(nil, musicSpec(ms, display: $0)) } ?? .none
         var musicSpans: [CGDirectDisplayID: SpanSlice] = [:]
         var unspanned: Set<CGDirectDisplayID> = []
+        let wordSpans = WallpaperPick.lyricsSpans(spanPlans, lyrics: ms.lyricsSettings, displays: displays)
         for h in hosts.values {
             let spec = musicSpec(ms, display: h.key)
             specs[h.displayID] = spec
@@ -931,7 +936,9 @@ final class WallpaperController: ObservableObject {
             //  the foreground sits on one member; music placed on one display is that display's
             //  alone, its backdrop its own picture unless the others continue it, #9)
             let plan = role.hostPlan(own: resolve(style, spec), shown: shown, placed: placedKey != nil, others: others,
-                                     legacyScene: style?.musicScene != nil) { SpanHosting.presentation($0, key: h.key, plans: spanPlans) }
+                                     legacyScene: style?.musicScene != nil) {
+                SpanHosting.presentation($0, key: h.key, plans: $0.overlay == .lyrics ? wordSpans : spanPlans)
+            }
             var p = plan.presentation
             // "Show on <display>" off: no lyrics on that desktop, whichever of us would draw them.
             if p.overlay == .lyrics, let k = h.key, ms.lyricsSettings.showsWhileUnlocked, !ms.lyricsSettings.shows(onDisplay: k) { p = .none }
@@ -962,7 +969,7 @@ final class WallpaperController: ObservableObject {
         for h in hosts.values {
             let mode = next[h.displayID]?.overlay ?? .hidden
             let canvas = mode == .lyrics && placedKey == nil
-                ? h.key.flatMap { spanPlans[$0]?.layout.lyricsCanvas(for: $0, insets: SpanLayout.edges(desktop: true)) } : nil
+                ? h.key.flatMap { wordSpans[$0]?.layout.lyricsCanvas(for: $0, insets: SpanLayout.edges(desktop: true)) } : nil
             h.setMusic(mode: mode, canvas: canvas, music: musicSnapshot,
                        settings: specs[h.displayID] ?? ms, animated: animated)
         }
@@ -1034,8 +1041,12 @@ final class WallpaperController: ObservableObject {
         return Date().timeIntervalSince(since) < Self.coverGrace
     }
 
+    /// The library's frame rate limit the wallpaper last ran by (libraryChanged).
+    private var pacedFrameRate: Int?
+
     /// Re-decide what runs, and hand the decision to the render thread as one snapshot.
     private func reevaluate(forceDraw: Bool = false) {
+        pacedFrameRate = model?.library.frameRate
         guard settings.enabled, !hosts.isEmpty else { power.activityRests = true; return }
         let hard = hardPauseReason
         let visible = Set(hosts.values.filter(isVisible).map(\.displayID))
@@ -1077,6 +1088,7 @@ final class WallpaperController: ObservableObject {
                 configure(h)
                 force = true
             }
+            if still != nil, let preset { profile = WallpaperPacing.held(profile, for: preset) }
             pacing[id] = .init(profile: profile, fps: targetFPS(preset, display: h.key),
                                stepFPS: preset.flatMap(WallpaperPacing.steppedFPS))
         }
@@ -1136,7 +1148,7 @@ final class WallpaperController: ObservableObject {
         var lat: Double?
         var lon: Double?
     }
-    /// The last still set on each display, and what it was drawn from.
+    /// The last still set for each record (DesktopStills.recordKey), and what it was drawn from.
     private var lastStills: [String: (from: StillSource, picture: SavedDesktopPicture)] = [:]
     /// The last line logged for each display (one line per display per change).
     private var lastStillLog: [String: String] = [:]
@@ -1172,6 +1184,8 @@ final class WallpaperController: ObservableObject {
         return Set(hosts.values.compactMap(\.key))
     }
 
+    private var stillPhase: DesktopStills.Phase { running && power.state.screenLocked ? .locked : .awake }
+
     /// The connected screens as DesktopStills sees them.
     private func stillScreens(_ pic: LockScreenPicture) -> [DesktopStills.Screen] {
         let covered = coveredKeys()
@@ -1199,21 +1213,33 @@ final class WallpaperController: ObservableObject {
         let s = power.state
         // Low Power Mode: still one frame at each lock and change, but no clock-driven refreshes.
         if reason == "timer", s.lowPowerMode { return }
-        let phase: DesktopStills.Phase = running && s.screenLocked ? .locked : .awake
+        let phase = stillPhase
         let screens = stillScreens(pic)
         var saved = settings.savedDesktopPictures
         let actions = DesktopStills.plan(screens, saved: saved, phase: phase)
         let before = saved
         if actions.contains(where: { if case .restore = $0 { return true }; return false }) { lockGeneration += 1 }
         // Records and restores (records stay: another Space may still show our still).
-        let (stillKeys, outcomes) = pic.apply(actions, saved: &saved)
+        var (stillKeys, outcomes) = pic.apply(actions, saved: &saved)
         if saved != settings.savedDesktopPictures { update { $0.savedDesktopPictures = saved } }
         // Only files no Space can still show go (LockScreenPicture.collectGarbage).
-        let gone = pic.collectGarbage(keep: Set(saved.keys).union(screens.map(\.key)),
+        let files = DesktopStills.files(saved)
+        let gone = pic.collectGarbage(keep: files.keep.union(screens.map(\.key)), drop: files.drop,
                                       shown: Set(screens.compactMap { $0.shown?.url }))
         if !gone.isEmpty { log("desktop stills: deleted \(gone.count) old file(s)") }
         let byKey = Dictionary(screens.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
-        func recorded(_ k: String) -> (Bool, Bool) { (saved[k] != nil, saved[k] != nil && saved[k] != before[k]) }
+        // The records aren't on disk: replaced now, the user's own picture couldn't come back after
+        // a crash. Those screens keep it until a save goes through.
+        if settingsUnsaved, let url = settingsURL { settingsUnsaved = !settings.save(to: url) }
+        if settingsUnsaved {
+            for k in stillKeys where byKey[k]?.shownIsOurs != true { outcomes[k] = "own picture (couldn't save it on record)" }
+            stillKeys.removeAll { outcomes[$0] != nil }
+        }
+        let records = Dictionary(screens.map { ($0.key, DesktopStills.recordKey($0, saved: saved)) }, uniquingKeysWith: { a, _ in a })
+        func recorded(_ k: String) -> (Bool, Bool) {
+            guard let r = records[k] ?? nil else { return (false, false) }
+            return (true, before[r] == nil)
+        }
         for s in screens where !stillKeys.contains(s.key) {
             let (r, n) = recorded(s.key)
             logStill(s, phase: phase, recorded: r, newRecord: n, outcomes[s.key] ?? "own picture")
@@ -1257,7 +1283,8 @@ final class WallpaperController: ObservableObject {
             let src = StillSource(preset: style, source: sourceOf(key), span: plans[key]?.slice,
                                   lat: library.locationLat, lon: library.locationLon)
             let (r, n) = recorded(key)
-            if !fresh, let last = lastStills[key], last.from == src, let url = URL(string: last.picture.url),
+            let record = (records[key] ?? nil) ?? key      // whose files it goes into
+            if !fresh, let last = lastStills[record], last.from == src, let url = URL(string: last.picture.url),
                FileManager.default.fileExists(atPath: url.path) {
                 if screen.shown?.url == last.picture.url {
                     logStill(screen, phase: phase, recorded: r, newRecord: n, "still kept (\(style.name))")
@@ -1270,11 +1297,11 @@ final class WallpaperController: ObservableObject {
             }
             toRender.append(px)
             // Its other file: not the one on screen, nor (if it can) the one it showed last.
-            let slot = pic.slot(for: key, avoiding: [screen.shown?.url, lastStills[key]?.picture.url])
+            let slot = pic.slot(for: record, avoiding: [screen.shown?.url, lastStills[record]?.picture.url])
             slots[key] = slot
             // Rewriting the file the cache points at: the cache no longer says what's in it.
-            if let last = lastStills[key], URL(string: last.picture.url)?.lastPathComponent == slot.lastPathComponent {
-                lastStills[key] = nil
+            if let last = lastStills[record], URL(string: last.picture.url)?.lastPathComponent == slot.lastPathComponent {
+                lastStills[record] = nil
             }
             styles[key] = style
             from[key] = src
@@ -1300,22 +1327,29 @@ final class WallpaperController: ObservableObject {
             }
             DispatchQueue.main.async {
                 guard let self, gen == self.lockGeneration, self.settings.enabled else { return }
-                // Only displays that still want one (the wallpaper may have gone off on one meanwhile).
-                let wanted = Set(self.stillScreens(pic).filter { DesktopStills.wantsStill($0, phase: phase) }.map(\.key))
+                // Only displays that still want one (the wallpaper may have gone off on one, or the
+                // Mac locked meanwhile), and still show what was planned for: another Space, or a
+                // picture just picked, is planned for first (its own picture on record).
+                let phase = self.stillPhase
+                var wanted = Set<String>(), changed = false
+                for s in self.stillScreens(pic) where DesktopStills.wantsStill(s, phase: phase) {
+                    guard let planned = byKey[s.key] else { continue }
+                    if s.shown == planned.shown { wanted.insert(s.key) } else { changed = true }
+                }
+                if changed, self.lockWork == nil { self.syncLockPicture("changed", after: 1) }
                 let keep = prepared.compactMap { p -> LockScreenPicture.Prepared? in
                     let keys = p.screens.filter(wanted.contains)
                     return keys.isEmpty ? nil : .init(url: p.url, screens: keys)
                 }
                 let done = Set(pic.set(keep))
                 let ms = (CACurrentMediaTime() - t0) * 1000
-                let saved = self.settings.savedDesktopPictures
                 for p in keep {
                     let picture = LockScreenPicture.picture(p.url)
                     for key in p.screens {
                         guard let screen = byKey[key] else { continue }
-                        let ok = done.contains(key)
-                        if ok, let src = from[key] { self.lastStills[key] = (src, picture) }
-                        self.logStill(screen, phase: phase, recorded: saved[key] != nil, newRecord: false,
+                        let ok = done.contains(key), record = records[key] ?? nil
+                        if ok, let src = from[key] { self.lastStills[record ?? key] = (src, picture) }
+                        self.logStill(screen, phase: phase, recorded: record != nil, newRecord: false,
                                       ok ? String(format: "still set (%@, %@, rendered in %.0f ms)", styles[key]?.name ?? "?", reason, ms)
                                          : "still NOT set (macOS refused)", always: true)
                     }
@@ -1343,7 +1377,8 @@ final class WallpaperController: ObservableObject {
         if saved != settings.savedDesktopPictures { update { $0.savedDesktopPictures = saved } }
         for s in screens {
             let kept = DesktopStills.wantsStill(s, phase: .quitting)
-            logStill(s, phase: .quitting, recorded: saved[s.key] != nil, newRecord: saved[s.key] != nil && saved[s.key] != before[s.key],
+            let record = DesktopStills.recordKey(s, saved: saved)
+            logStill(s, phase: .quitting, recorded: record != nil, newRecord: record.map { before[$0] == nil } ?? false,
                      outcomes[s.key] ?? (kept ? "still kept (lock screen picture)" : "own picture"), always: true)
         }
     }

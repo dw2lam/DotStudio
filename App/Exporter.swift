@@ -19,17 +19,21 @@ enum Exporter {
     }
 
     /// Render one frame of `preset` at `width`×`height` pixels, offscreen.
-    /// Video sources capture a frame ~1s in (same as sidebar thumbnails).
+    /// Video sources capture a frame ~1s in (same as sidebar thumbnails); nil when the video
+    /// gives none (never the gradient in its place).
+    /// - videoFrame: that frame, when the caller has it already.
     static func renderImage(preset: Preset, library: Library, store: SharedStore,
-                            width: Int, height: Int, time: Float, span: SpanSlice? = nil) -> CGImage? {
+                            width: Int, height: Int, time: Float, span: SpanSlice? = nil,
+                            videoFrame: CGImage? = nil) -> CGImage? {
         guard let renderer = MetalRenderer(pixelFormat: .bgra8Unorm, store: store) else { return nil }
         renderer.span = span   // a spanned display's still: its part of the span (#5)
         if let la = library.locationLat, let lo = library.locationLon {
             renderer.location = (la, lo)
         }
         var override: MTLTexture?
-        if library.source.kind == .video, let name = library.source.mediaFilename {
-            override = videoPoster(url: store.mediaURL(name), device: renderer.device)
+        if let url = video(for: preset, library: library, store: store) {
+            guard let frame = videoFrame ?? grabFrame(url) else { return nil }
+            override = texture(frame, device: renderer.device)
         }
         return renderer.renderThumbnail(preset: preset, source: library.source,
                                         width: width, height: height,
@@ -59,6 +63,13 @@ enum Exporter {
         let stamp = ISO8601DateFormatter().string(from: Date())
             .replacingOccurrences(of: ":", with: "-")
 
+        // The video's frame once for every display: a slow file is waited for once.
+        var frame: CGImage?
+        if let url = video(for: preset, library: library, store: store) {
+            frame = grabFrame(url)
+            if frame == nil { throw ExportError.renderFailed }
+        }
+
         // Render one image per distinct resolution, then assign per screen.
         var rendered: [String: URL] = [:]
         var newFiles: [URL] = []
@@ -67,7 +78,7 @@ enum Exporter {
             let key = "\(w)x\(h)"
             if rendered[key] == nil {
                 guard let cg = renderImage(preset: preset, library: library, store: store,
-                                           width: w, height: h, time: time),
+                                           width: w, height: h, time: time, videoFrame: frame),
                       let data = pngData(cg) else { throw ExportError.renderFailed }
                 let url = dir.appendingPathComponent("\(sanitized(preset.name))-\(stamp)-\(key).png")
                 try data.write(to: url, options: .atomic)
@@ -76,7 +87,11 @@ enum Exporter {
             }
             try NSWorkspace.shared.setDesktopImageURL(rendered[key]!, for: screen, options: [:])
         }
-        cleanOldWallpapers(in: dir, keeping: Set(newFiles.map(\.lastPathComponent)))
+        // What the desktops show now, and what DotStudio puts back later (its live wallpaper's
+        // records: a display that is unplugged, another Space).
+        let shown = NSScreen.screens.compactMap { NSWorkspace.shared.desktopImageURL(for: $0) }
+        let saved = WallpaperSettings.load(from: store.baseDir.appendingPathComponent("wallpaper.json")).savedDesktopPictures
+        cleanOldWallpapers(in: dir, keeping: newFiles + shown + saved.values.compactMap { URL(string: $0.url) })
     }
 
     /// Export the preset as a PNG via a save panel, rendered at the main
@@ -103,18 +118,21 @@ enum Exporter {
             .appendingPathComponent("DotStudio/Wallpapers", isDirectory: true)
     }
 
-    /// Drop wallpapers from previous invocations so the folder doesn't grow
-    /// forever. The files currently referenced by the desktop are kept.
-    private static func cleanOldWallpapers(in dir: URL, keeping current: Set<String>) {
+    /// Drop wallpapers from previous invocations so the folder doesn't grow forever. Another
+    /// Space, or a display that isn't connected, may still show one and can't be asked: only those
+    /// neither in `keeping`, nor among the `newest`, nor younger than `window` go.
+    static func cleanOldWallpapers(in dir: URL, keeping: [URL], newest: Int = 24,
+                                   window: TimeInterval = 30 * 86_400, now: Date = Date()) {
         let fm = FileManager.default
-        guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
-        let inUse = Set(NSScreen.screens.compactMap {
-            NSWorkspace.shared.desktopImageURL(for: $0)?.lastPathComponent
-        })
-        for f in files where f.pathExtension == "png"
-            && !current.contains(f.lastPathComponent)
-            && !inUse.contains(f.lastPathComponent) {
-            try? fm.removeItem(at: f)
+        guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
+        func modified(_ f: URL) -> Date {
+            (try? f.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? now
+        }
+        let names = Set(keeping.map(\.lastPathComponent))
+        let dated = files.filter { $0.pathExtension == "png" }.map { (url: $0, at: modified($0)) }.sorted { $0.at > $1.at }
+        for f in dated.dropFirst(newest)
+            where now.timeIntervalSince(f.at) > window && !names.contains(f.url.lastPathComponent) {
+            try? fm.removeItem(at: f.url)
         }
     }
 
@@ -123,9 +141,17 @@ enum Exporter {
         return name.components(separatedBy: bad).joined(separator: "-")
     }
 
+    /// The video a still of `preset` shows a frame of; nil when it shows none (a scene covers the
+    /// source), or its file is gone (the gradient, as live).
+    private static func video(for preset: Preset, library: Library, store: SharedStore) -> URL? {
+        guard library.source.kind == .video, !preset.isScene, let name = library.source.mediaFilename else { return nil }
+        let url = store.mediaURL(name)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
     /// Grab a frame ~1s into a video, synchronously (export is a one-shot,
-    /// user-initiated action; waiting briefly is fine).
-    private static func videoPoster(url: URL, device: MTLDevice) -> MTLTexture? {
+    /// user-initiated action; waiting briefly is fine). nil: none within 5 s.
+    private static func grabFrame(_ url: URL) -> CGImage? {
         let gen = AVAssetImageGenerator(asset: AVURLAsset(url: url))
         gen.appliesPreferredTrackTransform = true
         var poster: CGImage?
@@ -134,8 +160,14 @@ enum Exporter {
             poster = cg
             sem.signal()
         }
-        _ = sem.wait(timeout: .now() + 5)
-        guard let cg = poster else { return nil }
+        guard sem.wait(timeout: .now() + 5) == .success else {
+            gen.cancelAllCGImageGeneration()       // (`poster` is the callback's until it signals)
+            return nil
+        }
+        return poster
+    }
+
+    private static func texture(_ cg: CGImage, device: MTLDevice) -> MTLTexture? {
         // Match ImageSource's loader options so the export renders identically.
         let loader = MTKTextureLoader(device: device)
         let opts: [MTKTextureLoader.Option: Any] = [

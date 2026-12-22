@@ -202,6 +202,7 @@ final class VideoSource: MediaSource {
     func setPaused(_ paused: Bool) {
         if paused { player.pause() } else { player.play() }
     }
+    var isPaused: Bool { player.rate == 0 }
 
     /// The output on `item` (each looping copy has its own; one is added if a copy shows up late).
     private func output(for item: AVPlayerItem) -> AVPlayerItemVideoOutput {
@@ -237,6 +238,8 @@ final class VideoSource: MediaSource {
 
     private var lastTexture: MTLTexture?
     private var lastCVTexture: CVMetalTexture?
+    /// A frame has come (currentTexture returns one from here on, paused or not).
+    var hasFrame: Bool { lastTexture != nil }
 
     /// The newest frame as its YCbCr planes (a VideoSource made with a bi-planar pixel format),
     /// or the last one while no new frame is due.

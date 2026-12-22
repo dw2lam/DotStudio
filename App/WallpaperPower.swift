@@ -142,9 +142,9 @@ struct WallpaperSettings: Codable, Equatable {
     /// desktop picture macOS shows there (LockScreenPicture).
     var lockScreen = false
     /// Each screen's own desktop picture from before DotStudio set a still (keyed by display
-    /// UUID), put back where a still isn't wanted (DesktopStills). Kept after a restore: desktop
-    /// pictures are per Space, and a Space still showing our still gets it back when it becomes
-    /// active.
+    /// UUID; a display's further pictures by DesktopStills.nextKey), put back where a still isn't
+    /// wanted (DesktopStills). Kept after a restore: desktop pictures are per Space, and a Space
+    /// still showing our still gets its own back when it becomes active.
     var savedDesktopPictures: [String: SavedDesktopPicture] = [:]
     /// A style of its own on some displays (keyed by display UUID — Shared/DisplayPins.swift);
     /// the rest play `presetID`. Ignored while following the screensaver, where each display
@@ -218,10 +218,13 @@ struct WallpaperSettings: Codable, Equatable {
         return s
     }
 
-    func save(to url: URL) {
+    /// Returns whether it is on disk (a full disk, a folder that can't be written).
+    @discardableResult
+    func save(to url: URL) -> Bool {
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? enc.encode(self) { try? data.write(to: url, options: .atomic) }
+        guard let data = try? enc.encode(self) else { return false }
+        return (try? data.write(to: url, options: .atomic)) != nil
     }
 }
 
@@ -293,6 +296,22 @@ enum WallpaperPick {
     }
 }
 
+extension WallpaperPick {
+    /// The spans as the wallpaper's lyrics cross them: without the displays "Show on" keeps the
+    /// words off, the others lay them out among themselves (as LyricsWindows.canvases does for its
+    /// windows). One left has them to itself: no plan. A display kept off keeps its own plan.
+    static func lyricsSpans(_ plans: [String: SpanHostPlan], lyrics: LyricsSpec, displays: [SpanDisplay]) -> [String: SpanHostPlan] {
+        guard lyrics.showsWhileUnlocked, plans.keys.contains(where: { !lyrics.shows(onDisplay: $0) }) else { return plans }
+        let here = displays.filter { lyrics.shows(onDisplay: $0.key) }
+        var out = plans
+        for (key, plan) in plans where lyrics.shows(onDisplay: key) {
+            guard let layout = SpanGeometry.solve(plan.group, displays: here) else { out[key] = nil; continue }
+            out[key]?.layout = layout
+        }
+        return out
+    }
+}
+
 /// A screen's desktop picture as macOS had it (NSWorkspace.desktopImageURL + desktopImageOptions).
 struct SavedDesktopPicture: Codable, Equatable {
     /// The file URL (absoluteString).
@@ -302,6 +321,13 @@ struct SavedDesktopPicture: Codable, Equatable {
     var allowClipping: Bool?
     /// sRGB red, green, blue, alpha.
     var fillColor: [Double]?
+
+    /// The same picture shown the same way. (A colour macOS hands back can be off in the last digits.)
+    func isSame(as o: SavedDesktopPicture) -> Bool {
+        guard url == o.url, scaling == o.scaling, allowClipping == o.allowClipping else { return false }
+        let a = fillColor ?? [], b = o.fillColor ?? []
+        return a.count == b.count && zip(a, b).allSatisfy { abs($0 - $1) < 0.002 }
+    }
 }
 
 // MARK: - System conditions
@@ -598,6 +624,16 @@ enum WallpaperPacing {
             if burst > 0, wall.truncatingRemainder(dividingBy: period) < burst { return .continuous(fps: fps) }
             return .after(untilBoundary(1))
         }
+    }
+
+    /// A held style's profile: a clock whose seconds hand sweeps (it runs as motion) turns over
+    /// once a minute like every other clock, so a hold never leaves the wrong time up. The scene
+    /// clocks people made (Custom Scenes that read the clock) likewise.
+    static func held(_ profile: Profile, for preset: Preset) -> Profile {
+        guard profile == .motion else { return profile }
+        let first = preset.effects.first(where: \.enabled)?.kind
+        guard first == .dialClock || first == .watchClock || preset.customUses("clock") else { return profile }
+        return .clock(period: 60, burst: 0)
     }
 
     /// Whether a still of the style goes stale with the time of day: a clock, the live weather,
