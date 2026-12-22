@@ -59,11 +59,12 @@ final class SignalService: ObservableObject {
     private var tick: Timer?
     private var fileTick: Timer?
     private var next: [UUID: DispatchWorkItem] = [:]
+    /// When each of `next` is due (the timers stand still while the Mac sleeps).
+    private var due: [UUID: Date] = [:]
     private var failures: [UUID: Int] = [:]
     private var inFlight: Set<UUID> = []
     private var fetchLog: [Date] = []
     private var fileStamps: [UUID: FileStamp?] = [:]
-    private var lastWrite: Date = .distantPast
     private var writtenState: SignalState?
     private var fileURL: URL? { model.map { $0.store.baseDir.appendingPathComponent(SignalState.fileName) } }
     private var store: URL? { model?.store.baseDir }
@@ -92,7 +93,17 @@ final class SignalService: ObservableObject {
         started = true
         SignalKeychain.pruneOrphans(keep: Set((model?.library.signals ?? []).map(\.id)))
         SignalKeys.adopt(model?.library.signals ?? [], in: keys)
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
+            .receive(on: DispatchQueue.main).sink { [weak self] _ in self?.woke() }.store(in: &subs)
         libraryChanged()
+    }
+
+    /// Back from sleep. The timers stood still, so the lease may have run out and the readings may
+    /// be old: decide at once, and fetch what came due meanwhile (a few seconds for the network).
+    private func woke() {
+        guard started, !demo, isActive else { return }
+        for id in next.keys { schedule(id, after: max(due[id]?.timeIntervalSinceNow ?? 0, 5)) }
+        evaluate()
     }
 
     /// Offscreen UI shots: show these values and statuses; never fetch.
@@ -201,6 +212,7 @@ final class SignalService: ObservableObject {
             self?.fetch(id)
         }
         next[id] = work
+        due[id] = Date().addingTimeInterval(max(seconds, 0))
         DispatchQueue.main.asyncAfter(deadline: .now() + max(seconds, 0), execute: work)
     }
 
@@ -401,10 +413,9 @@ final class SignalService: ObservableObject {
         let decision = RuleEngine.decide(rules: lib.rules ?? [], styles: Set(lib.presets.map(\.id)),
                                          values: { values.value($0, at: now) }, range: { lib.signalInfo($0)?.range },
                                          isNight: Playback.isNight(lib), previous: state.rule, now: now)
-        let changed = decision.id != state.rule?.id
-        if changed || state.rule == nil || now.timeIntervalSince(lastWrite) >= SignalState.leaseRefresh {
-            state.rule = decision
-        }
+        var s = state
+        let changed = s.take(decision, at: now)
+        if s != state { state = s }
         write(now: now)
         if changed {
             Breadcrumbs.note("When rule: \(decision.id.flatMap { id in lib.rules?.first { $0.id == id }?.name } ?? "none")")
@@ -414,11 +425,9 @@ final class SignalService: ObservableObject {
 
     private func write(now: Date) {
         guard let url = fileURL else { return }
+        // Only what changed (the lease does, every 10 minutes).
+        if let writtenState, state.saysTheSame(as: writtenState) { return }
         var s = state
-        // Compare without the timestamp: write only what changed (or the lease refresh).
-        s.writtenAt = writtenState?.writtenAt
-        let due = now.timeIntervalSince(lastWrite) >= SignalState.leaseRefresh
-        guard s != writtenState || due else { return }
         s.writtenAt = now.timeIntervalSince1970
         let enc = JSONEncoder()
         enc.outputFormatting = [.sortedKeys]
@@ -426,7 +435,6 @@ final class SignalService: ObservableObject {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try enc.encode(s).write(to: url, options: .atomic)
             writtenState = s
-            lastWrite = now
         } catch {
             Breadcrumbs.note("signal-values.json: couldn't write (\((error as NSError).code))")
         }

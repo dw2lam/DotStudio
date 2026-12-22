@@ -234,6 +234,12 @@ struct RuleLease: Codable, Equatable {
     var since: Double
     /// Hosts ignore the lease after this (the app refreshes it every 10 minutes).
     var validUntil: Double
+
+    /// 10 of its 30 minutes are used up (or the clock was set back): time for a new one.
+    func needsRenewal(at now: Date) -> Bool {
+        let left = validUntil - now.timeIntervalSince1970
+        return left <= SignalState.leaseSeconds - SignalState.leaseRefresh || left > SignalState.leaseSeconds + 60
+    }
 }
 
 /// <store>/signal-values.json — CONTRACT between the app (writer) and every host (readers).
@@ -264,6 +270,26 @@ struct SignalState: Codable, Equatable {
     func activeRuleID(at now: Date) -> UUID? {
         guard let r = rule, let id = r.id, r.validUntil > now.timeIntervalSince1970 else { return nil }
         return id
+    }
+
+    /// The app: take the decision just made. The lease is renewed by its own clock, whatever else
+    /// was written meanwhile. True when another rule plays than a moment ago — also the same one
+    /// again after its lease ran out (the Mac slept), since the lineup showed in between.
+    mutating func take(_ decision: RuleLease, at now: Date) -> Bool {
+        let playing = activeRuleID(at: now)
+        if rule?.id != decision.id || rule?.needsRenewal(at: now) != false { rule = decision }
+        return decision.id != playing
+    }
+
+    /// The app: nothing new against what the file has. The built-in readings are taken again every
+    /// minute; one that reads the same counts as new once it's 10 minutes younger than the file's.
+    func saysTheSame(as written: SignalState) -> Bool {
+        guard rule == written.rule, values.count == written.values.count else { return false }
+        return values.allSatisfy { id, v in
+            guard var w = written.values[id] else { return false }
+            if let a = v.at, let b = w.at, abs(a - b) < Self.leaseRefresh { w.at = a }
+            return v == w
+        }
     }
 
     /// A signal's value now: the clock ones computed here, the rest from the file.
