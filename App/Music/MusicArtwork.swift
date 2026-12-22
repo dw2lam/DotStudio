@@ -2,7 +2,7 @@
 //  extracts its palette.
 //
 //  Order of attempts (first hit wins):
-//    1. Disk cache, keyed by track id (and, for album searches, by artist+album).
+//    1. Disk cache, keyed by track id (a stream's, by the song too; album searches, by artist+album).
 //    2. Apple Events, only when the player is running AND Automation is allowed:
 //       Spotify `artwork url` (downloaded) / Music `artworks[0]` raw bytes (all-black rejected).
 //    3. Prompt-free public lookups, debounced (rapid skips only look up the track that
@@ -10,7 +10,8 @@
 //       Spotify  open.spotify.com/oembed?url=<spotify:track:…> → thumbnail_url with the
 //                300 px prefix ab67616d00001e02 swapped for the 640 px ab67616d0000b273
 //       Music    itunes.apple.com/lookup?id=<Store URL i=…>&country=<region> → artworkUrl100
-//                rewritten to 1200x1200bb; local files → search?term=<artist album>&entity=album
+//                rewritten to 1200x1200bb; local files → search?term=<artist album>&entity=album,
+//                or, with no album, search?term=<artist title>&entity=song
 //  Ads and Spotify local files get no artwork (renderers draw a placeholder).
 
 import AppKit
@@ -31,6 +32,8 @@ struct MusicArtRequest {
     var isLocal = false
     var isAd = false
     var isEpisode = false
+    /// Internet radio: one trackID for every song it plays.
+    var isStream = false
     /// Player running + Automation allowed ⇒ try Apple Events first (addressed by `pid`).
     var useAppleEvents = false
     var pid: pid_t?
@@ -339,7 +342,9 @@ actor MusicArtworkResolver {
     // MARK: Keys
 
     static func primaryKey(_ req: MusicArtRequest) -> String {
-        if let id = req.trackID, !id.isEmpty { return id }
+        if let id = req.trackID, !id.isEmpty {
+            return req.isStream ? [id, req.title ?? "", req.artist ?? ""].joined(separator: "|").lowercased() : id
+        }
         return "meta:" + [req.title, req.artist, req.album].map { ($0 ?? "").lowercased() }.joined(separator: "|")
     }
 

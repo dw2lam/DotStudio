@@ -183,6 +183,12 @@ enum LyricsMenuEdits {
         s.size = min(max(v, LyricsSpec.sizes.lowerBound), LyricsSpec.sizes.upperBound)
     }
 
+    /// Which displays show them is a choice with several, and with one that's hidden: the other may
+    /// have been unplugged since, and this is the way to have them back.
+    static func offersDisplays(_ s: LyricsSpec, connected: [String]) -> Bool {
+        connected.count > 1 || connected.contains { !s.shows(onDisplay: $0) }
+    }
+
     /// Other displays' choices stay, connected or not.
     static func show(_ s: inout LyricsSpec, _ on: Bool, display key: String) {
         var hidden = (s.hiddenDisplays ?? []).filter { $0 != key }
@@ -347,6 +353,10 @@ final class LyricsWindow {
         v.overlay.drawsGround = false
         // The lock screen hides the display link's window from AppKit at times.
         v.timerBacksLink = mode == .lockScreen
+        // (Over the lock screen a window is reported covered though it shows.)
+        if mode != .lockScreen {
+            v.isCovered = { [weak w] in w.map { $0.isVisible && !$0.occlusionState.contains(.visible) } ?? false }
+        }
         let clip = NSView(frame: box.bounds)
         clip.wantsLayer = true
         clip.layer?.masksToBounds = mode == .lockScreen
@@ -582,10 +592,11 @@ final class LyricsWindows: ObservableObject {
         }
         on(.default, NSApplication.didChangeScreenParametersNotification) { [weak self] in self?.evaluate() }
         guard !dryRun else { return }
-        // Desktop lyrics under other windows don't keep the screen awake.
+        // Under other windows lyrics rest, and desktop ones don't keep the screen awake. In sight
+        // again, they're where the song is at once.
         tokens.append((.default, NotificationCenter.default.addObserver(
             forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main) { [weak self] n in
-                guard let self, self.mode == .desktop, n.object is LyricsPanel else { return }
+                guard let self, self.mode == .desktop || self.mode == .floating, n.object is LyricsPanel else { return }
                 self.evaluate()
             }))
         let ws = NSWorkspace.shared.notificationCenter
@@ -673,18 +684,31 @@ final class LyricsWindows: ObservableObject {
         guard mode != .floating, keys.count > 1, desk.displaySetups?.isEmpty == false else { return [:] }
         return Self.canvases(desk, displays: SpanDisplay.current(), shown: keys,
                              insets: mode == .lockScreen ? Dictionary(uniqueKeysWithValues: keys.map { ($0, LyricsWindowsPolicy.lockInsets(height: 1)) })
-                                 : SpanLayout.edges(desktop: true))
+                                 : SpanLayout.edges(desktop: true),
+                             clipped: mode == .lockScreen)
     }
 
-    static func canvases(_ lib: Library, displays: [SpanDisplay], shown: [String], insets: [String: MusicOverlayLayer.Insets]) -> [String: LyricsCanvas] {
+    /// - clipped: a window shows nothing where its insets are (the lock screen's `lockStage`). With one
+    ///   display over another the words would stand across the seam, cut by both: then each display
+    ///   has all of them instead.
+    static func canvases(_ lib: Library, displays: [SpanDisplay], shown: [String], insets: [String: MusicOverlayLayer.Insets],
+                         clipped: Bool = false) -> [String: LyricsCanvas] {
         let plans = SpanHosting.plan(lib, displays: displays), here = displays.filter { shown.contains($0.key) }
-        var out: [String: LyricsCanvas] = [:], solved: [UUID: SpanLayout] = [:]
+        var out: [String: LyricsCanvas] = [:], solved: [UUID: SpanLayout] = [:], cut: Set<UUID> = []
         for k in shown {
             guard let p = plans[k], let layout = solved[p.groupID] ?? SpanGeometry.solve(p.group, displays: here) else { continue }
             solved[p.groupID] = layout
             out[k] = layout.lyricsCanvas(for: k, insets: insets)
+            if clipped, let c = out[k], let i = insets[k], !Self.inSight(c, i) { cut.insert(p.groupID) }
         }
-        return out
+        return out.filter { k, _ in plans[k].map { !cut.contains($0.groupID) } ?? true }
+    }
+
+    /// This display's share of where the words may go is between its own insets.
+    private static func inSight(_ c: LyricsCanvas, _ i: MusicOverlayLayer.Insets) -> Bool {
+        let here = c.safe.intersection(c.part)
+        guard !here.isNull else { return true }
+        return here.minY >= c.part.minY + i.bottom * c.part.height - 1 && here.maxY <= c.part.maxY - i.top * c.part.height + 1
     }
 
     /// The displays the owner keeps music off in Settings › Displays: their own Music is Off (or

@@ -151,13 +151,17 @@ do {
     check(l.hiddenDisplays == ["gone", "A"], "a display off, once; an unplugged one keeps its choice")
     LyricsMenuEdits.show(&l, true, display: "A"); LyricsMenuEdits.show(&l, true, display: "gone")
     check(l.hiddenDisplays == nil, "every display back on: nothing stored")
+    check(LyricsMenuEdits.offersDisplays(l, connected: ["A", "B"]) && !LyricsMenuEdits.offersDisplays(l, connected: ["A"]), "which displays: asked with several, not with one")
+    LyricsMenuEdits.show(&l, false, display: "A")
+    check(LyricsMenuEdits.offersDisplays(l, connected: ["A"]), "…with one that's hidden (the other was unplugged): the way to have them back")
+    check(!LyricsMenuEdits.offersDisplays(l, connected: ["B"]) && !LyricsMenuEdits.offersDisplays(l, connected: []), "…not for one that isn't connected")
 }
 
 // MARK: Across a span (the wallpaper's)
 
 do {
-    func panel(_ key: String, _ x: CGFloat, main: Bool = false) -> SpanDisplay {
-        SpanDisplay(key: key, frame: CGRect(x: x, y: 0, width: 2560, height: 1440), pixels: CGSize(width: 5120, height: 2880), scale: 2,
+    func panel(_ key: String, _ x: CGFloat, _ y: CGFloat = 0, main: Bool = false) -> SpanDisplay {
+        SpanDisplay(key: key, frame: CGRect(x: x, y: y, width: 2560, height: 1440), pixels: CGSize(width: 5120, height: 2880), scale: 2,
                     physicalMM: CGSize(width: 597, height: 336), rotation: 0, isMain: main, mirrorOf: nil, name: key)
     }
     let a = panel("A", 0, main: true), b = panel("B", 2560), c = panel("C", 5120)
@@ -173,6 +177,22 @@ do {
     } else { check(false, "on the lock screen they keep clear of the clock and the password") }
     let alone = LyricsWindows.canvases(lib, displays: [a, b, c], shown: ["A", "C"], insets: [:])
     check(alone["A"].map { $0.part.width == $0.size.width } ?? true, "one of the span's displays alone shows all the words")
+    do {        // three across, the lyrics off on one: the other two share them between themselves
+        var wide = DisplaySetup(displays: ["A", "B", "C"], names: [:])
+        _ = wide.span(["A", "B", "C"], style: lib.presets[1].id)
+        var l = lib; l.displaySetups = [wide]
+        let two = LyricsWindows.canvases(l, displays: [a, b, c], shown: ["A", "B"], insets: [:])
+        check(two["C"] == nil && two["A"] == both["A"] && two["B"] == both["B"], "a display they're off on has no share: the others lay them out without it")
+    }
+    do {        // one over another: the lock screen's windows would cut the words at the seam
+        let up = panel("B", 0, 1440), bands = ["A": i, "B": i]
+        func across(_ displays: [SpanDisplay], clipped: Bool) -> [String: LyricsCanvas] {
+            LyricsWindows.canvases(lib, displays: displays, shown: ["A", "B", "C"], insets: bands, clipped: clipped)
+        }
+        check(Set(across([a, up, c], clipped: false).keys) == ["A", "B"], "one display over the other, on the desktop: across both")
+        check(across([a, up, c], clipped: true).isEmpty, "…on the lock screen each has all of them, clear of its own clock and password")
+        check(across([a, b, c], clipped: true) == lock, "side by side they go across on the lock screen as before")
+    }
     // Settings › Displays: music off on one display, or on one display only.
     var own = DefaultPresets.makeLibrary(), pair = DisplaySetup(displays: ["A", "B"], names: [:])
     own.music = MusicSpec(); own.music!.setDisplay(.fullScreen); own.music!.fullLayout = .lyrics; own.music!.cardOnWallpaper = true
@@ -195,6 +215,38 @@ do {
     setup.spans[setup.spans.firstIndex { $0.id == gid }!].covers = .screensaver
     lib.displaySetups = [setup]
     check(LyricsWindows.canvases(lib, displays: [a, b, c], shown: ["A", "B", "C"], insets: [:]).isEmpty, "a span of the screensaver only leaves the desktop's alone")
+}
+
+// MARK: Covered by other windows
+
+print("covered")
+do {
+    let win = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 320, height: 200), styleMask: .borderless, backing: .buffered, defer: false)
+    win.isReleasedWhenClosed = false                    // never ordered in: the view's own timer drives it
+    let v = MusicOverlayView(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
+    win.contentView = v
+    var covered = false
+    v.isCovered = { covered }
+    var st = MusicState(); st.title = LyricsDemo.title; st.artist = LyricsDemo.artist; st.trackID = "demo"; st.duration = 600
+    st.position = 5; st.positionAt = Date().timeIntervalSince1970; st.updatedAt = st.positionAt; st.isPlaying = true; st.lyricsStatus = .word
+    var m = MusicSpec(); m.setShow(.lyrics)
+    /// The feed's look, once a second.
+    func look() { v.overlay.update(mode: .lyrics, music: MusicSnapshot(state: st, artwork: nil, lyrics: LyricsDemo.track, revision: 1), settings: m, animated: false) }
+    func wait(_ s: Double) { RunLoop.main.run(until: Date(timeIntervalSinceNow: s)) }
+    look(); wait(0.9); look()
+    check(v.isAnimating, "in sight: the words move")
+    covered = true
+    look(); wait(0.6); look()
+    check(v.isAnimating, "covered for a moment, as in a Space switch: they go on")
+    wait(1.3)
+    check(!v.isAnimating, "covered for longer: no frames")
+    look()
+    check(!v.isAnimating, "…whatever the song does")
+    covered = false; look()
+    check(v.isAnimating, "in sight again: they move at once")
+    covered = true; look(); wait(0.3); v.isCovered = nil; look(); wait(1.6); look()
+    check(v.isAnimating, "a view that isn't told (the screensaver's) never stops for it")
+    win.contentView = nil
 }
 
 // MARK: The lock-screen route's symbols (looked up, never called)
@@ -295,6 +347,7 @@ if screens == 0 {
         check(NSScreen.screens.contains { $0.frame == p.frame } && p.ignoresMouseEvents && !p.canBecomeKey && !p.collectionBehavior.contains(.fullScreenAuxiliary), "the whole display, click-through, not over full-screen apps")
         check(win.view.overlay.overDesktop && win.ground.kind == .none && win.view.overlay.shadowOpacity > 0, "nothing behind the words but their shadow")
         check(!win.view.overlay.drawsGround, "the window has the backdrop, not the overlay")
+        check(win.view.isCovered?() == false && !win.view.timerBacksLink, "rests when it's covered; one that isn't up isn't")
     }
     let kept = w.windows.values.map { ObjectIdentifier($0) }
     set { $0.windowBackdrop = .cover }
@@ -340,6 +393,7 @@ if screens == 0 {
     check(w.isRunning, "…but DotStudio stays running for it")
     set { $0.onLockScreen = true }
     check(w.mode == .lockScreen && w.windows.count == screens && w.holdsAwake, "lock screen on: windows over it")
+    check(w.windows.values.allSatisfy { $0.view.isCovered == nil && $0.view.timerBacksLink }, "…which never rest (macOS calls them covered)")
     if let win = w.windows.values.first {
         check(NSScreen.screens.contains { $0.frame == win.panel.frame } && win.panel.ignoresMouseEvents && win.view.timerBacksLink, "they cover the display, click-through")
         check(win.view.overlay.safeInsets == Policy.lockInsets(height: win.panel.frame.height), "words kept off the clock and the password")

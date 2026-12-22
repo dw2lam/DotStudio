@@ -74,12 +74,18 @@ extension MusicSelfTest {
         defer { prefix = outer }
         lyricsParsers()
         lyricsOverlap()
+        lyricsTimes()
+        lyricsSize()
         lyricsChoice()
         lyricsResolver()
+        lyricsBorrowedTimes()
         lyricsPublishing(store: store)
         lyricsOffline(store: store)
         lyricsPosition(store: store)
         lyricsAsMusic()
+        playerReads(store: store)
+        playerStream(store: store)
+        playerShown(store: store)
     }
 
     // MARK: Parsers
@@ -186,6 +192,69 @@ extension MusicSelfTest {
                                          .init(start: 3, text: "over", tokens: [.init(text: "over", start: 3)])], duration: 9)
         let w = t?.flatWords.map(\.word) ?? []
         check(w.map(\.start) == [1, 2, 3, 3] && w.map(\.end).prefix(3) == [2, 3, 3] && t?.lines[0].end == 3, "a line sung over the next one ends, words and all, where that one starts (\(w.map(\.start)))")
+    }
+
+    /// A line of a lyricsfile, times in ms as text (so that they can be nonsense).
+    nonisolated private static func yamlLine(_ text: String, at start: String, end: String? = nil, _ words: [(String, String, String?)] = []) -> String {
+        "- text: '\(text)'\n  start_ms: \(start)\n" + (end.map { "  end_ms: \($0)\n" } ?? "") + (words.isEmpty ? "" : "  words:\n")
+            + words.map { "  - text: '\($0.0) '\n    start_ms: \($0.1)\n" + ($0.2.map { "    end_ms: \($0)\n" } ?? "") }.joined()
+    }
+
+    private static func lyricsTimes() {
+        say("\n[L3b] Times no song can have")
+        func track(_ lines: String..., duration: Double? = 200) -> LyricsTrack? {
+            MusicLyricsParser.track(lyricsfile: "lines:\n" + lines.joined(), lrc: nil, duration: duration)
+        }
+        /// Every time inside the song, and none backwards.
+        func sound(_ t: LyricsTrack?, _ length: Double = 200) -> Bool {
+            guard let t, !t.lines.isEmpty, t.isSane else { return false }
+            return t.lines.allSatisfy { l in l.end <= length && !l.words.isEmpty && l.words.allSatisfy { $0.end <= length } }
+        }
+        let first = yamlLine("paper kites", at: "1000", [("paper", "1000", "1400"), ("kites", "1500", "2000")])
+        for (name, end) in [("a date", "1790000000000"), ("a huge number", "1e300"), ("ten minutes too late", "800000")] {
+            let t = track(first, yamlLine("over town", at: "5000", [("over", "5000", "5400"), ("town", "5500", end)]))
+            check(sound(t) && t?.timing == .word && t?.lines.last?.words.last?.start == 5.5 && (t?.lines.last?.words.last?.end ?? 99) < 8, "the last word ends at \(name) ⇒ as long as it takes to sing (\(t?.lines.last?.words.last?.end ?? -1))")
+            let u = track(first, yamlLine("over town", at: "5000", end: end, [("over", "5000", "5400"), ("town", "5500", nil)]))
+            check(sound(u) && (u?.lines.last?.end ?? 99) < 8, "…a line's end is no better")
+            let w = track(first, yamlLine("over town", at: "5000", [("over", "5000", nil), ("town", end, nil)]))
+            check(sound(w) && w?.lines.last?.words.map(\.text) == ["over", "town"], "…a word that starts there: its line is timed by its length")
+        }
+        check(sound(track(first, yamlLine("over town", at: "1790000000000"), duration: nil)) && track(first, yamlLine("over town", at: "1790000000000"), duration: nil)?.lines.count == 1, "a line that starts there is left out, with no length to go by either")
+        check(track(yamlLine("over town", at: "5000", [("over", "5000", nil), ("town", "5500", "200900")]))?.lines.last?.end == 200.9, "a last word held to the very end stays")
+
+        // Whatever a track says, tidied up it can be drawn.
+        let bad: [Double] = [.nan, .infinity, -.infinity, -5, 1.79e9, 1e300, 3, 0]
+        var broken = 0, lost = 0
+        for a in bad { for b in bad { for c in bad {
+            let t = LyricsTrack(lines: [.init(start: 1, end: 2, words: [.init(text: "paper", start: 1, end: 2)]),
+                                        .init(start: a, end: b, words: [.init(text: "over", start: 4, end: 4.5), .init(text: "town", start: c, end: a)]),
+                                        .init(start: 6, end: c, words: [.init(text: "kites", start: 6, end: b)])], timing: .word, source: nil, otherLength: true).normalized()
+            if !t.isSane { broken += 1 }
+            if !t.lines.contains(where: { $0.words.contains { $0.text == "paper" } }) || t.otherLength != true { lost += 1 }
+        } } }
+        check(broken == 0 && lost == 0, "NaN, infinite, negative and reversed times, in any place (\(broken) broken, \(lost) lost)")
+        let good = LyricsRecord(record(1, "Order"))?.track
+        check(good?.isSane == true && good?.normalized() == good, "a good track isn't touched")
+    }
+
+    private static func lyricsSize() {
+        say("\n[L3c] Small files that would grow")
+        func quick(_ what: String, _ body: () -> Bool) {
+            let t = Date()
+            let ok = body(), took = Date().timeIntervalSince(t)
+            check(ok && took < 5, "\(what) (\(String(format: "%.2f", took)) s)")
+        }
+        let stamps = String(repeating: "[00:01.00]", count: 10_000)
+        quick("10 000 stamps before 10 000 timed words: turned down, not copied out") { MusicLyricsParser.lrc(stamps + String(repeating: "<00:01.00>paper ", count: 10_000)).isEmpty }
+        quick("…nor over many rows") { MusicLyricsParser.lrc(String(repeating: String(repeating: "[00:01.00]", count: 100) + String(repeating: "paper ", count: 500) + "\n", count: 400)).isEmpty }
+        quick("a row full of “<”") { MusicLyricsParser.lrc("[00:01.00]" + String(repeating: "<", count: 1_000_000)).count == 1 }
+        quick("one line of 60 000 timed words") {
+            let r = MusicLyricsParser.lrc("[00:01.00]" + String(repeating: "<00:01.00>paper ", count: 60_000))
+            return MusicLyricsParser.track(r, duration: 200)?.lines.first?.words.count == 60_000
+        }
+        quick("100 000 lines aren't a song") { MusicLyricsParser.track(lyricsfile: nil, lrc: String(repeating: "[00:01.00]paper\n", count: 100_000), duration: 200) == nil }
+        let chorus = MusicLyricsParser.track(lyricsfile: nil, lrc: (0..<12).map { String(format: "[%02d:10.00]", $0) }.joined() + "<00:10.00>paper <00:10.50>kites", duration: 800)
+        check(chorus?.lines.count == 12 && chorus?.timing == .word && chorus?.lines[7].words.last?.start == 430.5, "a chorus stamped twelve times is sung twelve times")
     }
 
     // MARK: Choice
@@ -350,6 +419,69 @@ extension MusicSelfTest {
         var old = request(); old.since = Date().addingTimeInterval(-30)
         let t0 = Date()
         check(found(ask(s, old)) != nil && Date().timeIntervalSince(t0) < 0.4, "a song that's been on for a while isn't made to wait")
+    }
+
+    /// Word times from another release are only times: whose words are shown never changes.
+    private static func lyricsBorrowedTimes() {
+        say("\n[L5b] Another release's times, our words")
+        /// Ours by the line; theirs by the word, a longer cut. Lines 5 s apart, words 0.7 s.
+        var before: LyricsTrack?
+        func borrow(_ ours: [String], _ theirs: [[String]]) -> LyricsTrack? {
+            var a = record(1, "Paper Song", words: false), b = record(2, "Paper Song", album: "Long", duration: 212)
+            a["syncedLyrics"] = ours.enumerated().map { String(format: "[00:%02d.00]", 10 + $0 * 5) + $1 }.joined(separator: "\n")
+            a["lyricsfile"] = NSNull()
+            b["lyricsfile"] = "lines:\n" + theirs.enumerated().map { i, ws in
+                yamlLine(ws.joined(separator: " "), at: "\(10_000 + i * 5000)", ws.enumerated().map { ($1, "\(10_000 + i * 5000 + $0 * 700)", nil) })
+            }.joined()
+            guard let x = LyricsRecord(a, exact: true)?.track, let r = LyricsRecord(b), r.track?.timing == .word else { check(false, "fixtures"); return nil }
+            before = x
+            return MusicLyricsResolver.withWords(x, from: [r])
+        }
+        let rest = [["silver", "boats", "drift"], ["under", "the", "bridge"], ["nobody", "waves", "back"], ["we", "count", "them", "all"]]
+        let ours = ["I know (stay)"] + rest.map { $0.joined(separator: " ") }
+        let t = borrow(ours, [["I", "know", "(go)"]] + rest)
+        check(t?.timing == .word && t?.lines.map(\.text) == ours, "“(stay)” stays “(stay)” where the other release sings “(go)” (\(t?.lines.first?.text ?? "∅"))")
+        check(t?.lines.first != nil && t?.lines.first == before?.lines.first, "…with the times it had")
+        check(near(t?.lines[1].words[2].start, 16.4, 0.001) && near(t?.lines[4].words[3].start, 32.1, 0.001), "…and the others get theirs")
+        let more = borrow(ours, [["I", "know"]] + rest)
+        check(more?.lines.first?.text == ours[0] && more?.timing == .word, "a word the other release hasn't got isn't lost")
+        let written = ["Élan, it's PAPER!", "Silver Boats — drift…", "under the bridge?", "Nobody waves, back", "We count them all"]
+        let u = borrow(written, [["elan", "its", "paper"]] + rest)
+        check(u?.lines.map(\.text) == written && u?.timing == .word, "capitals, accents and punctuation: still ours")
+        check(near(u?.lines[0].words[2].start, 11.4, 0.001) && near(u?.lines[1].words.last?.start, 16.4, 0.001), "…at their times")
+        let han = borrow(["纸风筝飞"] + ours.dropFirst(), [["纸", "风", "筝", "飞"]] + rest)
+        check(han?.lines.first?.words.map(\.text) == ["纸", "风", "筝", "飞"] && near(han?.lines.first?.words[2].start, 11.4, 0.001), "scripts without spaces are cut at the words' times")
+        let other = borrow(["a (one)", "b (two)", "c (three)", "d (four)", "we count"], [["a", "(five)"], ["b", "(six)"], ["c", "(seven)"], ["d", "(eight)"], ["we", "count"]])
+        check(other?.timing == .line && other?.lines.map(\.text) == ["a (one)", "b (two)", "c (three)", "d (four)", "we count"], "mostly other words: left as it was")
+
+        // What's kept on disk: times that can't be, and words an older build may have swapped.
+        let service = FakeLyricsService { _, _ in .init(body: record(1, "Paper Song")) }
+        var c = MusicLyricsResolver.Config()
+        c.debounce = 0; c.transport = service.transport; c.requestsPerMinute = 100
+        let dir = out.appendingPathComponent("lyrics-cache-kept", isDirectory: true)
+        let r = MusicLyricsResolver(cacheDir: dir, config: c)
+        func ask() -> LyricsTrack? { found(awaitValue { await r.resolve(request()) }) }
+        func plant(end: Double, rules: Int?) {
+            guard var t = LyricsRecord(record(3, "Kept Song"))?.track else { return check(false, "a track to keep") }
+            t.lines[t.lines.count - 1].end = end
+            t.lines[t.lines.count - 1].words[3].end = end
+            guard let d = try? JSONEncoder().encode(t), let o = try? JSONSerialization.jsonObject(with: d) else { return check(false, "a track to keep") }
+            var kept: [String: Any] = ["kind": "lyrics", "until": Date().timeIntervalSince1970 + 9_999, "track": o]
+            kept["rules"] = rules
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? JSONSerialization.data(withJSONObject: kept).write(to: dir.appendingPathComponent(MusicLyricsResolver.key(request()) + ".json"))
+        }
+        plant(end: 37, rules: 2)
+        check(ask()?.lines.first?.text.hasPrefix("keptsong") == true && service.asked.isEmpty, "kept words are used as they are")
+        plant(end: 37, rules: nil)
+        check(ask()?.lines.first?.text.hasPrefix("keptsong") == true && service.asked.isEmpty, "…from before any were borrowed too")
+        plant(end: 37, rules: 1)
+        check(ask()?.lines.first?.text.hasPrefix("papersong") == true && service.asked.count == 1, "kept while they could be another release's: looked up again")
+        plant(end: 1.79e9, rules: 2)
+        check(ask()?.lines.first?.text.hasPrefix("papersong") == true && service.asked.count == 2, "kept with a word that ends in years: looked up again")
+        plant(end: 1.79e9, rules: 2); service.set { _, _ in .init(offline: true) }
+        let offline = ask()
+        check(offline?.lines.first?.text.hasPrefix("keptsong") == true && offline?.isSane == true && (offline?.lines.last?.end ?? 99) < 40, "…and put right when that can't be (\(offline?.lines.last?.end ?? -1))")
     }
 
     // MARK: music.json
@@ -678,5 +810,135 @@ extension MusicSelfTest {
         check(!m.positionRead((.playing, 199), errorCode: 0, source: .spotify, measuredAt: stale, roundTrip: 0.004) && off(0, t) < 1.5 && elapsed() < 3, "a read from before the change (199 s) isn't taken for the new song's")
         m.stop()
         check(m.appleEvents.permissionRequests(.spotify) == 0, "never asked for permission")
+    }
+
+    // MARK: Players
+
+    /// What Apple Events would have read (the events are a dry run: nothing is ever sent).
+    private static func snapshot(_ source: MusicSource, _ state: MusicPlayState, _ name: String? = nil, artist: String = "The Fixtures", id: String? = nil, duration: Double? = 200) -> MusicReport {
+        var r = MusicReport(source: source, origin: .appleEvents)
+        r.state = state
+        guard let name else { return r }
+        r.hasTrackFields = true
+        r.title = name; r.artist = artist; r.album = "Test Album"; r.duration = duration; r.position = 5
+        r.trackID = id ?? "spotify:track:FIXTURE" + name.filter(\.isLetter)
+        return r
+    }
+
+    private static func playerOptions(_ tag: String) -> MusicMonitor.Options {
+        var o = lyricsOptions(FakeLyricsService { _, _ in .init(offline: true) }, tag)
+        o.pidOverride = [.spotify: getpid(), .music: getpid()]          // dry-run: never addressed
+        return o
+    }
+
+    private static func playerReads(store: SharedStore) {
+        say("\n[L10] What Apple Events read, and when")
+        var o = playerOptions("p1")
+        o.blankRetryDelays = [0.3, 0.5]
+        let m = MusicMonitor(options: o)
+        check(m.start(store: store, settings: MusicSpec()) && wait(3) { m.spotify.automation == .allowed && m.music.automation == .allowed }, "start, Automation allowed (dry-run)")
+        pump(0.2)
+        func now() -> Double { Date().timeIntervalSince1970 }
+        /// (What it changes shows once its cover has been looked for.)
+        func read(_ r: MusicReport, from t: Double) { m.snapshotRead(r, errorCode: 0, source: r.source, reason: "test", startedAt: t); if r.hasTrackFields || r.state == .stopped { pump(0.2) } }
+
+        // No song named: not asked again there and then, only later, and not for ever.
+        var a = m.appleEvents.attempts(.spotify)
+        read(snapshot(.spotify, .paused), from: now())
+        pump(0.15)
+        check(m.appleEvents.attempts(.spotify) == a, "paused, on nothing it names: not asked again at once")
+        check(wait(1) { m.appleEvents.attempts(.spotify) == a + 1 }, "…but in a while")
+        read(snapshot(.spotify, .paused), from: now()); read(snapshot(.spotify, .paused), from: now())
+        pump(0.3)
+        check(m.appleEvents.attempts(.spotify) == a + 1 && wait(1) { m.appleEvents.attempts(.spotify) == a + 2 }, "…later still the next time")
+        read(snapshot(.spotify, .paused), from: now())
+        pump(0.8)
+        check(m.appleEvents.attempts(.spotify) == a + 2, "…and then left alone")
+        a = m.appleEvents.attempts(.spotify)
+        spotify(["Player State": "Paused"])
+        check(wait(1) { m.appleEvents.attempts(.spotify) > a }, "until it says something itself: asked at once")
+        read(snapshot(.spotify, .paused, "Alpha"), from: now())
+        check(m.state.title == "Alpha", "a song it names is taken")
+
+        // A read that began before the last change is about what was.
+        var t = now()
+        pump(0.02)
+        spotify(song("Beta", at: 0))
+        check(wait(2) { m.state.title == "Beta" }, "the next song")
+        read(snapshot(.spotify, .playing, "Alpha"), from: t)
+        check(m.state.title == "Beta", "a read from before it doesn't bring the last one back")
+        read(snapshot(.spotify, .stopped), from: t)
+        check(m.state.title == "Beta" && m.state.isPlaying == true, "…nor clear it")
+        t = now()
+        pump(0.02)
+        spotify(["Player State": "Stopped"])
+        check(wait(2) { !m.state.hasTrack }, "stopped")
+        read(snapshot(.spotify, .playing, "Beta"), from: t)
+        check(!m.state.hasTrack, "…and a read from before that doesn't start it again")
+        read(snapshot(.spotify, .playing, "Gamma"), from: now())
+        check(m.state.title == "Gamma", "a new one does")
+        t = now()
+        pump(0.02)
+        m.playerQuit(.spotify)
+        read(snapshot(.spotify, .playing, "Gamma"), from: t)
+        check(!m.state.hasTrack, "nor one from a player that has quit since")
+        m.stop()
+    }
+
+    private static func playerStream(store: SharedStore) {
+        say("\n[L11] Internet radio: one ID, song after song")
+        let m = MusicMonitor(options: playerOptions("p2"))
+        check(m.start(store: store, settings: MusicSpec()), "start")
+        func station(_ name: String, _ artist: String? = "Someone", _ state: String = "Playing", length: Int? = nil) {
+            var i: [String: Any] = ["Name": name, "Player State": state, "PersistentID": NSNumber(value: Int64(9001))]
+            i["Artist"] = artist; i["Total Time"] = length
+            music(i)
+        }
+        station("Night Radio", nil)
+        check(wait(2) { m.state.title == "Night Radio" }, "a station")
+        station("Night Radio", "Someone")
+        check(wait(2) { m.state.artist == "Someone" }, "its artist comes later")
+        let since = m.state.positionAt
+        pump(0.1)
+        station("Night Radio ", " Someone")
+        pump(0.3)
+        check(m.state.title == "Night Radio" && m.state.positionAt == since, "the same again: nothing changes")
+        station("Second Kite", "Another")
+        check(wait(2) { m.state.title == "Second Kite" && m.state.artist == "Another" }, "its next song shows, under the same ID (\(m.state.title ?? "∅"))")
+        station("Third Kite", "Another")
+        check(wait(2) { m.state.title == "Third Kite" && current?.title == "Third Kite" }, "…and the one after")
+        let id = m.state.trackID ?? ""
+        m.snapshotRead(snapshot(.music, .playing, "Station Name", id: id, duration: nil), errorCode: 0, source: .music, reason: "test")
+        check(m.state.title == "Third Kite", "the station's name, read by Apple Events, isn't a song")
+        station("Third Kite", "Another", length: 200_000)
+        check(wait(2) { m.state.duration == 200 } && m.state.title == "Third Kite", "a length that comes late is the same song's")
+        station("Third Kite (Deluxe)", "Another", length: 200_000)
+        pump(0.3)
+        check(m.state.title == "Third Kite", "a song with a length and the same ID is the same song, as ever")
+        m.stop()
+        func key(_ title: String, stream: Bool) -> String {
+            var r = MusicArtRequest(source: .music, trackKey: "k")
+            r.trackID = "music:1"; r.title = title; r.isStream = stream
+            return MusicArtworkResolver.primaryKey(r)
+        }
+        check(key("A", stream: true) != key("B", stream: true) && key("A", stream: false) == "music:1", "covers are kept by song on a stream, by ID as ever otherwise")
+    }
+
+    private static func playerShown(store: SharedStore) {
+        say("\n[L12] The controls are for the song on show")
+        var o = playerOptions("p3")
+        o.art.networkEnabled = true; o.art.simulateOffline = true       // a cover lookup that takes a while and finds nothing
+        o.art.debounce = 5
+        o.artWait = 1.5; o.artWaitCap = 1.5
+        let m = MusicMonitor(options: o)
+        check(m.start(store: store, settings: MusicSpec()) && wait(3) { m.spotify.automation == .allowed && m.music.automation == .allowed }, "start")
+        spotify(song("Alpha", "Paused", at: 40))
+        check(wait(3) { m.state.title == "Alpha" }, "Spotify, paused, is on show")
+        func other() { music(["Name": "Beta", "Artist": "The Fixtures", "Album": "Other", "Total Time": 180_000, "Player State": "Playing", "PersistentID": NSNumber(value: Int64(41))]) }
+        other()
+        check(wait(1) { m.music.isPlaying } && m.state.title == "Alpha" && m.activeSource == .music, "Music starts another; Alpha is on show while its cover is looked for")
+        check(m.playPause() && m.spotify.isPlaying && m.music.isPlaying, "Play is for Alpha, not for what comes next")
+        check(m.isControlPending && m.state.title == "Alpha" && m.state.isPlaying == true, "…and it plays, on show")
+        m.stop()
     }
 }

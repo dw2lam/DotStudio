@@ -10,7 +10,7 @@
 //                                             | Set “X” as Wallpaper, Same as Screensaver, Set as Wallpaper ▸
 //      ───
 //      Lyrics ▸ pinned styles, All Styles ▸, On the Screensaver / Lock Screen / Desktop, Float Above Windows,
-//               Keep Screen Awake, Text Size ▸, Displays ▸ (several displays)
+//               Keep Screen Awake, Text Size ▸, Displays ▸ (several displays, or one that's hidden)
 //      ───
 //      Open DotStudio · Settings… · Check for Updates…
 //      ───
@@ -104,13 +104,7 @@ struct LyricsMenu: View {
 
     private var lyrics: LyricsSpec { model.library.musicSettings.lyricsSettings }
 
-    private func edit(_ change: (inout LyricsSpec) -> Void) {
-        var m = model.library.musicSettings
-        var l = m.lyricsSettings
-        change(&l)
-        m.lyrics = l
-        model.library.music = m
-    }
+    private func edit(_ change: (inout LyricsSpec) -> Void) { model.updateLyrics(change) }
 
     var body: some View {
         let _ = Perf.body("LyricsMenu")
@@ -146,7 +140,7 @@ struct LyricsMenu: View {
                 Button("Reset") { edit { $0.size = nil } }
                     .disabled(l.scale == 1)
             }
-            if roster.isMulti {
+            if LyricsMenuEdits.offersDisplays(l, connected: roster.displays.map(\.key)) {
                 Menu("Displays") {
                     ForEach(roster.displays) { d in
                         Toggle(menuName(d.name), isOn: Binding(get: { l.shows(onDisplay: d.key) },
