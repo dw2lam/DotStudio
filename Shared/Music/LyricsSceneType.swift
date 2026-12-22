@@ -616,16 +616,25 @@ final class DriftLyricScene: LyricScene {
         let side = seed.next() < 0.5 ? -1.0 : 1.0, still = c.reduceMotion, from = hooked(cur, take.count - 1)
         var p = Poster(pause: pause, slots: slots, first: take.last ?? cur, hole: next.map { _ in CGRect(origin: middle(spots[n - 1]), size: spots[n - 1].size) }, from: from, to: next.map { hooked($0, n - 1) } ?? from,
                        roll: still ? 0 : -side * 0.035, lean: still ? .zero : CGPoint(x: side * 0.17, y: 0.10))
-        // As big as fits, however the camera sways, and its middle on the screen in the middle (its near side looks bigger).
-        p.fit = min(0.96 * Double(c.safe.width), 0.96 * Double(c.safe.height) / Double(deep))
-        var all = CGRect.null
-        for sway in still ? [0] : [-1.0, 1] {
-            let k = Key(t: 0, rate: 0, travel: 0, x: 0, y: 0, roll: p.roll + 0.012 * sway, leanX: Double(p.lean.x) + 0.05 * sway, leanY: Double(p.lean.y) + 0.04 * sway, zoom: 1.01)
-            if let b = view(k, Place(at: .zero, scale: p.fit, angle: 0), lift: 0).box(CGRect(x: -0.5, y: -deep / 2, width: 1, height: deep)) { all = all.union(b) }
+        // As big as fits, however the camera sways while it's there, and in the middle of the screen (its near side looks bigger).
+        // (And clear of the edge, where words fade.)
+        let safe = c.safe.insetBy(dx: 0.023 * c.unit, dy: 0.023 * c.unit)
+        p.fit = min(0.96 * Double(safe.width), 0.96 * Double(safe.height) / Double(deep))
+        let there = pause.open, long = pause.end.isFinite ? there.upperBound - there.lowerBound : 40, flat = Key(t: 0, rate: 0, travel: 0, x: 0, y: 0, roll: p.roll, leanX: Double(p.lean.x), leanY: Double(p.lean.y), zoom: 1)
+        var off = CGPoint.zero
+        for _ in 0..<3 {
+            var all = CGRect.null
+            let at = Place(at: .zero, scale: -1, angle: p.roll).on(off)
+            for n in still ? 0...0 : 0...16 {
+                let k = still ? flat : sway(flat, there.lowerBound + long * Double(n) / 16, 0)
+                if let b = view(k, Place(at: at, scale: p.fit, angle: 0), lift: 0).box(CGRect(x: -0.5, y: -deep / 2, width: 1, height: deep)) { all = all.union(b) }
+            }
+            guard !all.isNull else { break }
+            let k = 0.99 * Double(min(safe.width / all.width, safe.height / all.height))
+            off = CGPoint(x: (off.x + all.midX - c.safe.midX) * CGFloat(k), y: (off.y + all.midY - c.safe.midY) * CGFloat(k))
+            p.fit *= k
         }
-        guard !all.isNull else { return p }
-        p.mark = Place(at: .zero, scale: 1 / p.fit, angle: p.roll).on(CGPoint(x: all.midX - c.safe.midX, y: all.midY - c.safe.midY))
-        p.fit *= 0.95 * Double(min(c.safe.width / all.width, c.safe.height / all.height))
+        p.mark = Place(at: .zero, scale: 1 / p.fit, angle: p.roll).on(off)
         return p
     }
 
@@ -820,7 +829,8 @@ final class DriftLyricScene: LyricScene {
         if let cur, let p = posters[cur], t > p.pause.start {
             let w = p.pause(t)
             e.poster = p
-            if context.reduceMotion { e.veil = max(2 * w - 1, t < (p.pause.start + p.pause.end) / 2 ? 1 - 2 * w : 0); e.open = w < 0.5 ? 0 : 1 } else { e.open = w }
+            // (Reduce Motion: it's there or it isn't, and what changes places does so unseen.)
+            if context.reduceMotion { let out = t < (p.pause.start + p.pause.end) / 2; e.veil = max(2 * w - 1, out ? 1 - 2 * w : 0); e.open = out && w < 0.5 ? 0 : 1 } else { e.open = w }
             e.hung = p.hung(t)
             // Straight back into the room, and evenly for the eye: the sideways part goes with the distance.
             let far = min(p.fit / e.hung.scale, 1), at = e.hung.on(p.mark)
@@ -833,13 +843,18 @@ final class DriftLyricScene: LyricScene {
         guard !context.reduceMotion else { e.key = k; return e }
         // A long note draws it in.
         if let cur { k.zoom *= 1 + 0.07 * (blocks[cur].words.map { $0.voice.swell(t) }.max() ?? 0) }
-        let calm = 1 - e.open
+        e.key = sway(k, t, 1 - e.open)
+        return e
+    }
+
+    /// It never hangs quite still; before the poster it does so less.
+    private func sway(_ key: Key, _ t: Double, _ calm: Double) -> Key {
+        var k = key
         k.leanX += (0.050 + 0.025 * calm) * sin(t * 0.31 + phase.0); k.leanY += (0.040 + 0.015 * calm) * sin(t * 0.23 + phase.1)
         k.roll += (0.004 + 0.012 * calm) * sin(t * 0.19 + phase.2)
         k.x += Double(context.unit) * 0.012 * sin(t * 0.27 + phase.1); k.y += Double(context.unit) * 0.010 * sin(t * 0.35 + phase.2)
         k.zoom *= 1 + (0.010 + 0.012 * calm) * sin(t * 0.21 + phase.0)
-        e.key = k
-        return e
+        return k
     }
 
     /// The plane `lift` above the wall, seen: (x, y) → (a·x + b·y + c)/w …
@@ -1001,9 +1016,11 @@ final class DriftLyricScene: LyricScene {
                         if w.voice.held <= 0.3, n == 2 { break }
                     }
                 }
-                let lamp = b.chorus ? hot : c.colors.highlight, color = lamp.mixed(cool, after)
+                let lamp = b.chorus ? hot : c.colors.highlight, color = lamp.mixed(cool, after), sung = w.voice.sung(t)
+                // It lands bright; then the letters to come fall into the shade, less so in a quick word, and its sides light up as it's sung.
+                let shade = (0.22 + 0.34 * LyricsEase.smooth((w.voice.end - w.start - 0.20) / 0.45)) * (still ? 1 : LyricsEase.smooth((since - 0.05) / 0.26)), flank = (b.chorus ? c.colors.highlight.mixed(dark, 0.30 + 0.36 * hung) : color.mixed(c.colors.highlight, 0.5).mixed(dark, 0.68)).mixed(dark, (b.chorus ? 0.90 : 0.60) * shade * (1 - sung))
                 shown.append(Shown(word: w, id: b.first + i, block: j, view: v, root: deep > 0.5 ? view(cam, place, lift: lift * D + thick - deep) : v, landed: since > 0.27 || still, hold: hold, stay: stay, alpha: fade * LyricsEase.clamp(since / (still ? 0.25 : 0.08)),
-                                   unlit: c.colors.text.mixed(lamp, 0.22), color: color, side: b.chorus ? c.colors.highlight.mixed(dark, 0.30 + 0.36 * hung) : color.mixed(c.colors.highlight, 0.5).mixed(dark, 0.68), sung: w.voice.sung(t)))
+                                   unlit: c.colors.text.mixed(lamp, 0.42).mixed(dark, shade), color: color, side: flank, sung: sung))
             }
         }
         // The line being sung stays on the screen whatever the camera does.
@@ -1162,12 +1179,12 @@ final class DriftLyricScene: LyricScene {
                 let next = blocks[current + 1], word = next.words[0].ink, land = Place(at: next.center, scale: 1, angle: Double(next.angle)).on(CGPoint(x: word.midX, y: word.midY)), at = eye.hung.on(hole.origin)
                 let near = t > (p.pause.start + p.pause.end) / 2 ? CGFloat(1 - LyricsEase.smooth(open / 0.9)) : 0
                 let v = view(cam, seen(Place(at: CGPoint(x: at.x + (land.x - at.x) * near, y: at.y + (land.y - at.y) * near), scale: 1, angle: 0)), lift: 0), r = 0.016 * Double(u)
-                let s = min(min(Double(hole.width) * p.fit * 0.62 / (9.2 * r), Double(hole.height) * p.fit * 0.50 / (2.8 * r), 1.4) * min(eye.far * eye.hung.scale / p.fit, 3), 1.8)
+                let s = min(min(Double(hole.width) * p.fit * 0.62 / (9.2 * r), Double(hole.height) * p.fit * 0.50 / (2.8 * r), 1.8) * min(eye.far * eye.hung.scale / p.fit, 3), 2)
                 count.layer.position = v(.zero)
                 count.layer.setAffineTransform(CGAffineTransform(scaleX: CGFloat(s), y: CGFloat(s)))
                 clear = LyricsEase.smooth(Double(room(count.layer.frame)) / (0.05 * Double(u)))
             }
-            count.pose(p.flatMap { $0.hole == nil ? nil : LyricsFeel.Rest(start: $0.pause.start, end: $0.pause.end, next: 0) }, at: t, after: still ? 1.6 : 2.0, presence: eye.veil * clear)
+            count.pose(p.flatMap { $0.hole == nil ? nil : LyricsFeel.Rest(start: $0.pause.start, end: $0.pause.end, next: 0) }, at: t, after: still ? 1.6 : 2.0, presence: (still && t > (p.map { ($0.pause.start + $0.pause.end) / 2 } ?? .infinity) ? 1 : eye.veil) * clear)
         }
         keep(ids, gone)
     }
@@ -1855,7 +1872,8 @@ final class StackLyricScene: LyricScene {
         let l = blocks[j].line
         if let r = l.rest { return r.end.isFinite ? LyricsEase.smooth(LyricsEase.ramp(t, from: r.start + 0.6, context.reduceMotion ? 0.6 : 1.1)) : 0 }
         let next = j + 1 < blocks.count ? blocks[j + 1].line.start : .infinity
-        return next - l.end > 2.6 ? 0.5 * LyricsEase.smooth(LyricsEase.ramp(t, from: l.end + 1.0, 1.4)) : 0
+        // (The chorus stays lit.)
+        return next - l.end > 2.6 && !l.chorus ? 0.5 * LyricsEase.smooth(LyricsEase.ramp(t, from: l.end + 1.0, 1.4)) : 0
     }
 
     override func render(at t: Double) {
