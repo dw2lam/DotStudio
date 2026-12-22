@@ -176,7 +176,10 @@ final class DotSaverView: ScreenSaverView {
 #endif
         let number: CGDirectDisplayID? = isPreview ? nil : (window?.screen).flatMap(DisplayIdentity.displayID)
         if window?.screen != nil { displayChecked = true }
-        guard number != displayNumber else { return false }
+        // (Asked again even on the same display: identical monitors are told apart by where they
+        // stand, so its key can change when another one goes or they are rearranged. One the
+        // screens don't list just now keeps the key it had.)
+        if let number, number == displayNumber, SaverScreens.current().keys[number] == nil { return false }
         displayNumber = number
         let key = number.flatMap { SaverScreens.key($0) }
         guard key != displayKey else { return false }
