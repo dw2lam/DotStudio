@@ -99,24 +99,11 @@ struct BridgeResponse: Codable, Equatable {
 enum AIBridge {
     static let maxMessage = 8 << 20
 
-    private static func address(_ path: String) -> sockaddr_un? {
-        var addr = sockaddr_un()
-        addr.sun_family = sa_family_t(AF_UNIX)
-        let bytes = Array(path.utf8)
-        guard bytes.count < MemoryLayout.size(ofValue: addr.sun_path) else { return nil }
-        withUnsafeMutableBytes(of: &addr.sun_path) { raw in
-            for (i, b) in bytes.enumerated() { raw[i] = b }
-            raw[bytes.count] = 0
-        }
-        return addr
-    }
-
     private static func setTimeouts(_ fd: Int32, seconds: Int) {
         var tv = timeval(tv_sec: seconds, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-        var one: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        UnixSocket.ignoreSignals(fd)
     }
 
     static func readLine(_ fd: Int32) -> Data? {
@@ -160,20 +147,16 @@ enum AIBridge {
     static func send(_ req: BridgeRequest, store: URL, timeout: Int = 15) -> Result<BridgeResponse, ClientError> {
         let path = AIStore.socketURL(store).path
         guard FileManager.default.fileExists(atPath: path) else { return .failure(.notRunning) }
-        guard var addr = address(path) else { return .failure(.failed("socket path too long: \(path)")) }
+        guard UnixSocket.address(path) != nil else { return .failure(.failed("socket path too long: \(path)")) }
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return .failure(.failed("socket() failed: errno \(errno)")) }
         defer { close(fd) }
         setTimeouts(fd, seconds: timeout)
-        let rc = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-            }
-        }
-        if rc != 0 {
+        let refused = UnixSocket.connect(fd, to: path)
+        if refused != 0 {
             // ECONNREFUSED: a socket file left by an app that quit or crashed.
-            return (errno == ECONNREFUSED || errno == ENOENT) ? .failure(.notRunning)
-                : .failure(.failed("connect() failed: errno \(errno)"))
+            return (refused == ECONNREFUSED || refused == ENOENT) ? .failure(.notRunning)
+                : .failure(.failed("connect() failed: errno \(refused)"))
         }
         guard let body = try? JSONEncoder().encode(req), writeAll(fd, body) else {
             return .failure(.failed("couldn't send the request to DotStudio"))
@@ -210,19 +193,7 @@ enum AIBridge {
         /// Bind and start accepting on a background thread. False = couldn't (path too long, …).
         @discardableResult
         func start() -> Bool {
-            guard var addr = AIBridge.address(path) else { return false }
-            unlink(path)
-            let s = socket(AF_UNIX, SOCK_STREAM, 0)
-            guard s >= 0 else { return false }
-            let old = umask(0o077)
-            let rc = withUnsafePointer(to: &addr) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    bind(s, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-                }
-            }
-            umask(old)
-            guard rc == 0, listen(s, 8) == 0 else { close(s); unlink(path); return false }   // (no socket file = no bridge)
-            chmod(path, 0o600)
+            guard let s = UnixSocket.listen(at: path) else { return false }   // (no socket file = no bridge)
             fd = s
             let t = Thread { [weak self] in self?.acceptLoop(s) }
             t.name = "DotStudio AI bridge"
