@@ -311,10 +311,14 @@ enum WhatsNewClip {
     /// `<base>-dark` (.mov, with a .jpg poster) for the appearance it wears. A release with its
     /// own clip bundles the film and adds a row.
     static let films: [String: String] = [
+        "1.9.1": "whatsnew-1.9.1-notch", // DotStudio's tab in NotchTune (drawn by NotchTune's WhatsNewFilmTests)
         "1.9.0": "whatsnew-1.9.0-lyrics", // one screen, one knob (tools/whatsnew-lyrics)
         "1.8.0": "whatsnew-1.9.0-lyrics", // the same film: only the drawing of the styles differs
         "1.7.0": "whatsnew-1.7.0-retro", // Retro, assembled (App/ThemeFilms; the Theme picker keeps its own films)
     ]
+
+    /// Films that look the same in light and dark (the notch is always black): one file, no suffix.
+    private static let alike: Set<String> = ["whatsnew-1.9.1-notch"]
 
     /// The bundled film's base name for a media line, or nil.
     static func film(for media: Changelog.Media?) -> String? {
@@ -326,7 +330,7 @@ enum WhatsNewClip {
 
     /// The film for a release in light or dark: "whatsnew-1.7.0-retro-dark".
     static func filmName(for release: Changelog.Release, dark: Bool) -> String? {
-        film(for: release.media).map { "\($0)-\(dark ? "dark" : "light")" }
+        film(for: release.media).map { alike.contains($0) ? $0 : "\($0)-\(dark ? "dark" : "light")" }
     }
 }
 

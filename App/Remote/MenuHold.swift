@@ -37,7 +37,7 @@ final class MenuHold: ObservableObject {
 
     private var waitWork: DispatchWorkItem?
     private var letGoWork: DispatchWorkItem?
-    private var launchObserver: NSObjectProtocol?
+    private var launchObserver: NSKeyValueObservation?
 
     private init() {
         hides = AppPrefs.shared.bool(Self.hidesKey, default: true)
@@ -89,11 +89,13 @@ final class MenuHold: ObservableObject {
         giveUp(after: seconds)
         guard Self.notchTuneRunning == nil else { return }
         // Opened at login too, after DotStudio: then it has the usual few seconds from there.
-        launchObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] n in
-            let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-            guard let id = app?.bundleIdentifier, RemoteCaller.notchTuneIDs.contains(id) else { return }
-            self?.giveUp(after: MenuHoldPolicy.connects)
+        // (From the list of what's running: macOS posts no launch for an app without a Dock icon.)
+        launchObserver = NSWorkspace.shared.observe(\.runningApplications) { [weak self] _, _ in
+            DispatchQueue.main.async {
+                guard let self, self.launchObserver != nil, Self.notchTuneRunning != nil else { return }
+                self.launchObserver = nil
+                self.giveUp(after: MenuHoldPolicy.connects)
+            }
         }
     }
 
@@ -118,7 +120,6 @@ final class MenuHold: ObservableObject {
         isExpected = false
         waitWork?.cancel()
         waitWork = nil
-        if let launchObserver { NSWorkspace.shared.notificationCenter.removeObserver(launchObserver) }
         launchObserver = nil
     }
 
