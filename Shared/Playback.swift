@@ -17,10 +17,10 @@ import Foundation
 
 enum Playback {
     /// True after civil sunset at the library's location (or the default location).
-    static func isNight(_ lib: Library) -> Bool {
+    static func isNight(_ lib: Library, at now: Date = Date()) -> Bool {
         var loc: (lat: Double, lon: Double)?
         if let la = lib.locationLat, let lo = lib.locationLon { loc = (la, lo) }
-        return MetalRenderer.solarElevation(location: loc) < (-0.833 * .pi / 180)
+        return MetalRenderer.solarElevation(location: loc, at: now) < (-0.833 * .pi / 180)
     }
 
     /// The styles eligible to play at one time of day, before a rotation slot is picked.

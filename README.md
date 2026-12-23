@@ -55,7 +55,8 @@ the app. Native, local, free.
 - **Adjust.** Brightness, contrast, saturation, exposure, warmth and more for any style.
 - **Ask Claude** *(beta)*. Connect DotStudio to Claude over MCP and ask for a style, or for a
   setting changed, in plain words.
-- **In the menu bar.** Music, wallpaper and styles without opening a window.
+- **In the menu bar, or the notch.** Music, wallpaper and styles without opening a window. With
+  [NotchTune](https://github.com/dw2lam/NotchTune) they can be in the notch instead of the menu bar.
 - **Instant start.** The screensaver is up the moment your Mac goes idle.
 - **Efficient.** Every scene draws with its own GPU pipeline; the wallpaper pauses when windows
   cover it, and frame rate caps on battery. 120 fps on ProMotion displays, when you want it.

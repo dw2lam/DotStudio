@@ -23,6 +23,11 @@
 //      a login launch with no reason to hide opens the main window itself, since SwiftUI
 //      didn't ("Open DotStudio at login" in Dock-app mode means its window).
 //
+//  NotchTune can show DotStudio's controls in the notch instead (App/Remote). While it does, the
+//  menu-bar item is away and DotStudio stays open without it, whatever menu-bar mode says; the item
+//  is back the moment NotchTune hangs up (MenuHold, MenuHoldPolicy). `--in-background` starts
+//  DotStudio as at login, for NotchTune.
+//
 //  "App windows" are titled windows that are visible, minimized, or put away by Hide (⌘H,
 //  another app's Hide Others): the main window(s), Settings, Sparkle's update windows,
 //  open/save panels and alerts. Not: the wallpaper's desktop windows, the status item, menus,
@@ -58,12 +63,13 @@ final class AppPresence: NSObject, ObservableObject {
         }
     }
 
-    /// The DotStudio menu-bar item is shown: menu-bar mode, or a live wallpaper or lyrics to control.
+    /// The DotStudio menu-bar item is shown: menu-bar mode, or a live wallpaper or lyrics to control —
+    /// unless NotchTune shows its controls.
     /// (Music adds its track and controls to the item while it's shown — it never puts the
     /// item up by itself: with menu-bar mode off, closing the window quits, as planned.)
     @Published private(set) var showsMenuBarItem: Bool
 
-    /// This launch came from the login item and started in the menu bar.
+    /// This launch came from the login item (or was asked for in the background) and opened no window.
     private(set) var startedHidden = false
 
     /// Offscreen renders (Shots.swift) build ContentView and the menu many times over: they
@@ -73,7 +79,18 @@ final class AppPresence: NSObject, ObservableObject {
 
     fileprivate weak var model: AppModel?
     private var openMainWindowAction: (() -> Void)?
+    /// The same from the app's own menus (SettingsCommand): there from launch to quit, with no
+    /// window and no menu-bar item.
+    private var openMainWindowFromMenus: (() -> Void)?
     private var wantsMainWindow = false
+    /// The item is out for a moment, for its label to hand over openWindow (makeSureItOpened).
+    private var lentItem = false
+    /// Started with --in-background, and no window opened since: the menu-bar item (or NotchTune) is
+    /// the way in, menu-bar mode or not.
+    private var inBackground = MenuHold.inBackground
+    /// Whatever window a hidden launch opened anyway has been put away.
+    private var launchSettled = false
+    private var quitWork: DispatchWorkItem?
     private var launchDecided = false
     private var launched = false
     private var observers: [NSObjectProtocol] = []
@@ -108,6 +125,10 @@ final class AppPresence: NSObject, ObservableObject {
         guard self.model == nil else { return }
         self.model = model
         backgroundWasActive = stayLine != nil
+        if !inert {
+            MenuHold.shared.prepareLaunch()
+            MenuHold.shared.onChange = { [weak self] in self?.holdChanged() }
+        }
         refreshMenuBarItem()
         backgroundSubs = [WallpaperController.shared.objectWillChange, LyricsWindows.shared.objectWillChange].map {
             $0.receive(on: DispatchQueue.main)      // objectWillChange fires before the change
@@ -156,7 +177,7 @@ final class AppPresence: NSObject, ObservableObject {
         launchDecided = true
         let login = Self.launchedAsLoginItem()
         let background = stayLine != nil   // both restored at didFinishLaunching
-        startedHidden = login && (menuBarMode || background)
+        startedHidden = inBackground || (login && (menuBarMode || background))
         if startedHidden {
             // SwiftUI already skips the window for a login launch on macOS 27; earlier systems
             // may have opened it. Ordered out first, so its close doesn't count as the user's
@@ -176,7 +197,8 @@ final class AppPresence: NSObject, ObservableObject {
                 }
             }
         }
-        log("launch login=\(login) background=\(background) menuBarMode=\(menuBarMode) → \(startedHidden ? "menu bar (accessory)" : "regular")")
+        MenuHold.shared.decideLaunch(login: login || inBackground)
+        log("launch login=\(login) asked=\(inBackground) background=\(background) menuBarMode=\(menuBarMode) → \(startedHidden ? "menu bar (accessory)" : "regular")")
     }
 
     /// applicationDidFinishLaunching.
@@ -187,7 +209,12 @@ final class AppPresence: NSObject, ObservableObject {
             // its onAppear, before it was visible, so mainWindows() skipped it). One run-loop
             // turn later, put away every main window by identifier — visible or not. (macOS 27
             // opens none for a login launch: nothing to do there.)
-            DispatchQueue.main.async { [weak self] in self?.putAwayLaunchWindows() }
+            DispatchQueue.main.async { [weak self] in
+                self?.putAwayLaunchWindows()
+                DispatchQueue.main.async { self?.launchSettled = true }
+            }
+        } else {
+            launchSettled = true
         }
         launched = true
         backgroundWasActive = stayLine != nil
@@ -215,10 +242,14 @@ final class AppPresence: NSObject, ObservableObject {
     }
 
     /// SwiftUI's openWindow / openSettings, captured from a view's environment (the main
-    /// window's root and the menu-bar label both register; either works).
-    func register(openMainWindow: @escaping () -> Void) {
+    /// window's root and the menu-bar label both register; either works) — or from the app's menus.
+    func register(openMainWindow: @escaping () -> Void, fromMenus: Bool = false) {
         guard !inert else { return }
-        openMainWindowAction = openMainWindow
+        if fromMenus { openMainWindowFromMenus = openMainWindow } else { openMainWindowAction = openMainWindow }
+        if launched {
+            // Not inside the view update this may be called from.
+            DispatchQueue.main.async { [weak self] in self?.refreshMenuBarItem() }
+        }
         if wantsMainWindow {
             wantsMainWindow = false
             DispatchQueue.main.async { [weak self] in self?.showMainWindow() }
@@ -236,7 +267,7 @@ final class AppPresence: NSObject, ObservableObject {
             if let w = self.mainWindows().first {
                 if w.isMiniaturized { w.deminiaturize(nil) }
                 w.makeKeyAndOrderFront(nil)
-            } else if let open = self.openMainWindowAction {
+            } else if let open = self.openWindowNow {
                 open()
             } else if NSApp.delegate?.applicationOpenUntitledFile?(NSApp) == true {
                 // No view has handed over openWindow yet: SwiftUI's own "open untitled" opens
@@ -245,7 +276,31 @@ final class AppPresence: NSObject, ObservableObject {
                 self.wantsMainWindow = true   // opened as soon as a view registers openWindow
             }
             self.bringToFront { [weak self] in self?.mainWindows().first }
+            self.makeSureItOpened()
             self.settleSoon()
+        }
+    }
+
+    /// The label's action may not outlive its item, so with the item away the menus' own comes first.
+    private var openWindowNow: (() -> Void)? {
+        showsMenuBarItem ? openMainWindowAction ?? openMainWindowFromMenus : openMainWindowFromMenus ?? openMainWindowAction
+    }
+
+    /// With the menu-bar item away nothing on screen would say that a window didn't open. If none did, the
+    /// item comes back for a moment: its label hands over a fresh openWindow, which opens it (register).
+    private func makeSureItOpened() {
+        guard !showsMenuBarItem, !lentItem else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            guard let self, !self.showsMenuBarItem, !self.lentItem, self.mainWindows().isEmpty else { return }
+            self.log("no main window → menu-bar item out to open one")
+            self.openMainWindowAction = nil
+            self.wantsMainWindow = true
+            self.lentItem = true
+            self.refreshMenuBarItem()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                self?.lentItem = false
+                self?.refreshMenuBarItem()
+            }
         }
     }
 
@@ -291,7 +346,7 @@ final class AppPresence: NSObject, ObservableObject {
     /// A second launch, or a Dock click. Returns false when SwiftUI should open its default
     /// window itself (nothing has registered openWindow yet and no window exists).
     func reopen() -> Bool {
-        if mainWindows().isEmpty && openMainWindowAction == nil {
+        if mainWindows().isEmpty && openWindowNow == nil {
             becomeRegular(activate: true)
             return false
         }
@@ -326,6 +381,9 @@ final class AppPresence: NSObject, ObservableObject {
     private func hasAppWindows(excluding gone: NSWindow? = nil) -> Bool {
         NSApp.windows.contains { $0 !== gone && Self.isAppWindow($0) }
     }
+
+    /// One of DotStudio's windows is on screen, minimized or hidden with the app.
+    var hasOpenWindow: Bool { hasAppWindows() }
 
     func mainWindows() -> [NSWindow] {
         NSApp.windows.filter { w in
@@ -369,6 +427,9 @@ final class AppPresence: NSObject, ObservableObject {
                 guard let w = window(), w.isVisible, !w.isKeyWindow else { return }
                 NSApp.activate(ignoringOtherApps: true)
                 w.makeKeyAndOrderFront(nil)
+                // Asked for from another app (NotchTune), macOS may not make DotStudio active: the
+                // window still comes up above the others.
+                if delay == 0.3, !NSApp.isActive { w.orderFrontRegardless() }
             }
         }
     }
@@ -379,7 +440,7 @@ final class AppPresence: NSObject, ObservableObject {
         settleWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.launched, !self.hasAppWindows() else { return }
-            if self.menuBarMode || self.stayLine != nil { self.enterMenuBar() }
+            if self.hold.staysOpen { self.enterMenuBar() }
         }
         settleWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
@@ -406,6 +467,10 @@ final class AppPresence: NSObject, ObservableObject {
 
     private func windowShown(_ window: NSWindow?) {
         guard launched, let w = window, Self.isAppWindow(w), w.isVisible else { return }
+        if inBackground, launchSettled {
+            inBackground = false     // from here on it's like any other launch
+            refreshMenuBarItem()
+        }
         // A window opened some other way (Sparkle's own alert, a panel): it needs a Dock icon.
         // Activation stays with whoever opened it.
         if NSApp.activationPolicy() != .regular || accessoryWork != nil { becomeRegular(activate: false) }
@@ -420,6 +485,9 @@ final class AppPresence: NSObject, ObservableObject {
             log("last window closed, menu-bar mode off, wallpaper or lyrics on → menu bar")
             enterMenuBar()
             showStayNoticeOnce()
+        } else if hold.staysOpen {
+            log("last window closed, menu-bar mode off, NotchTune has the controls → stay")
+            enterMenuBar()
         } else {
             log("last window closed, menu-bar mode off → quit")
             NSApp.terminate(nil)
@@ -431,14 +499,45 @@ final class AppPresence: NSObject, ObservableObject {
         refreshMenuBarItem()
         defer { backgroundWasActive = active }
         // Menu-bar mode off and DotStudio was only still running for the wallpaper or the lyrics.
-        guard launched, backgroundWasActive, !active, !menuBarMode, !hasAppWindows() else { return }
+        guard launched, backgroundWasActive, !active, !hold.staysOpen, !hasAppWindows() else { return }
         log("wallpaper and lyrics off with no window, menu-bar mode off → quit")
         NSApp.terminate(nil)
     }
 
     private func refreshMenuBarItem() {
-        let shows = menuBarMode || stayLine != nil
-        if shows != showsMenuBarItem { showsMenuBarItem = shows }
+        let shows = hold.showsItem
+        guard shows != showsMenuBarItem else { return }
+        showsMenuBarItem = shows
+        if !shows { closeNotice() }     // it points at the item
+        log("menu-bar item \(shows ? "shown" : "hidden")")
+    }
+
+    // MARK: NotchTune (App/Remote)
+
+    /// Everything that decides whether the item shows, and whether DotStudio stays without a window.
+    private var hold: MenuHoldPolicy {
+        let notch = MenuHold.shared
+        // (Until the launch is over, the menus' openWindow may still be on its way.)
+        let canOpen = openMainWindowFromMenus != nil || openMainWindowAction != nil || !launched
+        return MenuHoldPolicy(menuBarMode: menuBarMode, plays: stayLine != nil, background: inBackground, held: notch.isHeld,
+                              expected: notch.isExpected, hides: notch.hides, canOpenWindows: canOpen, lent: lentItem)
+    }
+
+    /// NotchTune took the controls or gave them back, or the setting changed.
+    private func holdChanged() {
+        refreshMenuBarItem()
+        quitWork?.cancel()
+        quitWork = nil
+        guard launched, !hold.staysOpen, !hasAppWindows() else { return }
+        // Menu-bar mode off, nothing playing and no window: DotStudio was only still open for
+        // NotchTune. The usual rule is to quit, once it's clear NotchTune isn't just restarting.
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.hold.staysOpen, !self.hasAppWindows() else { return }
+            self.log("NotchTune gone with no window, menu-bar mode off → quit")
+            NSApp.terminate(nil)
+        }
+        quitWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: work)
     }
 
     // MARK: Login launch
@@ -468,6 +567,9 @@ final class AppPresence: NSObject, ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             // Still true? (A window may have reopened, or the wallpaper stopped, meanwhile.)
             guard let self, !self.menuBarMode, self.stayLine != nil, !self.hasAppWindows() else { return }
+            // It's about the menu bar, which has nothing of DotStudio's while NotchTune shows its
+            // controls. Not answered: it comes the next time, if there is an item then.
+            guard self.showsMenuBarItem else { return }
             self.presentStayNotice()
         }
     }

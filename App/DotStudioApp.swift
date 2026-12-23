@@ -53,6 +53,7 @@ struct DotStudioApp: App {
         SetupCoach.runSelfTestIfRequested()   // DOTSTUDIO_COACH_SELFTEST: the coach overlay's click-through checks, then exits
         ConsoleMenuSelfTest.runIfRequested()  // DOTSTUDIO_MENU_SELFTEST: Retro's dropdown — rows, keys, mouse, VoiceOver — then exits
         WhatsNew.runSelfTestIfRequested()     // DOTSTUDIO_WHATSNEW_SELFTEST: changelog parser + the once-only rule, then exits
+        RemoteSelfTest.runIfRequested()       // DOTSTUDIO_REMOTE_SELFTEST: every op against a real model, headless, then exits
         if ProcessInfo.processInfo.environment["DOTSTUDIO_MIGRATE_ONLY"] != nil {
             // Headless migration check (pair with DOTSTUDIO_STORE_DIR): migrates library.json
             // the way a launch does, saves it, prints a summary, exits.
@@ -75,6 +76,7 @@ struct DotStudioApp: App {
         WeatherService.shared.attach(model: model)        // started in applicationDidFinishLaunching
         SignalService.shared.attach(model: model)         // Signals + When rules (App/Signals); started there too
         AppPresence.shared.attach(model: model)
+        RemoteHost.shared.attach(model: model)             // started in applicationDidFinishLaunching
         SetupGuidePanel.shared.attach(model: model)        // Help ▸ Set Up Screensaver… (SetupGuidePanel.swift)
         LoginNudge.shared.attach(model: model)             // started in applicationDidFinishLaunching
         LyricsNudge.shared.attach(model: model)            // (as is this)
@@ -97,6 +99,7 @@ struct DotStudioApp: App {
         // A double-clicked .dotstudiopreset goes to AppDelegate.application(_:open:), which
         // imports it and brings THE main window forward — not a new window per document.
         .handlesExternalEvents(matching: [])
+        .opensAtLaunch(!MenuHold.inBackground)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("New Look") { model.addPreset() }
@@ -148,11 +151,7 @@ struct DotStudioApp: App {
                 Divider()
                 Button("Report a Problem…") { CrashReportPanel.shared.reportProblem() }
             }
-            // Settings is a page of the main window (so it works in full screen), not a window.
-            CommandGroup(replacing: .appSettings) {
-                Button("Settings…") { AppPresence.shared.showSettings() }
-                    .keyboardShortcut(",")
-            }
+            SettingsCommand()
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") { updates.primaryAction() }
                     .disabled(!updates.canCheck)
@@ -170,6 +169,34 @@ struct DotStudioApp: App {
             DotStudioMenuLabel()
         }
         .menuBarExtraStyle(.menu)
+    }
+}
+
+/// Settings is a page of the main window (so it works in full screen), not a window.
+///
+/// It also hands AppPresence SwiftUI's openWindow as the app's menus are built, which is at every launch:
+/// a window can be opened though none has been and the menu bar item is away (NotchTune has its
+/// controls). (It takes a command that's really there: SwiftUI never looks inside EmptyCommands.)
+private struct SettingsCommand: Commands {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Commands {
+        let _ = AppPresence.shared.register(openMainWindow: { openWindow(id: DotStudioApp.mainWindowID) }, fromMenus: true)
+        CommandGroup(replacing: .appSettings) {
+            Button("Settings…") { AppPresence.shared.showSettings() }
+                .keyboardShortcut(",")
+        }
+    }
+}
+
+private extension Scene {
+    /// Off: SwiftUI doesn't open this scene's window at launch (macOS 15; earlier, AppPresence puts it away).
+    func opensAtLaunch(_ on: Bool) -> some Scene {
+        if #available(macOS 15, *) {
+            return defaultLaunchBehavior(on ? .automatic : .suppressed)
+        } else {
+            return self
+        }
     }
 }
 
@@ -197,6 +224,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         WeatherService.shared.start()             // live weather for the sea scenes (App/Weather)
         SignalService.shared.start()              // live signals + the When rules' decision (App/Signals)
         AppPresence.shared.didFinishLaunching()   // login launch → menu bar; else a regular Dock app
+        RemoteHost.shared.start()                 // NotchTune can show the controls (App/Remote)
         // "Start at login?" once, when the wallpaper or music display is turned on (after the
         // restore above, so restoring never counts as turning on).
         LoginNudge.shared.start()
@@ -231,6 +259,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         Breadcrumbs.note("quit")
         AIBridgeHost.shared.stop()     // dotstudio-mcp edits the files from now on
+        RemoteHost.shared.stop()
         LyricsWindows.shared.stop()
         MusicLifecycle.shared.stop()   // clears music.json: the saver shows no stale track
         WallpaperController.shared.shutdown()

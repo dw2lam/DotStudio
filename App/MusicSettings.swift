@@ -7,6 +7,7 @@ struct MusicSettingsSection: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject private var now = MusicNow.shared
     @ObservedObject private var presence = AppPresence.shared
+    @ObservedObject private var notch = MenuHold.shared
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledLength(relativeTo: .body) private var segmentWidth: CGFloat = SettingsMetrics.segmentWidth
 
@@ -87,13 +88,20 @@ struct MusicSettingsSection: View {
             VStack(alignment: .leading, spacing: Space.xs) {
                 SettingsNote("While a song plays in Spotify or Apple Music, the screensaver shows it over whatever style is playing — as a compact card (in a corner, an edge’s middle or the centre), or full screen: over the album's living art or your screensaver, softly blurred, or on the cover itself — or the song's lyrics. When the music stops, the screensaver is all that's left.")
                 // What closing the window does (AppPresence.windowClosed), as General says.
-                SettingsNote(presence.menuBarMode
-                    ? "DotStudio has to be running to know what's playing — closing its window keeps it in the menu bar."
-                    : "DotStudio has to be running to know what's playing. With Keep running in the menu bar off, closing its window quits DotStudio — unless a live wallpaper is playing — and the screensaver stops showing what's playing.")
+                SettingsNote(closingNote)
                 SettingsNote("Song details come from the players on this Mac. When a player doesn't hand over the cover, DotStudio looks it up in Spotify's or Apple's public catalog. Only the song's ID, or its artist and album (its title when there's no album), is sent.")
             }
         }
         .onAppear { now.refreshAutomation() }
+    }
+
+    private var closingNote: String {
+        if notch.isHeld, notch.isAway || !presence.menuBarMode {
+            return "DotStudio has to be running to know what's playing — while NotchTune is connected, closing its window keeps it running."
+        }
+        return presence.menuBarMode
+            ? "DotStudio has to be running to know what's playing — closing its window keeps it in the menu bar."
+            : "DotStudio has to be running to know what's playing. With Keep running in the menu bar off, closing its window quits DotStudio — unless a live wallpaper is playing — and the screensaver stops showing what's playing."
     }
 
     private func showMusicDetail(_ spec: MusicSpec) -> String {

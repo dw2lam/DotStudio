@@ -477,6 +477,8 @@ check("music.show" in json.dumps(next(t for t in tc.req("tools/list")["result"][
 # each group
 ok(upd({"general.menuBarMode": False}), "general: menu-bar mode off")
 check(prefs(T).get("menuBarMode") is False, "  → app-prefs.json (a test store never touches the real defaults)")
+ok(upd({"general.hideIconForNotchTune": False}), "general: keep the menu bar icon beside NotchTune")
+check(prefs(T).get("hideMenuBarIconForNotchTune") is False and prefs(T).get("menuBarMode") is False, "  → app-prefs.json, menu-bar mode kept")
 err(upd({"general.openAtLogin": True}), "general: open at login refused without the app", "running")
 ok(upd({"screensaver.changeEveryMinutes": 15, "screensaver.shuffle": True, "screensaver.crossfadeSeconds": 2.5, "screensaver.quality": "efficient"}),
    "screensaver: interval, shuffle, crossfade, quality")

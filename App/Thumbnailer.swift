@@ -72,6 +72,8 @@ final class Thumbnailer {
     private var posters: [String: MTLTexture] = [:]
     private var postersPending: Set<String> = []
     private var postersFailed: Set<String> = []
+    /// Stills to draw once the poster being made is in (`still`).
+    private var posterWaiters: [() -> Void] = []
     /// Twice the tile (Retina): a 4K video's full-size frame would be a 33 MB texture.
     static let posterMaxSize = CGSize(width: 896, height: 560)
 
@@ -260,6 +262,34 @@ final class Thumbnailer {
             signal(id).revision += 1
         }
         if let next, next.stamp != job.stamp { refresh(next) }
+    }
+
+    // MARK: One still (App/Remote)
+
+    /// A style's still as the gallery has it, without music on it: drawn in the background and
+    /// handed back on the main thread; nil when it couldn't be. The gallery's own stills stay as
+    /// they are. A video's Look waits for the video's poster.
+    func still(for preset: Preset, source: SourceSpec, music settings: MusicSpec, done: @escaping (CGImage?) -> Void) {
+        guard renderer != nil else { DispatchQueue.main.async { done(nil) }; return }
+        whenPosterIsIn(preset.isScene ? nil : source) { [self] in
+            let live = Self.refreshPeriod(preset) != nil
+            let job = Job(preset: preset, source: source, poster: preset.isScene ? nil : posterTexture(for: source), settings: settings,
+                          music: preset.isMusicScene ? .empty : nil, location: live ? location() : nil,
+                          time: thumbTime(preset, source), period: nil, stamp: Stamp(content: 0, bucket: 0))
+            refreshQueue.async {
+                let frame = self.render(job)
+                DispatchQueue.main.async { done(frame) }
+            }
+        }
+    }
+
+    /// Runs `body` once the source's poster has landed, or never will. Main thread.
+    private func whenPosterIsIn(_ source: SourceSpec?, _ body: @escaping () -> Void) {
+        guard let source, posterTexture(for: source) == nil, let name = source.mediaFilename, postersPending.contains(name) else {
+            body()
+            return
+        }
+        posterWaiters.append(body)
     }
 
     // MARK: Prewarm
@@ -526,6 +556,11 @@ final class Thumbnailer {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.postersPending.remove(name)
+                defer {
+                    let waiting = self.posterWaiters
+                    self.posterWaiters = []
+                    waiting.forEach { $0() }
+                }
                 // Match ImageSource's loader options so posters render identically.
                 let loader = MTKTextureLoader(device: device)
                 let opts: [MTKTextureLoader.Option: Any] = [
