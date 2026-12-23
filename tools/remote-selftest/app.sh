@@ -8,6 +8,8 @@ ROOT="${0:A:h:h:h}"
 APP="${1:-$ROOT/.dd/remote/Build/Products/Debug/DotStudio.app}"
 BIN="$APP/Contents/MacOS/DotStudio"
 [[ -x "$BIN" ]] || { echo "no app at $APP"; exit 2; }
+# A build without the test in it (Release) would just open DotStudio.
+LC_ALL=C grep -aq RemoteSelfTestRun "$APP"/Contents/MacOS/DotStudio* || { echo "not a Debug build: $APP"; exit 2; }
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/store" "$TMP/home"
