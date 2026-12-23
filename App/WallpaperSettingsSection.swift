@@ -5,6 +5,7 @@ import SwiftUI
 struct WallpaperSettingsSection: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject private var wallpaper = WallpaperController.shared
+    @ObservedObject private var notch = MenuHold.shared
     @ScaledLength(relativeTo: .body) private var segmentWidth: CGFloat = SettingsMetrics.segmentWidth
     @ScaledLength(relativeTo: .body) private var popUpMaxWidth: CGFloat = SettingsMetrics.popUpMaxWidth
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -153,7 +154,7 @@ struct WallpaperSettingsSection: View {
             SettingsHeader("Live Wallpaper")
         } footer: {
             VStack(alignment: .leading, spacing: Space.xs) {
-                SettingsNote("Plays while DotStudio is open — closing the window keeps it running from the menu bar. Same as Screensaver plays exactly what the screensaver shows, in step.")
+                SettingsNote("Plays while DotStudio is open — closing the window keeps it running\(notch.isAway ? "" : " from the menu bar"). Same as Screensaver plays exactly what the screensaver shows, in step.")
                 SettingsNote("Balanced quality draws at three-quarter resolution on Retina displays. The lock-screen picture updates when your Mac locks; turning it off restores your own picture.")
             }
         }

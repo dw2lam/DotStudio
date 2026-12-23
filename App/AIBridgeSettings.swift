@@ -16,6 +16,7 @@ extension AIBridgeHost {
         let wall = WallpaperController.shared.settings
         let wallJSON = (try? JSONEncoder().encode(wall)).flatMap { try? JSONDecoder().decode([String: JSONValue].self, from: $0) } ?? [:]
         var prefs: [String: Bool] = [AppPresence.menuBarModeKey: AppPresence.shared.menuBarMode,
+                                     MenuHold.hidesKey: MenuHold.shared.hides,
                                      WeatherService.enabledKey: WeatherService.shared.enabled]
         if let u = UpdateController.current {
             prefs["SUEnableAutomaticChecks"] = u.automaticallyChecks
@@ -135,6 +136,7 @@ extension AIBridgeHost {
             let v = c.value
             switch c.def.key {
             case "general.menuBarMode": AppPresence.shared.menuBarMode = v.boolValue ?? true
+            case "general.hideIconForNotchTune": MenuHold.shared.hides = v.boolValue ?? true
             case "general.openAtLogin":
                 if let err = LoginItem.set(v.boolValue ?? false) { problems.append(err) }
             case "weather.live": WeatherService.shared.enabled = v.boolValue ?? true
@@ -184,6 +186,7 @@ extension AIBridgeHost {
         let library: Library
         let wallpaper = WallpaperController.shared.settings
         let menuBar = AppPresence.shared.menuBarMode
+        let hidesIcon = MenuHold.shared.hides
         let weather = WeatherService.shared.enabled
         let login = LoginItem.status() != .off
         let checks = UpdateController.current?.automaticallyChecks
@@ -229,6 +232,7 @@ extension AIBridgeHost {
 
             if wall.enabled, !w.settings.enabled { w.setEnabled(true) }
             if now.menuBar == after.menuBar, now.menuBar != before.menuBar { AppPresence.shared.menuBarMode = before.menuBar }
+            if now.hidesIcon == after.hidesIcon, now.hidesIcon != before.hidesIcon { MenuHold.shared.hides = before.hidesIcon }
             if now.weather == after.weather, now.weather != before.weather { WeatherService.shared.enabled = before.weather }
             if now.login == after.login, now.login != before.login { LoginItem.set(before.login) }
             if let u = UpdateController.current {

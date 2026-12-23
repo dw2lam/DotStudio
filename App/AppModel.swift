@@ -30,6 +30,28 @@ final class AppModel: ObservableObject {
         return t
     }
     private var _thumbnailer: Thumbnailer?
+    /// (RemoteSelfTest: asking for the stills themselves would make them.)
+    var hasThumbnailer: Bool { _thumbnailer != nil }
+
+    /// The same, made in the background if there's none: its renderer waits for the shaders to compile,
+    /// which takes many seconds the first time after an update. For the remote's stills, which nobody may
+    /// notice in the app. `then` runs on the main thread.
+    func thumbnailerInBackground(_ then: @escaping (Thumbnailer) -> Void) {
+        if let t = _thumbnailer { then(t); return }
+        let store = store
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let t = Thumbnailer(store: store)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self._thumbnailer == nil {       // (a window may have opened and made its own)
+                    t.location = { [weak self] in self?.locationTuple }
+                    self._thumbnailer = t
+                }
+                then(self.thumbnailer)
+            }
+        }
+    }
+
     /// What music showed as before Lyrics was picked (this run): where turning them off goes back to.
     var beforeLyrics: MusicSpec?
 
@@ -208,6 +230,7 @@ final class AppModel: ObservableObject {
     private static let locationDisabled = ProcessInfo.processInfo.environment["DOTSTUDIO_UI_SHOTS"] != nil
         || ProcessInfo.processInfo.environment["DOTSTUDIO_SHOTS"] != nil
         || ProcessInfo.processInfo.environment["DOTSTUDIO_PERF_PROBE"] != nil
+        || RemoteSelfTest.isRequested
 
     /// Resolve the device location now (launch: also refreshes a cached one) and cache it in
     /// the library; then again about daily, or sooner with backoff after a failure.

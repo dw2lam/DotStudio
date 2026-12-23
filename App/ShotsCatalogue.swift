@@ -783,6 +783,13 @@ extension UIShots {
         s.append(Screen(name: "settings-general-off", frame: .fit(width: 640, minHeight: 160),
                         prepare: { _ in AppPresence.shared.menuBarMode = false },
                         view: { _ in AnyView(SettingsSectionPreview { GeneralSettingsSection() }) }))
+        // …with NotchTune on this Mac, connected, and connected with menu-bar mode off
+        for (tag, connected, menuBar) in [("notch", false, true), ("notch-on", true, true), ("notch-on-off", true, false)] {
+            s.append(Screen(name: "settings-general-\(tag)", frame: .fit(width: 640, minHeight: 160), prepare: { _ in
+                AppPresence.shared.menuBarMode = menuBar
+                MenuHold.shared.setDemo(installed: true, connected: connected, holds: connected)
+            }, view: { _ in AnyView(SettingsSectionPreview { GeneralSettingsSection() }) }))
+        }
         // Settings › Music: nothing playing, playing (controls), permission needed (all Corner,
         // the default), Show music Off (not watching), and Full Screen (its own options)
         for (scenario, tag) in [(MusicDemo.Scenario.idle, ""), (.playing, "-playing"), (.denied, "-denied"),

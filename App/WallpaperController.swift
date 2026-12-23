@@ -656,6 +656,7 @@ final class WallpaperController: ObservableObject {
 
     /// One host per connected display; existing ones follow moves and resolution changes.
     private func rebuildHosts(store: SharedStore) {
+        guard !RemoteSelfTest.isRequested else { return }    // the settings change; the desktop doesn't
         let loop = makeRenderLoop(store: store)
         let keys = DisplayIdentity.keys(NSScreen.screens)   // identical monitors told apart
         var seen = Set<CGDirectDisplayID>()
@@ -1131,7 +1132,7 @@ final class WallpaperController: ObservableObject {
     /// Bumped by every render and every restore: a render that finishes after either is dropped.
     var lockGeneration = 0
     /// Offscreen renders and demos never touch the real desktop picture.
-    static let lockPictureAllowed = !DemoHooks.isActive && !OffscreenCapture.isActive
+    static let lockPictureAllowed = !DemoHooks.isActive && !OffscreenCapture.isActive && !RemoteSelfTest.isRequested
         && ProcessInfo.processInfo.environment["DOTSTUDIO_SHOTS"] == nil
 
     /// What a display's still was drawn from: the same again needs no new render.

@@ -254,6 +254,7 @@ enum UIShots {
             MainActor.assumeIsolated { MusicNow.demoLyrics = nil }
             if WallpaperController.shared.userPaused { WallpaperController.shared.togglePause() }
             AppPresence.shared.menuBarMode = true   // the default (prefs are in-memory here)
+            MenuHold.shared.setDemo()                // NotchTune isn't here
             if !WeatherService.shared.enabled { WeatherService.shared.enabled = true }
             AIConnect.shared.pinned = nil            // (the MCP popover screens pin their own)
             LoginItem.demoStatus = .off             // never SMAppService here (LoginItem.swift)

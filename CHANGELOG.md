@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.9.1 — In the notch
+
+![DotStudio's tab opening in the notch: another style on the desktop, paused, then the first one again](https://dotstudio.davidlam.online/media/whatsnew/1.9.1.webp)
+
+### New
+- **DotStudio in NotchTune.** [NotchTune](https://github.com/dw2lam/NotchTune), the app that lives
+  in the notch, now has a tab for DotStudio: pause your wallpaper, change what's playing, and set
+  the screensaver and lyrics. NotchTune 2.6.2 or later asks to connect it.
+- **One less menu bar icon.** While NotchTune is connected, DotStudio's icon is away, and it's back
+  the moment NotchTune isn't. To keep both, turn off Hide the menu bar icon while NotchTune is
+  connected in Settings › General.
+
+### Changed
+- With Keep running in the menu bar off, closing the window no longer quits DotStudio while NotchTune
+  is connected.
+
 ## 1.9.0 — Lyrics, redrawn
 
 ![Turning a knob through the redrawn lyrics styles, then the lock screen and the desktop](https://dotstudio.davidlam.online/media/whatsnew/1.9.0.webp)

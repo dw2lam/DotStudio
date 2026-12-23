@@ -12,7 +12,7 @@ mkdir -p "$BIN"
 xcrun -sdk macosx swiftc -O -suppress-warnings -import-objc-header "$ROOT/Shared/Bridging.h" -I "$ROOT/Shared" \
   "$ROOT"/Shared/*.swift "$ROOT"/Shared/Scenes/*.swift "$ROOT"/Shared/Music/*.swift "$ROOT"/Shared/Weather/*.swift \
   "$ROOT"/Shared/Signals/*.swift "$ROOT"/Shared/Signals/Fetch/*.swift \
-  "$ROOT/Shared/AI/LibraryEdits.swift" "$ROOT/Shared/AI/LibraryOps.swift" "$ROOT/Shared/AI/AIBridge.swift" "$ROOT/Shared/AI/AIStore.swift" \
+  "$ROOT/Shared/AI/LibraryEdits.swift" "$ROOT/Shared/AI/LibraryOps.swift" "$ROOT/Shared/AI/AIBridge.swift" "$ROOT/Shared/AI/UnixSocket.swift" "$ROOT/Shared/AI/AIStore.swift" \
   "$ROOT"/App/Wallpaper{Settings,Pick,Power,Pacing,Budget,Activity}.swift "$ROOT/App/MusicFeedHub.swift" "$ROOT/App/LyricsWindows.swift" \
   "$ROOT/App/LyricsWindowsPolicy.swift" "$ROOT/App/LyricsWindow.swift" "$ROOT/App/LockScreenSpace.swift" \
   "$ROOT/tools/lyrics-windows-selftest/main.swift" -o "$BIN/lyrics-windows-selftest"

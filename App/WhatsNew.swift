@@ -213,6 +213,12 @@ extension WhatsNew {
                       && Bundle.main.url(forResource: name, withExtension: "mov") != nil, "\(name).mov + .jpg are bundled")
             }
         } else { check(false, "1.7.0 found") }
+        if let r191 = bundled.release(for: "1.9.1") {
+            let name = WhatsNewClip.filmName(for: r191, dark: false) ?? "?"
+            check(name == "whatsnew-1.9.1-notch" && WhatsNewClip.filmName(for: r191, dark: true) == name
+                  && Bundle.main.url(forResource: name, withExtension: "jpg") != nil
+                  && Bundle.main.url(forResource: name, withExtension: "mov") != nil, "1.9.1 → \(name).mov + .jpg, in light and dark")
+        } else { check(false, "1.9.1 found") }
         for version in ["1.9.0", "1.8.0"] {
             guard let r = bundled.release(for: version) else { check(false, "\(version) found"); continue }
             for dark in [false, true] {

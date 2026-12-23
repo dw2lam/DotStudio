@@ -46,8 +46,7 @@ extension MetalRenderer {
 
     /// Live sun direction (view space) + the user's longitude, from the wall clock and
     /// the Mac's time zone — no Location permission needed.
-    static func astro(location: (lat: Double, lon: Double)?) -> (sun: simd_float3, userLon: Float, userLat: Float, hasLoc: Bool) {
-        let now = Date()
+    static func astro(location: (lat: Double, lon: Double)?, at now: Date = Date()) -> (sun: simd_float3, userLon: Float, userLat: Float, hasLoc: Bool) {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(identifier: "UTC")!
         let c = cal.dateComponents([.hour, .minute, .second], from: now)
@@ -67,8 +66,8 @@ extension MetalRenderer {
     /// Solar elevation (radians) at the user's location right now, derived from
     /// astro()'s sun vector: sin(alt) = sinφ·sun.y + cosφ·sun.z. Negative below the
     /// horizon; −0.833° is conventional sunset (refraction + solar radius).
-    static func solarElevation(location: (lat: Double, lon: Double)?) -> Double {
-        let a = astro(location: location)
+    static func solarElevation(location: (lat: Double, lon: Double)?, at now: Date = Date()) -> Double {
+        let a = astro(location: location, at: now)
         let s = Double(sin(a.userLat)) * Double(a.sun.y) + Double(cos(a.userLat)) * Double(a.sun.z)
         return asin(max(-1, min(1, s)))
     }

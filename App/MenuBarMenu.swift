@@ -68,17 +68,13 @@ struct ScreensaverMenu: View {
         switch model.setupStatus {
         case .ready:
             let lineup = model.screensaverLineup
-            let now = model.nowPlayingID.flatMap(model.preset)?.name ?? "—"
-            let pins = model.screensaverPins
-            if roster.displays.contains(where: { pins[$0.key] != nil }) {
+            let lines = model.screensaverByDisplay(roster)
+            if lines.isEmpty {
+                Text("Screensaver: \(menuName(model.styleName(model.nowPlayingID)))")
+            } else {
                 // Some displays play a style of their own: one line per display.
                 Text("Screensaver")
-                ForEach(roster.displays) { d in
-                    let style = pins[d.key].flatMap { model.preset($0.presetID) }?.name ?? now
-                    Text("\(menuName(d.name, limit: 24)): \(menuName(style, limit: 26))")
-                }
-            } else {
-                Text("Screensaver: \(menuName(now))")
+                ForEach(lines) { Text($0.menuLine(model)) }
             }
             if lineup.rotates {
                 Text("Rotating \(lineup.playlist.count) styles")
