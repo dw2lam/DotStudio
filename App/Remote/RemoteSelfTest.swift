@@ -8,6 +8,9 @@
 //        the menu bar item's comings and goings, and the clock's changes. No window, no wallpaper on
 //        the desktop, no sound, no network; the real library, the login item and the installed
 //        screensaver are never touched. Only this process may connect. tools/remote-selftest/app.sh.
+//    DOTSTUDIO_REMOTE_SELFTEST=serve
+//        The same model and host, answering whoever connects to the throwaway store's socket for two
+//        minutes: NotchTune's own end is tried against it (its DotStudioTests).
 
 import AppKit
 import SwiftUI
@@ -35,7 +38,8 @@ enum RemoteSelfTest {
         AppPrefs.shared.ephemeral()
         DemoHooks.setupOverride = .ready
         guard #available(macOS 15, *) else { print("remote self-test: needs macOS 15"); exit(3) }
-        MainActor.assumeIsolated { RemoteSelfTestRun().run() }
+        let serves = ProcessInfo.processInfo.environment["DOTSTUDIO_REMOTE_SELFTEST"] == "serve"
+        MainActor.assumeIsolated { serves ? RemoteSelfTestRun().serve() : RemoteSelfTestRun().run() }
         #endif
     }
 }
@@ -223,7 +227,7 @@ private final class RemoteSelfTestRun {
 
     // MARK: Run
 
-    func run() {
+    private func attach() {
         model.library.locationLat = 43.65
         model.library.locationLon = -79.38
         model.save()
@@ -236,6 +240,20 @@ private final class RemoteSelfTestRun {
                                           update: { [weak self] _ in self?.notes.append("update") },
                                           quit: { [weak self] in self?.notes.append("quit") },
                                           setUpDisplay: { [weak self] in self?.notes.append("setUp \($0.key)") })
+    }
+
+    func serve() {
+        attach()
+        host.start(allows: { _ in true })
+        print("serving \(RemoteWire.socketURL(model.store.baseDir).path)")
+        fflush(stdout)
+        spin(120)
+        host.stop()
+        exit(0)
+    }
+
+    func run() {
+        attach()
         host.start(allows: { RemoteCaller.pid($0) == getpid() })
         spin(0.3)
 
