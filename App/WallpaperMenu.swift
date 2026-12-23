@@ -13,15 +13,15 @@ struct WallpaperMenu: View {
     @ObservedObject private var roster = DisplayRoster.shared
 
     var body: some View {
-        let synced = wallpaper.isActive && wallpaper.followsScreensaver
+        let synced = wallpaper.isInStep
         if wallpaper.isActive {
-            let lines = perDisplay(synced: synced)
+            let lines = model.wallpaperByDisplay(wallpaper, roster)
             if lines.isEmpty {
-                Text("Wallpaper: \(menuName(shownName))")
+                Text("Wallpaper: \(menuName(model.styleName(model.wallpaperShown(wallpaper, roster))))")
             } else {
                 // Some displays play a style of their own: one line per display.
                 Text("Wallpaper")
-                ForEach(lines, id: \.self) { Text($0) }
+                ForEach(lines) { Text($0.menuLine(model)) }
             }
             if let status = wallpaper.statusText {
                 Text(status)
@@ -34,7 +34,7 @@ struct WallpaperMenu: View {
             Button("Stop Wallpaper") { wallpaper.stop() }
         } else {
             Text("Wallpaper: Off")
-            if let first = startStyle {
+            if let first = model.wallpaperToStart(wallpaper) {
                 Button("Set \u{201C}\(menuName(first.name, limit: 24))\u{201D} as Wallpaper") { WallpaperSlot.shared.set(first.id) }
                 sameAsScreensaver(false)
                 MenuBarStylePicker(title: "Set as Wallpaper", presets: model.library.presets,
@@ -44,41 +44,11 @@ struct WallpaperMenu: View {
         }
     }
 
-    /// What the desktop shows: the shared pick — or, with every connected display on a style of
-    /// its own (one display, pinned), that style.
-    private var shownName: String {
-        let lineup = DisplayLineup(model: model, displays: roster.displays, wallpaperShared: wallpaper.currentPreset?.id,
-                                   wallpaperPins: wallpaper.settings.displayStyles,
-                                   synced: wallpaper.isActive && wallpaper.followsScreensaver)
-        return (lineup.wallpaperNow ?? wallpaper.currentPreset?.id).flatMap(model.preset)?.name ?? "—"
-    }
-
-    /// "<display>: <style>" per connected display, when some display plays a style of its own
-    /// (the wallpaper's own, or — synced — the screensaver's); empty otherwise.
-    private func perDisplay(synced: Bool) -> [String] {
-        guard roster.isMulti || roster.hasPin(synced ? model.screensaverPins : wallpaper.settings.displayStyles,
-                                              alive: { model.preset($0) != nil }) else { return [] }
-        let lineup = DisplayLineup(model: model, displays: roster.displays,
-                                   wallpaperShared: wallpaper.currentPreset?.id,
-                                   wallpaperPins: wallpaper.settings.displayStyles, synced: synced)
-        guard !(synced ? lineup.screensaverPinned : lineup.wallpaperPinned).isEmpty else { return [] }
-        return roster.displays.map { d in
-            "\(menuName(d.name, limit: 24)): \(menuName(lineup.wallpaper[d.key].flatMap(model.preset)?.name ?? "—", limit: 26))"
-        }
-    }
-
     /// Checked while the desktop follows the screensaver. Choosing it while the wallpaper is
     /// off starts it, in step; unchecking keeps the style on screen as the wallpaper's own.
     private func sameAsScreensaver(_ on: Bool) -> some View {
         Toggle("Same as Screensaver", isOn: Binding(get: { on },
                                                     set: { wallpaper.setFollowsScreensaver($0) }))
-    }
-
-    /// What "Set “X” as Wallpaper" starts: the style it played last, else what the screensaver plays.
-    private var startStyle: Preset? {
-        wallpaper.settings.presetID.flatMap(model.preset)
-            ?? model.library.activeID.flatMap(model.preset)
-            ?? model.library.presets.first
     }
 }
 
