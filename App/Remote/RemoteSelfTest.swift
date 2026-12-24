@@ -11,6 +11,9 @@
 //    DOTSTUDIO_REMOTE_SELFTEST=serve
 //        The same model and host, answering whoever connects to the throwaway store's socket for two
 //        minutes: NotchTune's own end is tried against it (its DotStudioTests).
+//    DOTSTUDIO_REMOTE_SELFTEST=launch
+//        The start of a launch after NotchTune had the controls: the menu bar item goes away inside
+//        App.init, before there is an NSApplication, with debug logging on.
 
 import AppKit
 import SwiftUI
@@ -34,14 +37,39 @@ enum RemoteSelfTest {
         setenv("DOTSTUDIO_MUSIC_NO_AE", "1", 1)
         setenv("DOTSTUDIO_MUSIC_NO_NETWORK", "1", 1)
         setenv("DOTSTUDIO_MUSIC_NOTIFY_PREFIX", "com.davidlam.DotStudio.remotetest.\(getpid()).", 1)
-        NSApplication.shared.setActivationPolicy(.prohibited)
         AppPrefs.shared.ephemeral()
+        // (Before anything here makes the NSApplication: a launch has none yet either.)
+        if ProcessInfo.processInfo.environment["DOTSTUDIO_REMOTE_SELFTEST"] == "launch" { launch(store: folder) }
+        NSApplication.shared.setActivationPolicy(.prohibited)
         DemoHooks.setupOverride = .ready
         guard #available(macOS 15, *) else { print("remote self-test: needs macOS 15"); exit(3) }
         let serves = ProcessInfo.processInfo.environment["DOTSTUDIO_REMOTE_SELFTEST"] == "serve"
         MainActor.assumeIsolated { serves ? RemoteSelfTestRun().serve() : RemoteSelfTestRun().run() }
         #endif
     }
+
+    #if DEBUG
+    private static func launch(store: String) -> Never {
+        var failures = 0
+        func check(_ ok: Bool, _ what: String) {
+            print((ok ? "  ok   " : "  FAIL ") + what)
+            if !ok { failures += 1 }
+        }
+        print("a launch after NotchTune had the controls")
+        FileManager.default.createFile(atPath: store + "/debug.enabled", contents: nil)
+        AppPrefs.shared.set(true, MenuHold.heldLastKey)
+        let model = AppModel()
+        WallpaperController.shared.attach(model: model)
+        check(model.store.debugEnabled && NSApp == nil, "debug logging is on, and there is no NSApplication yet")
+        AppPresence.shared.attach(model: model)                 // away already, where NotchTune is installed
+        MenuHold.shared.connected(true, holds: true)            // and anywhere else from here
+        check(!AppPresence.shared.showsMenuBarItem, "the menu bar item is away")
+        let log = (try? String(contentsOf: model.store.writableDir.appendingPathComponent("debug.log"), encoding: .utf8)) ?? ""
+        check(log.contains("menu-bar item hidden"), "and the log says so")
+        check(NSApp == nil, "still no NSApplication")
+        exit(failures == 0 ? 0 : 1)
+    }
+    #endif
 }
 
 #if DEBUG

@@ -638,12 +638,14 @@ final class AppPresence: NSObject, ObservableObject {
 
     // MARK: Dev
 
+    /// Also from App.init (attach), where there is no NSApplication yet: NSApp is nil until SwiftUI runs the app.
     fileprivate func log(_ message: @autoclosure () -> String) {
-        model?.store.debug("presence", "\(message()) · policy=\(Self.policyName) windows=\(NSApp.windows.filter { Self.isAppWindow($0) }.count)")
+        model?.store.debug("presence", "\(message()) · policy=\(Self.policyName) windows=\(NSApp?.windows.filter { Self.isAppWindow($0) }.count ?? 0)")
     }
 
     private static var policyName: String {
-        switch NSApp.activationPolicy() {
+        guard let app = NSApp else { return "none yet" }
+        switch app.activationPolicy() {
         case .regular: return "regular"
         case .accessory: return "accessory"
         case .prohibited: return "prohibited"
