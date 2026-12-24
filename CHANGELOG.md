@@ -16,6 +16,10 @@
 - With Keep running in the menu bar off, closing the window no longer quits DotStudio while NotchTune
   is connected.
 
+### Fixed in the second build of 1.9.1 (December 24)
+- DotStudio could crash every time it opened if debug logging was on and NotchTune had its controls
+  the last time it ran.
+
 ## 1.9.0 — Lyrics, redrawn
 
 ![Turning a knob through the redrawn lyrics styles, then the lock screen and the desktop](https://dotstudio.davidlam.online/media/whatsnew/1.9.0.webp)
